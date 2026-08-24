@@ -27,12 +27,12 @@ def test_delayed_ibkr_price_is_usable_only_for_paper(instrument):
     now = timezone.now()
     state = InstrumentMarketState.objects.create(
         instrument=instrument,
-        timeframe="1m",
+        status="FRESH",
         reference_price=Decimal("725.85"),
         latest_event_at=now,
         market_event_at=now - timedelta(minutes=15),
-        provider="IBKR",
-        source="ibkr_delayed",
+        reference_price_provider="IBKR",
+        reference_price_source="ibkr_delayed",
         market_data_type="DELAYED",
     )
 
@@ -48,12 +48,12 @@ def test_delayed_label_cannot_disguise_a_non_ibkr_source(instrument):
     now = timezone.now()
     state = InstrumentMarketState.objects.create(
         instrument=instrument,
-        timeframe="1m",
+        status="FRESH",
         reference_price=Decimal("725.85"),
         latest_event_at=now,
         market_event_at=now - timedelta(minutes=15),
-        provider="OTHER",
-        source="delayed",
+        reference_price_provider="OTHER",
+        reference_price_source="delayed",
         market_data_type="DELAYED",
     )
 
@@ -62,7 +62,8 @@ def test_delayed_label_cannot_disguise_a_non_ibkr_source(instrument):
 
 def test_warmup_bar_outbox_identity_changes_with_provider_generation():
     payload = {
-        "purpose": "WARMUP",
+        "event_kind": "BAR",
+        "processing_mode": "WARMUP",
         "instrument_id": 123,
         "timeframe": "1m",
         "window_start": "2026-08-24T09:15:00+00:00",

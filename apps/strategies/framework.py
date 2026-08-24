@@ -412,7 +412,7 @@ def activate_instance(instance_id, *, gateway=None, action_id=None, construction
                 "subscription_ready_at","warmup_completed_at","ready_waiting_since",
                 "first_evaluation_completed_at","execution_active_at","updated_at"])
             version=current_version(instance)
-            refresh_warmup_subscription=first_activation or version.activated_at is None
+            refresh_warmup_subscription=not first_activation and version.activated_at is None
             requirements=register_inputs(instance,version)
             declared=list(get_plugin(instance.definition).required_stream_inputs(instance.parameters))
             if declared and (not requirements or instance.input_bindings.filter(
