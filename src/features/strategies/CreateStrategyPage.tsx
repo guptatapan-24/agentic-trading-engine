@@ -88,6 +88,7 @@ export function CreateStrategyPage() {
 
   if (definitions.isLoading || policies.isLoading) return <><PageHeader title="Create strategy" description="Configure a strategy through a safe, schema-driven workflow." /><Skeleton lines={7} height={480} /></>
   if (definitions.isError) return <ErrorState title="Strategy definitions are unavailable" error={definitions.error} onRetry={() => void definitions.refetch()} />
+  if (!definitions.data?.length) return <ErrorState title="No strategy definitions are enabled" error={new Error('The Backend strategy catalog is empty. The page will retry automatically; verify Backend migrations if this continues.')} onRetry={() => void definitions.refetch()} />
 
   return <div className="page-stack create-strategy-page">
     <PageHeader eyebrow="Strategies / New" title="Create a strategy" description={`Build for ${portfolio?.name || 'the selected portfolio'}. Execution mode comes from its assigned Gateway session${executionMode ? ` (${executionModeLabel(executionMode)})` : ''}.`} actions={<Link className="button-secondary" to="/strategies"><ArrowLeft />Back to strategies</Link>} />

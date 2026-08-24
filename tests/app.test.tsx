@@ -198,6 +198,7 @@ let failDashboard = false
 let failStrategyDelete = false
 let failConstructionPreview = false
 let builderReadinessReady = true
+let strategyDefinitionsAvailable = true
 
 function apiPath(input: string) {
   const url = new URL(input, 'http://localhost')
@@ -213,6 +214,7 @@ beforeEach(() => {
   failStrategyDelete = false
   failConstructionPreview = false
   builderReadinessReady = true
+  strategyDefinitionsAvailable = true
   const brokerSession = (data['broker-sessions'] as Array<Record<string, unknown>>)[0]
   brokerSession.mode = 'paper'
   brokerSession.last_gateway_state = {connected: true, reconciled: true, mode: 'paper'}
@@ -271,7 +273,7 @@ beforeEach(() => {
     if (path === `portfolio-construction/recommendation-batches/${recommendationBatch.id}`) {
       return {ok: true, status: 200, json: async () => ({ok: true, data: recommendationBatch, error: null, meta: {}})} as Response
     }
-    const result = data[path]
+    const result = path === 'strategy-definitions' && !strategyDefinitionsAvailable ? [] : data[path]
     return {ok: true, status: 200, json: async () => ({ok: true, data: result ?? [], error: null, meta: {}})} as Response
   }))
 })
@@ -332,6 +334,19 @@ test('derives strategy execution mode from the selected portfolio Gateway sessio
     const call = vi.mocked(fetch).mock.calls.find(([input, init]) => apiPath(String(input)) === 'strategy-instances' && init?.method === 'POST')
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({portfolio_id: 10, execution_mode: 'PAPER', activate: false})
   })
+})
+
+test('reports an empty backend strategy catalog and recovers on retry', async () => {
+  const user = userEvent.setup()
+  strategyDefinitionsAvailable = false
+  window.history.replaceState({}, '', '/strategies/new')
+  render(<App />)
+  expect(await screen.findByText('No strategy definitions are enabled')).toBeInTheDocument()
+  expect(screen.queryByLabelText('Strategy definition')).not.toBeInTheDocument()
+
+  strategyDefinitionsAvailable = true
+  await user.click(screen.getByRole('button', {name: 'Retry'}))
+  expect(await screen.findByRole('heading', {name: 'Create a strategy'})).toBeInTheDocument()
 })
 
 test('creates and durably activates from the strategy wizard', async () => {

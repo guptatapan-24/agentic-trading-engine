@@ -155,8 +155,14 @@ export const queries = {
   }),
   strategyDefinitions: () => queryOptions({
     queryKey: ['strategy-definitions'],
-    queryFn: () => request<StrategyDefinition[]>('strategy-definitions/'),
+    queryFn: async () => {
+      const definitions = await request<StrategyDefinition[]>('strategy-definitions/')
+      if (!Array.isArray(definitions)) throw new Error('Backend returned an invalid strategy definition catalog')
+      return definitions
+    },
     staleTime: 5 * 60_000,
+    refetchOnMount: 'always',
+    refetchInterval: (query) => query.state.data?.length === 0 ? 5_000 : false,
   }),
   strategyPolicies: () => queryOptions({
     queryKey: ['strategy-policies'],
