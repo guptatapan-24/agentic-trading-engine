@@ -536,7 +536,7 @@ def orders(request, internal_id=None, action=None):
                 })
             reference=resolve_order_risk_price(
                 instrument,order_type,side,limit_price=validated["limit_price"],
-                stop_price=validated["stop_price"])
+                stop_price=validated["stop_price"],execution_mode=mode)
             with transaction.atomic():
                 intent,created=OrderIntent.objects.select_for_update().get_or_create(idempotency_key=intent_key,defaults={
                     "request_hash":request_hash,

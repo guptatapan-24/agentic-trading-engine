@@ -391,10 +391,14 @@ def activate_instance(instance_id, *, gateway=None, action_id=None, construction
             instance.enabled=True
             instance.state="ACTIVATING"
             instance.block_reason=""
-            instance.effective_from=instance.effective_from or now
+            # A retry after pause/block is a new activation interval. Reusing
+            # the original timestamps also reuses the strategy-input outbox
+            # idempotency key, so Flink can be left with requirements removed
+            # by the previous deactivation and silently discard valid bars.
+            instance.effective_from=now if first_activation else (instance.effective_from or now)
             instance.effective_to=None
-            instance.warmup_started_at=instance.warmup_started_at or now
-            instance.warmup_last_progress_at=instance.warmup_last_progress_at or now
+            instance.warmup_started_at=now if first_activation else (instance.warmup_started_at or now)
+            instance.warmup_last_progress_at=now if first_activation else (instance.warmup_last_progress_at or now)
             if first_activation:instance.warmup_progress=0
             if first_activation:
                 instance.subscription_ready_at=None
@@ -408,6 +412,7 @@ def activate_instance(instance_id, *, gateway=None, action_id=None, construction
                 "subscription_ready_at","warmup_completed_at","ready_waiting_since",
                 "first_evaluation_completed_at","execution_active_at","updated_at"])
             version=current_version(instance)
+            refresh_warmup_subscription=first_activation or version.activated_at is None
             requirements=register_inputs(instance,version)
             declared=list(get_plugin(instance.definition).required_stream_inputs(instance.parameters))
             if declared and (not requirements or instance.input_bindings.filter(
@@ -418,6 +423,7 @@ def activate_instance(instance_id, *, gateway=None, action_id=None, construction
         from apps.market_streams.subscriptions import reconcile_market_subscription
         subscription=reconcile_market_subscription(
             instance.instrument,instance.timeframe,gateway,
+            force=refresh_warmup_subscription,
             gateway_session=instance.portfolio.gateway_session)
         if subscription.state=="ERROR":
             raise StrategyActivationError(
@@ -485,6 +491,8 @@ def evaluate_instance(instance, *, bar, indicators, previous_indicators=None, ev
         raise ValueError("Strategies evaluate final bars only")
     if str(bar.get("processing_mode","LIVE")).upper()!="LIVE":
         raise ValueError("Historical processing modes cannot mutate live strategy state")
+    if str(bar.get("market_data_type","LIVE")).upper()=="DELAYED" and instance.execution_mode!="PAPER":
+        raise ValueError("Delayed market data can mutate PAPER strategies only")
     version=current_version(instance);event_id=str(event_id or bar.get("event_id") or bar.get("bar_id") or _json_hash(bar))
     key=f"strategy:{instance.pk}:v{version.version}:{instance.instrument_id}:{instance.timeframe}:{event_id}:{source_data_version}"
     existing=StrategyRun.objects.select_for_update().filter(idempotency_key=key).first()

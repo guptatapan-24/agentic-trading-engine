@@ -16,11 +16,13 @@ class StaleTimer(KeyedProcessFunction):
     def process_element(self,value,ctx):
         source_event=json.loads(value);tick=source_event["payload"];mode=processing_mode(tick.get("processing_mode"))
         canonical_event_id=source_event["event_id"]
+        data_type=str(tick.get("market_data_type") or "LIVE").upper()
+        freshness_time=tick.get("received_at") if data_type=="DELAYED" else tick["event_time"]
         payload={"instrument_id":tick["instrument_id"],"status":"FRESH","reference_price":tick["price"],
-            "latest_event_at":tick["event_time"],"source_event_id":canonical_event_id,
+            "latest_event_at":freshness_time,"market_event_at":tick["event_time"],"source_event_id":canonical_event_id,
             "provider_source_event_id":tick["source_event_id"],"stale_after_seconds":self.delay//1000,
             "provider":tick.get("provider","IBKR"),"source":tick.get("source","ibkr"),
-            "provider_generation":tick.get("provider_generation"),"processing_mode":mode}
+            "provider_generation":tick.get("provider_generation"),"market_data_type":data_type,"processing_mode":mode}
         yield json.dumps(envelope("market.quality","instrument",tick["instrument_id"],payload,
             market_quality_event_key(canonical_event_id,"FRESH"),source_event,tick["event_time"]),separators=(",",":"))
         if mode!="LIVE":
@@ -33,11 +35,13 @@ class StaleTimer(KeyedProcessFunction):
     def on_timer(self,timestamp,ctx):
         stored=json.loads(self.latest.value());tick=stored["tick"]
         event_time=datetime.fromisoformat(tick["event_time"].replace("Z","+00:00"))
+        data_type=str(tick.get("market_data_type") or "LIVE").upper()
         payload={"instrument_id":tick["instrument_id"],"status":"STALE","reference_price":tick["price"],
-            "latest_event_at":tick["event_time"],"source_event_id":stored["source"]["event_id"],
+            "latest_event_at":tick.get("received_at") if data_type=="DELAYED" else tick["event_time"],
+            "market_event_at":tick["event_time"],"source_event_id":stored["source"]["event_id"],
             "provider_source_event_id":tick["source_event_id"],"stale_after_seconds":self.delay//1000,
             "provider":tick.get("provider","IBKR"),"source":tick.get("source","ibkr"),
-            "provider_generation":tick.get("provider_generation"),
+            "provider_generation":tick.get("provider_generation"),"market_data_type":data_type,
             "processing_mode":"LIVE",
             "detected_at":(event_time+timedelta(milliseconds=self.delay)).astimezone(timezone.utc).isoformat()}
         yield json.dumps(envelope("market.quality","instrument",tick["instrument_id"],payload,

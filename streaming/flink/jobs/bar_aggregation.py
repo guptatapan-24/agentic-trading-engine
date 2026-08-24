@@ -63,6 +63,8 @@ class RegistryBars(KeyedBroadcastProcessFunction):
                     "low":tick["low"],"close":tick["close"],"volume":tick.get("volume","0"),"source_event_count":1,
                     "provider":tick.get("provider",""),"provider_generation":tick.get("provider_generation") or "",
                     "source":tick.get("source",""),
+                    "market_data_type":tick.get("market_data_type","LIVE"),
+                    "received_at":tick.get("received_at"),
                     "version":1,"is_final":True,"processing_mode":processing_mode(tick.get("processing_mode"))}
                 key=f"direct:{identity_hash}:{bar['window_start']}:{bar['processing_mode']}"
                 bucket=stored.get(key,{"version":0,"fingerprint":""})
@@ -84,7 +86,9 @@ class RegistryBars(KeyedBroadcastProcessFunction):
     def on_timer(self,timestamp,ctx):
         stored=json.loads(self.buckets.value() or "{}")
         for key,bucket in list(stored.items()):
-            if bucket["end"]*1000!=timestamp:continue
+            # Direct final bars share this state with timer-driven tick
+            # buckets, but have no event-time timer metadata.
+            if bucket.get("end") is None or bucket["end"]*1000!=timestamp:continue
             bars=aggregate_bars(bucket["ticks"],bucket["timeframe"],bucket["seconds"],final=True)
             if bars:
                 bar=bars[0];bucket,version=advance_bar_version(bucket,bar)
@@ -106,10 +110,18 @@ class RegistryBars(KeyedBroadcastProcessFunction):
 
 def main():
     env=environment("bar-aggregation-v2")
+    lateness_seconds=int(os.getenv("ALLOWED_LATENESS_SECONDS","30"))
+    idle_seconds=int(os.getenv("SOURCE_IDLE_TIMEOUT_SECONDS","15"))
     ticks=source(env,"market.canonical.v1","bar-aggregation-v2").assign_timestamps_and_watermarks(
-        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(int(os.getenv("ALLOWED_LATENESS_SECONDS","30")))).with_timestamp_assigner(EnvelopeTimestamp())).key_by(
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(lateness_seconds))
+        .with_idleness(Duration.of_seconds(idle_seconds))
+        .with_timestamp_assigner(EnvelopeTimestamp())).key_by(
         lambda value:str(json.loads(value)["payload"]["instrument_id"]))
-    registry=source(env,"strategy.inputs.v1","bar-registry-v1",starting_offsets="earliest").broadcast(REQUIREMENTS)
+    # The broadcast registry is finite between strategy lifecycle changes. If
+    # it remains watermark-active at MIN_VALUE, the connected operator's
+    # watermark can never advance and live bar event-time timers never fire.
+    registry=source(env,"strategy.inputs.v1","bar-registry-v1",starting_offsets="earliest").assign_timestamps_and_watermarks(
+        WatermarkStrategy.no_watermarks().with_idleness(Duration.of_seconds(idle_seconds))).broadcast(REQUIREMENTS)
     bars=ticks.connect(registry).process(RegistryBars(),output_type=Types.STRING()).uid("registry-bars-v2")
     sink(bars,"market.bars.v1","bar-sink-v2");env.execute("bar-aggregation-v2")
 

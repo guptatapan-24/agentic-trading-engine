@@ -88,6 +88,7 @@ class MarketDataProviderTransition(models.Model):
 
 class MarketBar(models.Model):
     PROCESSING_MODES = [(value, value) for value in ["LIVE", "WARMUP", "REPLAY", "BACKFILL"]]
+    MARKET_DATA_TYPES = [(value, value) for value in ["LIVE", "DELAYED"]]
     instrument = models.ForeignKey("instruments.Instrument", on_delete=models.PROTECT, related_name="stream_bars")
     bar_id = models.CharField(max_length=160)
     interval = models.CharField(max_length=16)
@@ -104,6 +105,8 @@ class MarketBar(models.Model):
     provider = models.CharField(max_length=16, blank=True)
     provider_generation = models.CharField(max_length=64, blank=True)
     source = models.CharField(max_length=64, blank=True)
+    market_data_type = models.CharField(max_length=16, choices=MARKET_DATA_TYPES, default="LIVE")
+    received_at = models.DateTimeField(null=True, blank=True)
     processing_mode = models.CharField(max_length=16, choices=PROCESSING_MODES, default="LIVE")
     produced_at = models.DateTimeField()
 
@@ -196,11 +199,13 @@ class InstrumentMarketState(models.Model):
     status = models.CharField(max_length=16, choices=STATES, default="UNAVAILABLE")
     reference_price = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
     latest_event_at = models.DateTimeField(null=True, blank=True)
+    market_event_at = models.DateTimeField(null=True, blank=True)
     watermark_at = models.DateTimeField(null=True, blank=True)
     stale_after_seconds = models.PositiveIntegerField(default=300)
     source_event_id = models.UUIDField(null=True, blank=True)
     reference_price_provider = models.CharField(max_length=16, blank=True)
     reference_price_source = models.CharField(max_length=64, blank=True)
+    market_data_type = models.CharField(max_length=16, choices=[("LIVE", "LIVE"), ("DELAYED", "DELAYED")], default="LIVE")
     provider_generation = models.UUIDField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -211,16 +216,21 @@ class InstrumentMarketState(models.Model):
             return False
         return (at - self.latest_event_at).total_seconds() <= self.stale_after_seconds
 
-    def is_execution_usable(self, at=None):
-        """Only fresh live-derived persisted prices may authorize real orders."""
+    def is_execution_usable(self, at=None, execution_mode=None):
+        """Authorize delayed prices only for an explicitly PAPER execution path."""
         if not self.is_usable(at):
             return False
         source = str(self.reference_price_source or "").strip().lower()
-        return source not in {
+        if source in {
             "ibkr_historical",
             "finnhub_historical",
             "historical",
             "warmup",
             "backfill",
             "replay",
-        }
+        }:
+            return False
+        data_type = str(self.market_data_type or "LIVE").strip().upper()
+        if data_type == "DELAYED":
+            return str(execution_mode or "").strip().upper() == "PAPER" and source == "ibkr_delayed"
+        return data_type == "LIVE"

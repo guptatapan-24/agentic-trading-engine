@@ -37,6 +37,8 @@ def normalize_market_event(raw, symbol_map, mode_override=None):
         "price": str(price), "volume": str(volume), "source": raw.get("source", "ibkr"),"event_kind":kind,
         "provider":raw.get("provider","IBKR"),"provider_symbol":raw.get("provider_symbol"),
         "provider_generation":raw.get("provider_generation"),"subscription_key":raw.get("subscription_key"),
+        "market_data_type":str(raw.get("market_data_type") or "LIVE").upper(),
+        "received_at":raw.get("received_at"),
         "fallback_reason":raw.get("fallback_reason",""),
         "processing_mode":processing_mode(mode_override or raw.get("processing_mode"))}
     if kind=="BAR":
@@ -79,6 +81,8 @@ def aggregate_bars(events, interval="1m", seconds=60, prior_versions=None, final
             "provider":causal_tick.get("provider",""),
             "provider_generation":causal_tick.get("provider_generation") or "",
             "source":causal_tick.get("source",""),
+            "market_data_type":causal_tick.get("market_data_type","LIVE"),
+            "received_at":causal_tick.get("received_at"),
             "is_final": final, "processing_mode":mode})
     return result
 
@@ -90,6 +94,7 @@ def bar_content_fingerprint(bar):
             "bar_id", "instrument_id", "interval", "window_start", "window_end",
             "open", "high", "low", "close", "volume", "source_event_count",
             "provider", "provider_generation", "source",
+            "market_data_type",
         )
     })
 

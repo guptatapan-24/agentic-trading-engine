@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import timedelta
 from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
@@ -46,6 +47,8 @@ def persist_bar(envelope):
         "provider":payload.get("provider",""),
         "provider_generation":str(payload.get("provider_generation") or ""),
         "source":payload.get("source",""),
+        "market_data_type":str(payload.get("market_data_type") or "LIVE").upper(),
+        "received_at":_dt(payload.get("received_at")),
         "processing_mode":mode,"produced_at": _dt(envelope["produced_at"]),})
     promoted_to_live=False
     if not created:
@@ -65,6 +68,7 @@ def persist_bar(envelope):
             "provider":payload.get("provider",""),
             "provider_generation":str(payload.get("provider_generation") or ""),
             "source":payload.get("source",""),
+            "market_data_type":str(payload.get("market_data_type") or "LIVE").upper(),
         })
         if mode=="LIVE" and bar.processing_mode!="LIVE":
             bar.processing_mode="LIVE";bar.save(update_fields=["processing_mode"])
@@ -184,7 +188,17 @@ def _warmup_bars(instance, subscription, required):
     )
     generation=str(subscription.provider_generation) if subscription else ""
     if generation:
-        query=query.filter(Q(provider_generation=generation) | Q(provider_generation=""))
+        current=query.filter(provider_generation=generation).order_by("-received_at").first()
+        reusable_since=(subscription.requested_at or timezone.now())-timedelta(
+            seconds=int(getattr(settings,"WARMUP_REUSE_RECEIPT_SECONDS",3600)))
+        reusable=Q(received_at__gte=reusable_since,provider=subscription.active_provider)
+        if current is not None:
+            reusable &= Q(market_data_type=current.market_data_type)
+        query=query.filter(
+            Q(provider_generation=generation)
+            | Q(provider_generation="")
+            | reusable
+        )
     selected={}
     for bar in query.order_by("-window_end","-version","-pk"):
         selected.setdefault(bar.bar_id,bar)
@@ -365,8 +379,11 @@ ACTIVE_STRATEGY_STATES=["READY_WAITING_FOR_LIVE_BAR","FLAT","ENTRY_PENDING","PAR
 def _active_instances_for_bar(bar):
     from apps.strategies.models import StrategyInputBinding, StrategyInstance
     bindings=StrategyInputBinding.objects.filter(active=True).select_related("requirement","strategy_version")
-    return list(StrategyInstance.objects.filter(enabled=True,instrument=bar.instrument,timeframe=bar.interval,
-        state__in=ACTIVE_STRATEGY_STATES).select_related("definition","instrument","portfolio").prefetch_related(
+    query=StrategyInstance.objects.filter(enabled=True,instrument=bar.instrument,timeframe=bar.interval,
+        state__in=ACTIVE_STRATEGY_STATES)
+    if bar.market_data_type=="DELAYED":
+        query=query.filter(execution_mode="PAPER")
+    return list(query.select_related("definition","instrument","portfolio").prefetch_related(
             Prefetch("input_bindings",queryset=bindings,to_attr="ready_bindings")))
 
 
@@ -412,10 +429,12 @@ def persist_quality(envelope):
     except (ValueError,TypeError,AttributeError):source_uuid=uuid.uuid5(uuid.NAMESPACE_URL,str(source_value))
     state, _ = InstrumentMarketState.objects.update_or_create(instrument_id=payload["instrument_id"], defaults={
         "status": payload["status"], "reference_price": payload.get("reference_price"),
-        "latest_event_at": _dt(payload.get("latest_event_at")), "watermark_at": _dt(payload.get("watermark_at")),
+        "latest_event_at": _dt(payload.get("latest_event_at")), "market_event_at":_dt(payload.get("market_event_at")),
+        "watermark_at": _dt(payload.get("watermark_at")),
         "stale_after_seconds": payload.get("stale_after_seconds", 300), "source_event_id":source_uuid,
         "reference_price_provider":payload.get("provider", ""),
         "reference_price_source":payload.get("source", ""),
+        "market_data_type":str(payload.get("market_data_type") or "LIVE").upper(),
         "provider_generation":payload.get("provider_generation") or None})
     return {"market_state_id": state.pk}
 

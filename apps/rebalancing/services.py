@@ -37,14 +37,14 @@ def _floor_lot(quantity, lot):
     return max(D(0), (quantity/lot).to_integral_value(rounding=ROUND_DOWN)*lot)
 
 
-def _reference_prices(portfolio, prices, strict):
+def _reference_prices(portfolio, prices, strict, execution_mode=ExecutionMode.LIVE):
     from apps.market_streams.models import InstrumentMarketState
     result, unusable = {}, set()
     if prices:
         result.update({key:D(str(value)) for key,value in prices.items() if not str(key).startswith("lot:")})
     for state in InstrumentMarketState.objects.filter(instrument_id__in=set(result) | set(
             PortfolioPosition.objects.filter(portfolio=portfolio).values_list("instrument_id", flat=True))):
-        if state.is_execution_usable() and state.reference_price:
+        if state.is_execution_usable(execution_mode=execution_mode) and state.reference_price:
             result[state.instrument_id] = D(state.reference_price)
         elif strict:
             unusable.add(state.instrument_id)
@@ -86,7 +86,7 @@ def _portfolio_order_limit(snapshot, quantity, notional):
     return ""
 
 
-def _execution_adv(instrument, target_snapshot, policy):
+def _execution_adv(instrument, target_snapshot, policy, execution_mode=ExecutionMode.LIVE):
     """Resolve only a registered, final, fresh live execution ADV."""
     from django.conf import settings
     from apps.market_streams.models import IndicatorValue
@@ -98,7 +98,6 @@ def _execution_adv(instrument, target_snapshot, policy):
         is_final=True,
         processing_mode="LIVE",
         parameters={"window": window},
-        event_time__gte=cutoff,
         value__isnull=False,
     ).filter(
         Q(indicator_name="average_volume") | Q(indicator="average_volume")
@@ -106,6 +105,12 @@ def _execution_adv(instrument, target_snapshot, policy):
     timeframe=str(getattr(settings,"EXECUTION_ADV_TIMEFRAME","RUNTIME") or "").strip()
     if timeframe.upper()!="RUNTIME":
         query=query.filter(timeframe=timeframe)
+    if execution_mode==ExecutionMode.PAPER:
+        query=query.filter(Q(event_time__gte=cutoff) | Q(
+            bar__market_data_type="DELAYED",bar__produced_at__gte=cutoff,
+        ))
+    else:
+        query=query.filter(event_time__gte=cutoff).exclude(bar__market_data_type="DELAYED")
     row=query.order_by("-event_time", "-pk").first()
     return D(row.value) if row is not None else D(0)
 
@@ -212,9 +217,16 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             for instrument_id, weight in target_snapshot.net_targets.items()
         }
         attribution, contribution_rows = _snapshot_attribution(target_snapshot)
-    instrument_ids = set(target_weights) | set(current_rows)
+    # A strategy target snapshot owns only its contributed instruments. Broker
+    # positions without strategy attribution are external/manual holdings and
+    # must remain HOLD; treating their absent target as zero would turn an
+    # unrelated automatic strategy into an account-wide liquidation.
+    instrument_ids = (
+        set(target_weights)
+        if target_snapshot and automatic
+        else set(target_weights) | set(current_rows)
+    )
     if target_snapshot:
-        instrument_ids |= {int(key) for key in target_snapshot.current_positions}
         no_op_instruments = {
             instrument_id
             for instrument_id in instrument_ids
@@ -236,7 +248,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
         }
         unusable = set()
     else:
-        reference, unusable = _reference_prices(portfolio, prices or {}, strict_market_state)
+        reference, unusable = _reference_prices(portfolio, prices or {}, strict_market_state, mode)
     missing = instrument_ids-set(reference)
     if missing:
         raise ValueError(f"No auditable reference price for instruments: {sorted(missing)}")
@@ -362,7 +374,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
                     "short_available": item["weight"] >= 0,
                 }
                 size_and_record(sizing_policy, item["instrument"], intent.side, intent.quantity, item["price"], None, nav,
-                    available_cash, _execution_adv(item["instrument"], target_snapshot, policy),
+                    available_cash, _execution_adv(item["instrument"], target_snapshot, policy, mode),
                     broker_limits=broker_limits,strategy_limits={},order_intent=intent,
                     idempotency_key=f"sizing:rebalance:{run.pk}:instrument:{item['instrument'].pk}:v1")
             net_contribution = sum(contributions.values(), D(0))

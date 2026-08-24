@@ -306,6 +306,54 @@ def test_stale_target_is_rejected_and_cannot_create_orders():
     assert not OrderIntent.objects.filter(portfolio=portfolio, source="REBALANCE").exists()
 
 
+@override_settings(PORTFOLIO_TARGET_MAX_AGE_SECONDS=60)
+def test_delayed_signal_uses_evaluation_completion_for_target_freshness():
+    portfolio = make_portfolio("delayed-signal")
+    instrument = make_instrument("DELAYED")
+    old = timezone.now() - timedelta(minutes=15)
+    _, _, run, _ = make_strategy(
+        portfolio,
+        instrument,
+        "delayed-paper-strategy",
+        signal_time=old,
+    )
+    StrategyRun.objects.filter(pk=run.pk).update(completed_at=timezone.now())
+
+    unrelated = Instrument.objects.create(
+        symbol="UNPRICED",
+        exchange="SMART",
+        currency="USD",
+    )
+    PortfolioPosition.objects.create(
+        portfolio=portfolio,
+        instrument=unrelated,
+        quantity=1,
+        average_cost=50,
+    )
+
+    snapshot = build_portfolio_target_snapshot(portfolio)
+
+    assert snapshot.status == "READY"
+    assert not snapshot.rejected_targets
+    assert str(unrelated.pk) in snapshot.current_positions
+    assert str(unrelated.pk) not in snapshot.reference_prices
+
+    rebalance = plan_rebalance(
+        portfolio,
+        "STRATEGY_TARGETS",
+        "delayed-signal-scope",
+        target_snapshot=snapshot,
+        automatic=True,
+    )
+    assert set(rebalance.targets.values_list("instrument_id",flat=True)) == {
+        instrument.pk
+    }
+    assert not OrderIntent.objects.filter(
+        rebalance=rebalance,
+        instrument=unrelated,
+    ).exists()
+
+
 def test_old_strategy_version_target_is_rejected():
     portfolio = make_portfolio("old-version")
     instrument = make_instrument("OLDV")

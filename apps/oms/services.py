@@ -18,6 +18,7 @@ ALLOWED = {
  "PARTIALLY_FILLED": {"PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED", "UNKNOWN"},
  "CANCEL_PENDING": {"QUEUED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "CANCEL_PENDING", "CANCELLED", "FILLED", "UNKNOWN"},
  "UNKNOWN": {"QUEUED", "BROKER_BLOCKED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED"},
+ "CANCELLED": {"CANCELLED", "FILLED"},
 }
 
 
@@ -166,6 +167,7 @@ def apply_execution(order, execution):
     order.average_fill_price = ((order.average_fill_price * old_qty) + (fill.price * fill.quantity)) / new_qty
     order.filled_quantity = new_qty; order.save(update_fields=["filled_quantity", "average_fill_price", "updated_at"])
     status = "FILLED" if new_qty >= order.quantity else (
+        "CANCELLED" if order.status == "CANCELLED" else
         "CANCEL_PENDING" if order.status == "CANCEL_PENDING" else "PARTIALLY_FILLED"
     )
     transition(order, status, "execution", f"execution:{fill.execution_id}")

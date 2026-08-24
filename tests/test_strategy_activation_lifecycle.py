@@ -264,6 +264,33 @@ def test_activation_is_idempotent_for_bindings_subscriptions_and_commands(
     assert len(gateway.subscribes)==1
 
 
+def test_reactivation_republishes_inputs_after_deactivation(
+        lifecycle,settings):
+    _,_,instance=lifecycle
+    settings.KAFKA_ENABLED=True
+    gateway=FakeActivationGateway()
+    instance=enable_instance(instance,gateway)
+    first_effective_from=instance.effective_from
+    first_event=OutboxEvent.objects.get(topic="strategy.inputs.v1")
+
+    from apps.strategies.framework import pause_instance
+    instance=pause_instance(instance,gateway)
+    assert OutboxEvent.objects.filter(
+        topic="strategy.inputs.v1",
+        payload__requirements=[],
+    ).exists()
+
+    instance=enable_instance(instance,gateway)
+    activation_events=OutboxEvent.objects.filter(
+        topic="strategy.inputs.v1",
+    ).exclude(payload__requirements=[]).order_by("created_at")
+    assert activation_events.count()==2
+    assert activation_events.last().idempotency_key!=first_event.idempotency_key
+    assert instance.effective_from>first_effective_from
+    assert instance.warmup_started_at>=instance.effective_from
+    assert len(gateway.subscribes)==2
+
+
 def test_new_version_reconciles_existing_subscription_without_duplicate_command(
         lifecycle,settings):
     portfolio,_,instance=lifecycle
@@ -283,7 +310,7 @@ def test_new_version_reconciles_existing_subscription_without_duplicate_command(
     instance=enable_instance(instance,gateway)
     assert instance.versions.get(version=instance.version).activated_at is not None
     assert MarketDataSubscription.objects.count()==1
-    assert len(gateway.subscribes)==1
+    assert len(gateway.subscribes)==2
 
 
 def test_repeated_api_activation_request_queues_one_task(

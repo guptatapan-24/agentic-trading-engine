@@ -247,13 +247,24 @@ def _external_order(row, instrument, portfolio, gateway_session=None):
         "order_type":intent_payload["order_type"],"limit_price":intent_payload["limit_price"],
         "stop_price":intent_payload["stop_price"],"time_in_force":intent_payload["time_in_force"],
         "source":"BROKER_IMPORT","origin":OrderIntent.Origin.BROKER_IMPORT,
-        "mode":execution_mode_for_portfolio(portfolio)})
+        "mode":execution_mode_for_portfolio(portfolio),"operation_status":"COMPLETED"})
+    if intent.origin==OrderIntent.Origin.BROKER_IMPORT and intent.operation_status!="COMPLETED":
+        intent.operation_status="COMPLETED";intent.operation_error="";intent.retryable=False
+        intent.save(update_fields=["operation_status","operation_error","retryable"])
     order,created=Order.objects.get_or_create(intent=intent,defaults={"internal_id":internal,"quantity":intent.quantity,"status":"ACKNOWLEDGED","broker_order_id":str(row.get("broker_order_id") or ""),"broker_permanent_id":str(row.get("permanent_id") or "")})
     if created: OrderStatusHistory.objects.create(order=order,from_status="",to_status="ACKNOWLEDGED",source="broker_import",reason="Discovered at IBKR",event_key=f"broker-import:{session_key}:{portfolio.account.account_id}:{identity}:ack"[:128])
     return order
 
 def _broker_reason(row):
     return str(row.get("error_message") or row.get("why_held") or row.get("warning_text") or "")[:255]
+
+
+def _complete_broker_import_intent(order):
+    intent=order.intent
+    if intent.origin==OrderIntent.Origin.BROKER_IMPORT and intent.operation_status!="COMPLETED":
+        intent.operation_status="COMPLETED";intent.operation_error="";intent.retryable=False
+        intent.save(update_fields=["operation_status","operation_error","retryable"])
+
 
 def _surveillance_confirmation(row, order):
     message=str(row.get("error_message") or row.get("warning_text") or row.get("why_held") or "")
@@ -363,6 +374,7 @@ def sync_orders(rows, snapshot, gateway_session=None):
         if not order and row.get("permanent_id"): order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
         if not order and row.get("broker_order_id"): order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
         order=order or _external_order(row,instrument,portfolio,gateway_session)
+        _complete_broker_import_intent(order)
         order.broker_order_id=str(row.get("broker_order_id") or order.broker_order_id)
         order.broker_permanent_id=str(row.get("permanent_id") or order.broker_permanent_id)
         order.quantity=max(order.quantity,dec(row.get("quantity")))
@@ -423,6 +435,7 @@ def sync_executions(rows, gateway_session=None):
             if not order:
                 synthetic={**row,"internal_id":"","quantity":row.get("quantity"),"order_type":"MKT","time_in_force":"DAY","status":"Submitted"}
                 order=_external_order(synthetic,instrument,portfolio,gateway_session)
+        _complete_broker_import_intent(order)
         if order.status in {"CREATED","RISK_APPROVED","QUEUED","BROKER_BLOCKED","SUBMITTED","UNKNOWN"}:
             OrderStatusHistory.objects.get_or_create(event_key=f"broker-execution-ready:{order.internal_id}",defaults={"order":order,"from_status":order.status,"to_status":"ACKNOWLEDGED","source":"broker_sync","reason":"Execution received from IBKR"})
             order.status="ACKNOWLEDGED"; order.quantity=max(order.quantity,order.filled_quantity+dec(row.get("quantity"))); order.save(update_fields=["status","quantity","updated_at"])

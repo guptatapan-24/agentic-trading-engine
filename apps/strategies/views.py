@@ -259,12 +259,14 @@ def _instance(item, detail=False):
         getattr(item,"_stream_last_final_bar_processing_mode",None)
     )
     price_data_kind=(
-        "WARM_UP"
+        "DELAYED"
+        if market_state and market_state.market_data_type=="DELAYED"
+        else "WARM_UP"
         if price_processing_mode=="WARMUP"
-        and not (market_state and market_state.is_execution_usable())
+        and not (market_state and market_state.is_execution_usable(execution_mode=item.execution_mode))
         else "LIVE"
     )
-    price_fresh=bool(market_state and market_state.is_execution_usable())
+    price_fresh=bool(market_state and market_state.is_execution_usable(execution_mode=item.execution_mode))
     price_age=(
         max(0,(timezone.now()-price_timestamp).total_seconds())
         if price_timestamp else None
@@ -347,6 +349,8 @@ def _instance(item, detail=False):
             "provider":price_provider or "UNKNOWN",
             "source":price_source or "UNKNOWN",
             "data_kind":price_data_kind,
+            "market_data_type":market_state.market_data_type if market_state else "LIVE",
+            "market_event_at":market_state.market_event_at if market_state else None,
             "timestamp":price_timestamp,
             "age_seconds":round(price_age,3) if price_age is not None else None,
             "stale_after_seconds":market_state.stale_after_seconds if market_state else None,

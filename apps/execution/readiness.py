@@ -378,7 +378,7 @@ def _execution_scope(now):
                 strategy.timeframe,
             )
         ) or subscriptions.get((None, strategy.instrument_id, strategy.timeframe))
-        state_usable = bool(state and state.is_execution_usable(now))
+        state_usable = bool(state and state.is_execution_usable(now, strategy.execution_mode))
         subscription_age = _age_seconds(
             subscription.last_event_at if subscription else None, now
         )

@@ -70,6 +70,17 @@ def test_partial_fill_is_idempotent_and_updates_ledgers(intent):
     assert Fill.objects.count() == CashLedgerEntry.objects.count() == PositionLedgerEntry.objects.count() == 1
 
 
+def test_late_partial_fill_after_cancel_is_recorded_without_reopening_order(intent):
+    order=create_order(intent);order.status="CANCELLED";order.save()
+    apply_execution(order,{"execution_id":"LATE-CANCELLED","quantity":"4","price":"100","commission":"1",
+        "executed_at":timezone.now()})
+    order.refresh_from_db()
+    assert order.status=="CANCELLED" and order.filled_quantity==4
+    assert Fill.objects.filter(execution_id="LATE-CANCELLED").exists()
+    history=order.status_history.get(event_key="execution:LATE-CANCELLED")
+    assert history.from_status==history.to_status=="CANCELLED"
+
+
 def test_fill_without_broker_currency_uses_instrument_currency(intent):
     intent.instrument.currency="INR";intent.instrument.save(update_fields=["currency"])
     order=create_order(intent);order.status="ACKNOWLEDGED";order.save()

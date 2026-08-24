@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import uuid
 from datetime import timedelta
@@ -146,11 +147,16 @@ def _unblock_strategies(subscription):
 
 def _canonical_outbox_key(payload):
     if str(payload.get("event_kind") or "").upper() == "BAR":
-        return (
-            f"market-raw-window:{payload['instrument_id']}:{payload['timeframe']}:"
-            f"{payload.get('processing_mode', 'LIVE')}:{payload.get('provider_generation', '')}:"
-            f"{payload['window_start']}"
-        )
+        mode=str(payload.get("processing_mode") or "LIVE").upper()
+        identity=json.dumps({
+            "instrument_id":payload["instrument_id"],
+            "timeframe":payload["timeframe"],
+            "window_start":payload["window_start"],
+            "provider":str(payload.get("provider") or "").upper() if mode=="WARMUP" else "",
+            "provider_generation":str(payload.get("provider_generation") or "") if mode=="WARMUP" else "",
+            "processing_mode":mode,
+        },sort_keys=True,separators=(",",":"))
+        return f"market-raw-window:{hashlib.sha256(identity.encode()).hexdigest()}"
     return f"market-raw-event:{payload['instrument_id']}:{payload['source_event_id']}"
 
 

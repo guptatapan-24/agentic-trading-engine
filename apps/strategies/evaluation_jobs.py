@@ -252,6 +252,11 @@ def _load_evaluation_inputs(job_id):
                 "strategy_timeframe": instance.timeframe,
             },
         )
+    if bar.market_data_type == "DELAYED" and instance.execution_mode != "PAPER":
+        raise StaleInputError(
+            "Delayed market data cannot evaluate a non-paper strategy",
+            details={"market_data_type": bar.market_data_type, "execution_mode": instance.execution_mode},
+        )
     bindings = list(
         StrategyInputBinding.objects.filter(
             strategy_instance=instance,
@@ -329,6 +334,10 @@ def _load_evaluation_inputs(job_id):
         "version": bar.version,
         "is_final": True,
         "processing_mode": "LIVE",
+        "market_data_type": bar.market_data_type,
+        "received_at": bar.received_at.isoformat() if bar.received_at else None,
+        "provider": bar.provider,
+        "source": bar.source,
     }
     return job, instance, bar, values, previous, payload
 

@@ -225,7 +225,7 @@ def evaluate_intent(intent, gateway_state=None):
 
     try:
         if intent.requires_fresh_price:
-            trusted_market_price(intent.instrument)
+            trusted_market_price(intent.instrument, intent_mode)
         if intent.origin == OrderIntent.Origin.MANUAL or intent.requires_fresh_price:
             price = resolve_order_risk_price(
                 intent.instrument,
@@ -233,6 +233,7 @@ def evaluate_intent(intent, gateway_state=None):
                 intent.side,
                 limit_price=intent.limit_price,
                 stop_price=intent.stop_price,
+                execution_mode=intent_mode,
             )
             if intent.reference_price != price:
                 intent.reference_price = price

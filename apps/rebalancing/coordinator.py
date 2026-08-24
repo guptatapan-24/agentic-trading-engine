@@ -50,6 +50,13 @@ def _target_time(target):
     return target.signal_time or target.run.completed_at or target.created_at
 
 
+def _target_freshness_time(target):
+    # signal_time is exchange/event time and is intentionally delayed for an
+    # IBKR delayed feed. Operational staleness starts when evaluation actually
+    # completed, otherwise every valid delayed-paper target is born stale.
+    return target.run.completed_at or target.created_at
+
+
 def _stable_key(payload):
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -131,8 +138,9 @@ def _prices(portfolio, instrument_ids, supplied):
         state.instrument_id: state
         for state in InstrumentMarketState.objects.filter(instrument_id__in=instrument_ids)
     }
+    execution_mode=execution_mode_for_portfolio(portfolio)
     for instrument_id, state in states.items():
-        if state.is_execution_usable() and state.reference_price:
+        if state.is_execution_usable(execution_mode=execution_mode) and state.reference_price:
             prices[instrument_id] = _decimal(state.reference_price)
     return prices
 
@@ -260,14 +268,17 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
         .filter(Q(order__isnull=True) | ~Q(order__status__in=ACTIVE_ORDER_STATUSES))
         .select_related("instrument", "capital_reservation")
     )
-    instrument_ids = {
-        *[position.instrument_id for position in positions],
+    price_instrument_ids = {
         *[row.instrument_id for row in attributed],
         *_target_price_instruments(allocations, latest),
         *[order.intent.instrument_id for order in active_orders],
         *[intent.instrument_id for intent in reserved_intents],
     }
-    reference_prices = _prices(portfolio, instrument_ids, prices)
+    instrument_ids = {
+        *price_instrument_ids,
+        *[position.instrument_id for position in positions],
+    }
+    reference_prices = _prices(portfolio, price_instrument_ids, prices)
     now = timezone.now()
     max_age = int(getattr(settings, "PORTFOLIO_TARGET_MAX_AGE_SECONDS", 900))
     logical_evaluation_time = logical_time or max(
@@ -280,7 +291,7 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
             "instrument_id": instrument_id,
             "reason": "MISSING_REFERENCE_PRICE",
         }
-        for instrument_id in sorted(instrument_ids - set(reference_prices))
+        for instrument_id in sorted(price_instrument_ids - set(reference_prices))
     ]
     contributions = []
     contributions_by_instrument = {}
@@ -318,12 +329,14 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
             behavior = "HOLD"
         if behavior == "TARGET":
             event_time = _target_time(target)
-            age = max((now - event_time).total_seconds(), 0)
+            freshness_time = _target_freshness_time(target)
+            age = max((now - freshness_time).total_seconds(), 0)
             target_ages.append(
                 {
                     "strategy_instance_id": instance.pk,
                     "target_id": target.pk,
                     "event_time": event_time.isoformat(),
+                    "freshness_time": freshness_time.isoformat(),
                     "age_seconds": age,
                 }
             )
@@ -428,12 +441,14 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                 )
                 continue
             event_time = _target_time(target)
-            age = max((now - event_time).total_seconds(), 0)
+            freshness_time = _target_freshness_time(target)
+            age = max((now - freshness_time).total_seconds(), 0)
             target_ages.append(
                 {
                     "strategy_instance_id": instance.pk,
                     "target_id": target.pk,
                     "event_time": event_time.isoformat(),
+                    "freshness_time": freshness_time.isoformat(),
                     "age_seconds": age,
                 }
             )
