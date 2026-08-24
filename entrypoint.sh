@@ -17,7 +17,9 @@ echo "CLEANUP_DATABASE_ON_START=${cleanup_database_on_start}"
 if [ "${cleanup_database_on_start}" = "true" ]; then
   echo "CLEANUP_DATABASE_ON_START=true: deleting all database rows..."
   python manage.py flush --noinput
-  echo "Database rows deleted. Set CLEANUP_DATABASE_ON_START=false before the next restart."
+  echo "Re-seeding built-in strategy definitions and default policies..."
+  python manage.py shell -c 'from importlib import import_module; from django.apps import apps; import_module("apps.strategies.migrations.0002_orderpolicy_strategydefinition_strategyriskpolicy_and_more").seed_plugins(apps, None)'
+  echo "Database reset and strategy catalog seed completed. Set CLEANUP_DATABASE_ON_START=false before the next restart."
 fi
 
 echo "Checking required Kafka topics..."
