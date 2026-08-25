@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
-from confluent_kafka import KafkaError, KafkaException
+from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic
 from dotenv import load_dotenv
 
@@ -91,14 +93,7 @@ def required_topics() -> tuple[str, ...]:
     return topics
 
 
-def ensure_kafka_topics() -> None:
-    if not env_bool("KAFKA_ENABLED", False):
-        print(
-            "Kafka is disabled; skipping topic bootstrap.",
-            flush=True,
-        )
-        return
-
+def _bootstrap_servers() -> str:
     bootstrap_servers = os.getenv(
         "KAFKA_BOOTSTRAP_SERVERS",
         "",
@@ -114,6 +109,29 @@ def ensure_kafka_topics() -> None:
             "KAFKA_BOOTSTRAP_SERVERS must not contain "
             "http:// or https://"
         )
+    return bootstrap_servers
+
+
+def _admin_client(bootstrap_servers: str, admin_timeout: int) -> AdminClient:
+    return AdminClient(
+        {
+            "bootstrap.servers": bootstrap_servers,
+            "client.id": "trading-engine-topic-bootstrap",
+            "socket.timeout.ms": admin_timeout * 1000,
+            "request.timeout.ms": admin_timeout * 1000,
+        }
+    )
+
+
+def ensure_kafka_topics() -> None:
+    if not env_bool("KAFKA_ENABLED", False):
+        print(
+            "Kafka is disabled; skipping topic bootstrap.",
+            flush=True,
+        )
+        return
+
+    bootstrap_servers = _bootstrap_servers()
 
     partitions = positive_integer(
         "KAFKA_TOPIC_PARTITIONS",
@@ -142,14 +160,7 @@ def ensure_kafka_topics() -> None:
 
     topics = required_topics()
 
-    admin = AdminClient(
-        {
-            "bootstrap.servers": bootstrap_servers,
-            "client.id": "trading-engine-topic-bootstrap",
-            "socket.timeout.ms": admin_timeout * 1000,
-            "request.timeout.ms": admin_timeout * 1000,
-        }
-    )
+    admin = _admin_client(bootstrap_servers, admin_timeout)
 
     for attempt in range(1, max_attempts + 1):
         try:
@@ -264,5 +275,136 @@ def ensure_kafka_topics() -> None:
             time.sleep(retry_seconds)
 
 
+def flush_existing_kafka_topics() -> None:
+    """Delete every existing record while retaining topic configuration."""
+    if not env_bool("KAFKA_ENABLED", False):
+        print(
+            "Kafka is disabled; skipping topic cleanup.",
+            flush=True,
+        )
+        return
+
+    bootstrap_servers = _bootstrap_servers()
+    max_attempts = positive_integer("KAFKA_BOOTSTRAP_MAX_ATTEMPTS", 30)
+    retry_seconds = positive_integer("KAFKA_BOOTSTRAP_RETRY_SECONDS", 2)
+    admin_timeout = positive_integer("KAFKA_ADMIN_TIMEOUT_SECONDS", 15)
+    topics = required_topics()
+    admin = _admin_client(bootstrap_servers, admin_timeout)
+    consumer = Consumer(
+        {
+            "bootstrap.servers": bootstrap_servers,
+            "group.id": f"trading-engine-topic-cleanup-{uuid.uuid4()}",
+            "enable.auto.commit": False,
+            "socket.timeout.ms": admin_timeout * 1000,
+        }
+    )
+
+    try:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                metadata = admin.list_topics(timeout=admin_timeout)
+                existing_topics = [
+                    topic for topic in topics if topic in metadata.topics
+                ]
+                if not existing_topics:
+                    print(
+                        "No required Kafka topics exist yet; nothing to flush.",
+                        flush=True,
+                    )
+                    return
+
+                targets = []
+                for topic in existing_topics:
+                    partitions = sorted(metadata.topics[topic].partitions)
+                    for partition in partitions:
+                        marker = TopicPartition(topic, partition)
+                        low, high = consumer.get_watermark_offsets(
+                            marker,
+                            timeout=admin_timeout,
+                            cached=False,
+                        )
+                        if low < high:
+                            targets.append(TopicPartition(topic, partition, high))
+
+                if not targets:
+                    print(
+                        "All existing required Kafka topics are already empty.",
+                        flush=True,
+                    )
+                    return
+
+                print(
+                    "Flushing records from Kafka topics: "
+                    + ", ".join(existing_topics),
+                    flush=True,
+                )
+                futures = admin.delete_records(
+                    targets,
+                    operation_timeout=admin_timeout,
+                    request_timeout=admin_timeout,
+                )
+                for future in futures.values():
+                    future.result(timeout=admin_timeout)
+
+                pending = list(targets)
+                for verification_attempt in range(1, max_attempts + 1):
+                    pending = [
+                        target
+                        for target in pending
+                        if consumer.get_watermark_offsets(
+                            TopicPartition(target.topic, target.partition),
+                            timeout=admin_timeout,
+                            cached=False,
+                        )[0]
+                        < target.offset
+                    ]
+                    if not pending:
+                        print(
+                            "Kafka topic record cleanup completed.",
+                            flush=True,
+                        )
+                        return
+                    if verification_attempt < max_attempts:
+                        time.sleep(retry_seconds)
+                raise RuntimeError(
+                    "Kafka did not advance every topic low watermark after cleanup: "
+                    + ", ".join(
+                        f"{item.topic}[{item.partition}]" for item in pending
+                    )
+                )
+            except Exception as exc:
+                if attempt == max_attempts:
+                    raise RuntimeError(
+                        "Kafka topic cleanup failed after "
+                        f"{max_attempts} attempts: {exc}"
+                    ) from exc
+                print(
+                    f"Kafka topic cleanup failed: {exc}. "
+                    f"Retrying in {retry_seconds} seconds "
+                    f"({attempt}/{max_attempts}).",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(retry_seconds)
+    finally:
+        consumer.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Create or flush the required Kafka topics."
+    )
+    parser.add_argument(
+        "--flush-existing",
+        action="store_true",
+        help="Delete existing records while retaining topics and partitions.",
+    )
+    options = parser.parse_args()
+    if options.flush_existing:
+        flush_existing_kafka_topics()
+    else:
+        ensure_kafka_topics()
+
+
 if __name__ == "__main__":
-    ensure_kafka_topics()
+    main()

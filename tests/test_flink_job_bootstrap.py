@@ -14,6 +14,7 @@ from scripts.ensure_flink_jobs import (
     ConfigurationError,
     FlinkRestClient,
     Job,
+    cancel_required_flink_jobs,
     ensure_job,
     ensure_required_flink_jobs,
     submission_decision,
@@ -317,6 +318,35 @@ def test_terminal_job_is_deliberately_resubmitted_and_verified(tmp_path):
     assert client.list_calls == 1
 
 
+def test_streaming_cleanup_resubmits_without_terminal_checkpoint(tmp_path):
+    config = replace(config_for(tmp_path), restore_terminal_checkpoints=False)
+    name = config.required_jobs[0]
+    old = Job("7" * 32, name, "CANCELED")
+    new = Job("8" * 32, name, "RUNNING")
+    checkpoint = CompletedCheckpoint(12, "file:///checkpoints/12", 987654)
+    client = FakeClient(
+        [[old]],
+        details={new.job_id: [new]},
+        checkpoints={old.job_id: checkpoint},
+    )
+    submissions = []
+
+    def submit(_config, required_name, restore_path):
+        submissions.append((required_name, restore_path))
+        return new.job_id
+
+    result = ensure_job(
+        client,
+        config,
+        name,
+        submit=submit,
+        sleep=lambda _: None,
+    )
+
+    assert result == new
+    assert submissions == [(name, None)]
+
+
 def test_failed_cli_attempt_requeries_and_observes_concurrent_job(tmp_path):
     config = config_for(tmp_path)
     name = config.required_jobs[0]
@@ -614,3 +644,72 @@ def test_postgresql_lock_waits_then_releases(tmp_path):
     assert sum("pg_try_advisory_lock" in row[0] for row in connection.statements) == 2
     assert sum("pg_advisory_unlock" in row[0] for row in connection.statements) == 1
     assert connection.closed is True
+
+
+def test_streaming_cleanup_cancels_only_active_required_jobs(tmp_path):
+    config = config_for(
+        tmp_path,
+        required_jobs=("market-normalization-v2", "bar-aggregation-v2"),
+    )
+    (config.files_root / "bar_aggregation.py").write_text(
+        "pass\n", encoding="utf-8"
+    )
+    required_running = Job("a" * 32, "market-normalization-v2", "RUNNING")
+    required_starting = Job("b" * 32, "bar-aggregation-v2", "INITIALIZING")
+    required_terminal = Job("c" * 32, "market-normalization-v2", "FAILED")
+    unrelated = Job("d" * 32, "unrelated-job", "RUNNING")
+
+    class CleanupClient:
+        def __init__(self):
+            self.jobs = [
+                required_running,
+                required_starting,
+                required_terminal,
+                unrelated,
+            ]
+            self.cancellations = []
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def cancel_job(self, job_id):
+            self.cancellations.append(job_id)
+            self.jobs = [
+                Job(item.job_id, item.name, "CANCELLING")
+                if item.job_id == job_id
+                else item
+                for item in self.jobs
+            ]
+
+        def get_job(self, job_id):
+            for index, item in enumerate(self.jobs):
+                if item.job_id == job_id:
+                    if item.state == "CANCELLING":
+                        item = Job(item.job_id, item.name, "CANCELED")
+                        self.jobs[index] = item
+                    return item
+            return None
+
+    @contextmanager
+    def lock(_config):
+        yield
+
+    client = CleanupClient()
+    canceled = cancel_required_flink_jobs(
+        config,
+        client=client,
+        lock=lock,
+        sleep=lambda _: None,
+    )
+
+    assert client.cancellations == [required_running.job_id, required_starting.job_id]
+    assert [job.state for job in canceled] == ["CANCELED", "CANCELED"]
+    final = {job.job_id: job.state for job in client.jobs}
+    assert final[required_terminal.job_id] == "FAILED"
+    assert final[unrelated.job_id] == "RUNNING"
+
+
+def test_streaming_cleanup_is_skipped_when_flink_bootstrap_is_disabled(tmp_path):
+    config = replace(config_for(tmp_path), enabled=False)
+
+    assert cancel_required_flink_jobs(config) == []

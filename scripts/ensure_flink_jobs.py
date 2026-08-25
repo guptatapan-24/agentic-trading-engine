@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import json
 import os
@@ -201,6 +202,7 @@ class BootstrapConfig:
     cancel_timeout_seconds: float = 120
     checkpoint_timeout_seconds: float = 120
     repair_status_path: Path = Path("/tmp/flink-job-bootstrap-status.json")
+    restore_terminal_checkpoints: bool = True
 
     @classmethod
     def from_environment(cls) -> "BootstrapConfig":
@@ -253,6 +255,9 @@ class BootstrapConfig:
                     "FLINK_BOOTSTRAP_STATUS_PATH",
                     "/tmp/flink-job-bootstrap-status.json",
                 )
+            ),
+            restore_terminal_checkpoints=not _environment_bool(
+                "CLEANUP_DATABASE_ON_START", False
             ),
         )
 
@@ -946,7 +951,9 @@ def ensure_job(
         ]
         restore_checkpoint = (
             repair_checkpoint
-            if repair_checkpoint is not None and repair_checkpoint.external_path
+            if config.restore_terminal_checkpoints
+            and repair_checkpoint is not None
+            and repair_checkpoint.external_path
             else None
         )
         if terminal_matches:
@@ -957,12 +964,15 @@ def ensure_job(
                 _format_jobs(terminal_matches),
             )
             retained = []
-            for terminal_job in terminal_matches:
-                checkpoint = client.latest_completed_checkpoint(terminal_job.job_id)
-                if checkpoint is not None and checkpoint.external_path:
-                    retained.append((checkpoint, terminal_job))
-            if restore_checkpoint is not None and repair_job is not None:
-                retained.append((restore_checkpoint, repair_job))
+            if config.restore_terminal_checkpoints:
+                for terminal_job in terminal_matches:
+                    checkpoint = client.latest_completed_checkpoint(
+                        terminal_job.job_id
+                    )
+                    if checkpoint is not None and checkpoint.external_path:
+                        retained.append((checkpoint, terminal_job))
+                if restore_checkpoint is not None and repair_job is not None:
+                    retained.append((restore_checkpoint, repair_job))
             if retained:
                 restore_checkpoint, checkpoint_job = max(
                     retained,
@@ -977,10 +987,16 @@ def ensure_job(
                     restore_checkpoint.checkpoint_id,
                     checkpoint_job.job_id,
                 )
-            else:
+            elif config.restore_terminal_checkpoints:
                 LOGGER.info(
                     "No retained completed checkpoint is exposed for terminal job "
                     "'%s'; resubmitting with its preserved Kafka offset policy",
+                    required_name,
+                )
+            else:
+                LOGGER.info(
+                    "Streaming cleanup is enabled; resubmitting '%s' without "
+                    "restoring terminal checkpoints",
                     required_name,
                 )
         else:
@@ -1176,13 +1192,87 @@ def ensure_required_flink_jobs(
         return running
 
 
-def main() -> int:
+def cancel_required_flink_jobs(
+    config: BootstrapConfig | None = None,
+    *,
+    client: FlinkRestClient | None = None,
+    lock: Callable[[BootstrapConfig], object] = postgresql_bootstrap_lock,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[Job]:
+    """Cancel required jobs so a destructive startup can begin with empty state."""
+    config = config or BootstrapConfig.from_environment()
+    if not config.enabled:
+        LOGGER.info("Flink automatic job submission is disabled; skipping cleanup")
+        return []
+    config.validate()
+    client = client or FlinkRestClient(config.rest_url, config.rest_timeout_seconds)
+
+    wait_for_flink(client, config, sleep=sleep)
+    canceled = []
+    with lock(config):
+        jobs = client.list_jobs()
+        active = [
+            job
+            for job in jobs
+            if job.name in config.required_jobs and job.state not in TERMINAL_STATES
+        ]
+        if not active:
+            LOGGER.info("No active required Flink jobs need cancellation")
+            return []
+        for job in active:
+            LOGGER.warning(
+                "Streaming cleanup: canceling Flink job '%s' (%s) in state %s",
+                job.name,
+                job.job_id,
+                job.state,
+            )
+            client.cancel_job(job.job_id)
+        for job in active:
+            terminal = wait_for_terminal_state(client, job, config, sleep=sleep)
+            LOGGER.info(
+                "Streaming cleanup: Flink job '%s' (%s) reached %s",
+                terminal.name,
+                terminal.job_id,
+                terminal.state,
+            )
+            canceled.append(terminal)
+
+        remaining = [
+            job
+            for job in client.list_jobs()
+            if job.name in config.required_jobs and job.state not in TERMINAL_STATES
+        ]
+        if remaining:
+            raise BootstrapError(
+                "Required Flink jobs remained active after cleanup: "
+                + _format_jobs(remaining)
+            )
+    return canceled
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Bootstrap or cancel required PyFlink jobs."
+    )
+    parser.add_argument(
+        "--cancel-required",
+        action="store_true",
+        help="Cancel active required jobs and wait for terminal state.",
+    )
+    options = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stdout,
     )
     try:
+        if options.cancel_required:
+            canceled = cancel_required_flink_jobs()
+            LOGGER.info(
+                "Flink cleanup completed; canceled %d required job(s)",
+                len(canceled),
+            )
+            return 0
         ensure_required_flink_jobs()
     except BootstrapError as exc:
         LOGGER.error("Flink job bootstrap failed [%s]: %s", type(exc).__name__, exc)
