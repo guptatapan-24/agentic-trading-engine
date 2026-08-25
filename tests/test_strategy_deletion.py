@@ -13,7 +13,7 @@ from apps.allocation.models import (
     RebalanceRun,
     StrategyCapitalSnapshot,
 )
-from apps.audit.models import AuditEvent
+from apps.audit.models import AuditEvent, OutboxEvent
 from apps.execution.models import Fill
 from apps.instruments.models import BrokerContract, Instrument
 from apps.oms.models import Order, OrderIntent
@@ -416,6 +416,71 @@ def test_deletion_updates_shared_input_reference_counts(portfolio, instrument):
     requirement.refresh_from_db()
     assert requirement.active_ref_count == 1
     assert requirement.bindings.filter(strategy_instance=second, active=True).exists()
+    assert not OutboxEvent.objects.filter(
+        event_type="strategy.inputs.changed",
+        payload__deletion=True,
+    ).exists()
+
+
+def test_deletion_tombstones_shared_input_when_only_inactive_binding_remains(
+    portfolio, instrument
+):
+    first = make_instance(portfolio, instrument, "Active shared delete")
+    second = make_instance(portfolio, instrument, "Inactive shared survivor")
+    activate_strategy(first)
+    requirement = first.input_bindings.get().requirement
+
+    delete_strategy_instance(
+        first.pk,
+        first.name,
+        attempt_key="inactive-shared-input-delete",
+        actor="test",
+    )
+
+    requirement.refresh_from_db()
+    assert requirement.active_ref_count == 0
+    assert requirement.bindings.filter(
+        strategy_instance=second,
+        active=False,
+    ).exists()
+    event = OutboxEvent.objects.get(
+        event_type="strategy.inputs.changed",
+        payload__deletion=True,
+    )
+    assert event.payload["removed_requirement_hashes"] == [
+        requirement.identity_hash
+    ]
+
+
+def test_deletion_publishes_durable_tombstone_for_unused_stream_inputs(
+    portfolio, instrument
+):
+    instance = make_instance(portfolio, instrument, "Delete stream inputs")
+    activate_strategy(instance)
+    instance_id = instance.pk
+    requirement_hashes = sorted(
+        instance.input_bindings.values_list("requirement__identity_hash", flat=True)
+    )
+
+    result = delete_strategy_instance(
+        instance_id,
+        instance.name,
+        attempt_key="stream-input-delete",
+        actor="test",
+    )
+
+    assert result["deleted"]["input_requirements_removed"] == len(requirement_hashes)
+    assert not StrategyInstance.objects.filter(pk=instance_id).exists()
+    event = OutboxEvent.objects.get(
+        event_type="strategy.inputs.changed",
+        payload__deletion=True,
+    )
+    assert event.aggregate_type == "instrument"
+    assert event.aggregate_id == str(instrument.pk)
+    assert event.partition_key == str(instrument.pk)
+    assert event.payload["strategy_instance_id"] == instance_id
+    assert event.payload["requirements"] == []
+    assert event.payload["removed_requirement_hashes"] == requirement_hashes
 
 
 def test_strategy_deletion_is_atomic_on_unexpected_failure(

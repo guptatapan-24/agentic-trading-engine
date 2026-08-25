@@ -5,9 +5,13 @@ import pytest
 from django.utils import timezone
 
 from apps.instruments.models import Instrument
-from apps.market_data.fallback import _canonical_outbox_key
+from apps.market_data.fallback import (
+    _canonical_outbox_key,
+    _provider_market_data_type,
+)
 from apps.market_streams.models import InstrumentMarketState
 from apps.risk.pricing import OrderPriceUnavailable, trusted_market_price
+from streaming.flink.jobs.processing import normalize_market_event
 
 
 pytestmark = pytest.mark.django_db
@@ -75,3 +79,32 @@ def test_warmup_bar_outbox_identity_changes_with_provider_generation():
     payload["provider_generation"] = 2
 
     assert _canonical_outbox_key(payload) != first
+
+
+def test_legacy_ibkr_delayed_event_cannot_be_mislabeled_live(instrument):
+    received_at = "2026-08-25T12:00:05+00:00"
+    raw = {
+        "source_event_id": "ibkr-delayed:265598:2026-08-25T11:45:00+00:00",
+        "symbol": instrument.symbol,
+        "instrument_id": instrument.pk,
+        "event_kind": "TICK",
+        "event_time": "2026-08-25T11:45:00+00:00",
+        "received_at": received_at,
+        "price": "645.12",
+        "source": "ibkr_delayed",
+        # Legacy Gateway events either omitted this field or supplied the
+        # historical LIVE default despite using the delayed IBKR source.
+        "market_data_type": "LIVE",
+    }
+
+    assert _provider_market_data_type(raw) == "DELAYED"
+    canonical = normalize_market_event(raw, {})
+    assert canonical["market_data_type"] == "DELAYED"
+    assert canonical["received_at"] == received_at
+
+
+def test_non_delayed_source_rejects_unknown_market_data_type():
+    with pytest.raises(ValueError, match="market_data_type"):
+        _provider_market_data_type(
+            {"source": "ibkr_live", "market_data_type": "UNKNOWN"}
+        )

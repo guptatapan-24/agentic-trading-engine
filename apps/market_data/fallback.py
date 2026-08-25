@@ -207,6 +207,23 @@ def _provider_processing_mode(payload):
     return processing_mode(None)
 
 
+def _provider_market_data_type(payload):
+    """Return trustworthy market-data latency metadata for a provider event.
+
+    Older Gateway builds emitted ``source=ibkr_delayed`` without the matching
+    ``market_data_type`` field (or with its legacy LIVE default).  The source is
+    authoritative for that IBKR path; preserving the wrong default makes a
+    PAPER-safe delayed quote look like stale live data.
+    """
+    source = str(payload.get("source") or "").strip().lower()
+    if source == "ibkr_delayed":
+        return "DELAYED"
+    supplied = str(payload.get("market_data_type") or "LIVE").strip().upper()
+    if supplied not in {"LIVE", "DELAYED"}:
+        raise ValueError("Market event has an invalid market_data_type")
+    return supplied
+
+
 def publish_provider_event(payload, *, received_at=None):
     """Gate a provider event by canonical contract, active provider, and provider epoch before outbox publication."""
     received_at = received_at or timezone.now()
@@ -250,8 +267,15 @@ def publish_provider_event(payload, *, received_at=None):
         except ValueError:
             _metric_increment("events_dropped",provider=provider,reason="PROCESSING_MODE_INVALID")
             return {"accepted":False,"reason":"PROCESSING_MODE_INVALID"}
+        try:market_data_type=_provider_market_data_type(payload)
+        except ValueError:
+            _metric_increment("events_dropped",provider=provider,reason="MARKET_DATA_TYPE_INVALID")
+            return {"accepted":False,"reason":"MARKET_DATA_TYPE_INVALID"}
         payload = {**payload, "provider": provider, "provider_generation": str(generation),
-            "processing_mode":mode}
+            "processing_mode":mode,"market_data_type":market_data_type,
+            # Freshness is measured at the trusted backend ingestion boundary.
+            # The exchange event_time intentionally remains delayed.
+            "received_at":received_at.isoformat()}
         parsed_window_start=parsed_window_end=None
         if payload.get("event_kind", "").upper()=="BAR":
             try:

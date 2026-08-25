@@ -297,13 +297,54 @@ def _detach_financial_history(instance, version_ids):
 
 
 def _refresh_input_requirements(requirement_ids):
-    for requirement in StrategyInputRequirement.objects.filter(pk__in=requirement_ids):
+    removed_hashes = []
+    for requirement in StrategyInputRequirement.objects.select_for_update().filter(
+        pk__in=requirement_ids
+    ):
         active_count = requirement.bindings.filter(active=True).count()
+        if active_count == 0:
+            removed_hashes.append(requirement.identity_hash)
         if not requirement.bindings.exists():
             requirement.delete()
         elif requirement.active_ref_count != active_count:
             requirement.active_ref_count = active_count
             requirement.save(update_fields=["active_ref_count", "updated_at"])
+    return sorted(removed_hashes)
+
+
+def _publish_input_removal(*, instance_id, trace_id, version, instrument_id,
+                           timeframe, removed_hashes, attempt_key):
+    """Leave a durable Flink registry tombstone after hard deletion.
+
+    The strategy aggregate and its older outbox rows are intentionally removed,
+    so this event is owned by the surviving instrument aggregate.  Shared input
+    identities are excluded because their requirements still have bindings.
+    """
+    if not removed_hashes:
+        return None
+    digest = hashlib.sha256(str(attempt_key).encode()).hexdigest()[:40]
+    event, _ = OutboxEvent.objects.get_or_create(
+        idempotency_key=f"strategy-inputs-delete:{instance_id}:{digest}",
+        defaults={
+            "topic": "strategy.inputs.v1",
+            "event_type": "strategy.inputs.changed",
+            "aggregate_type": "instrument",
+            "aggregate_id": str(instrument_id),
+            "partition_key": str(instrument_id),
+            "correlation_id": trace_id,
+            "payload": {
+                "strategy_instance_id": instance_id,
+                "trace_id": str(trace_id),
+                "strategy_version": version,
+                "instrument_id": instrument_id,
+                "timeframe": timeframe,
+                "requirements": [],
+                "removed_requirement_hashes": removed_hashes,
+                "deletion": True,
+            },
+        },
+    )
+    return event
 
 
 def _refresh_subscription(instrument_id, timeframe,gateway_session_id=None):
@@ -345,7 +386,7 @@ def _refresh_subscription(instrument_id, timeframe,gateway_session_id=None):
         transaction.on_commit(reconcile_after_commit)
 
 
-def _delete_mutable_records(instance, version_ids):
+def _delete_mutable_records(instance, version_ids, *, attempt_key):
     requirement_ids = list(
         StrategyInputBinding.objects.filter(strategy_instance=instance)
         .values_list("requirement_id", flat=True)
@@ -407,12 +448,25 @@ def _delete_mutable_records(instance, version_ids):
         | Q(scope__iexact="STRATEGY", scope_id=str(instance.pk))
     ).delete()
 
+    instance_id = instance.pk
+    trace_id = instance.workflow_trace_id
+    version = instance.version
     instrument_id = instance.instrument_id
     timeframe = instance.timeframe
     gateway_session_id=instance.portfolio.gateway_session_id
     instance.delete()
-    _refresh_input_requirements(requirement_ids)
+    removed_hashes = _refresh_input_requirements(requirement_ids)
+    _publish_input_removal(
+        instance_id=instance_id,
+        trace_id=trace_id,
+        version=version,
+        instrument_id=instrument_id,
+        timeframe=timeframe,
+        removed_hashes=removed_hashes,
+        attempt_key=attempt_key,
+    )
     _refresh_subscription(instrument_id, timeframe,gateway_session_id)
+    counts["input_requirements_removed"] = len(removed_hashes)
     return counts
 
 
@@ -479,7 +533,9 @@ def delete_strategy_instance(instance_id, expected_name, *, attempt_key=None, ac
                         "instrument_id": instance.instrument_id,
                     }
                     preserved = _detach_financial_history(instance, version_ids)
-                    deleted = _delete_mutable_records(instance, version_ids)
+                    deleted = _delete_mutable_records(
+                        instance, version_ids, attempt_key=attempt_key
+                    )
                     result.update({"deleted": deleted, "preserved": preserved})
                     AuditEvent.objects.create(
                         event_type="strategy.deletion.succeeded",

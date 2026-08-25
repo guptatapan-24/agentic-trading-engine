@@ -19,6 +19,17 @@ def utc(value):
     return dt.astimezone(timezone.utc)
 
 
+def market_data_type(event):
+    """Normalize latency metadata and repair legacy IBKR delayed events."""
+    source = str(event.get("source") or "").strip().lower()
+    if source == "ibkr_delayed":
+        return "DELAYED"
+    value = str(event.get("market_data_type") or "LIVE").strip().upper()
+    if value not in {"LIVE", "DELAYED"}:
+        raise ValueError(f"unsupported market_data_type {value}")
+    return value
+
+
 def normalize_market_event(raw, symbol_map, mode_override=None):
     kind=raw.get("event_kind","TICK").upper()
     required = ["source_event_id", "symbol", "event_time"] + (["open","high","low","close","timeframe","window_start","window_end"] if kind=="BAR" else ["price"])
@@ -37,7 +48,7 @@ def normalize_market_event(raw, symbol_map, mode_override=None):
         "price": str(price), "volume": str(volume), "source": raw.get("source", "ibkr"),"event_kind":kind,
         "provider":raw.get("provider","IBKR"),"provider_symbol":raw.get("provider_symbol"),
         "provider_generation":raw.get("provider_generation"),"subscription_key":raw.get("subscription_key"),
-        "market_data_type":str(raw.get("market_data_type") or "LIVE").upper(),
+        "market_data_type":market_data_type(raw),
         "received_at":raw.get("received_at"),
         "fallback_reason":raw.get("fallback_reason",""),
         "processing_mode":processing_mode(mode_override or raw.get("processing_mode"))}

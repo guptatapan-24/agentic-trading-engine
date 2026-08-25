@@ -6,6 +6,7 @@ from pyflink.datastream.state import ValueStateDescriptor
 from jobs.runtime import environment, sink, source
 from jobs.events import envelope
 from jobs.identity import market_quality_event_key, processing_mode
+from jobs.processing import market_data_type
 
 
 class StaleTimer(KeyedProcessFunction):
@@ -16,7 +17,7 @@ class StaleTimer(KeyedProcessFunction):
     def process_element(self,value,ctx):
         source_event=json.loads(value);tick=source_event["payload"];mode=processing_mode(tick.get("processing_mode"))
         canonical_event_id=source_event["event_id"]
-        data_type=str(tick.get("market_data_type") or "LIVE").upper()
+        data_type=market_data_type(tick)
         freshness_time=tick.get("received_at") if data_type=="DELAYED" else tick["event_time"]
         payload={"instrument_id":tick["instrument_id"],"status":"FRESH","reference_price":tick["price"],
             "latest_event_at":freshness_time,"market_event_at":tick["event_time"],"source_event_id":canonical_event_id,
@@ -35,7 +36,7 @@ class StaleTimer(KeyedProcessFunction):
     def on_timer(self,timestamp,ctx):
         stored=json.loads(self.latest.value());tick=stored["tick"]
         event_time=datetime.fromisoformat(tick["event_time"].replace("Z","+00:00"))
-        data_type=str(tick.get("market_data_type") or "LIVE").upper()
+        data_type=market_data_type(tick)
         payload={"instrument_id":tick["instrument_id"],"status":"STALE","reference_price":tick["price"],
             "latest_event_at":tick.get("received_at") if data_type=="DELAYED" else tick["event_time"],
             "market_event_at":tick["event_time"],"source_event_id":stored["source"]["event_id"],

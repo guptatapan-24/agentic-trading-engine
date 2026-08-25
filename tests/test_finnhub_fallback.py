@@ -260,6 +260,31 @@ def test_generation_gating_and_canonical_window_idempotency(settings):
     assert OutboxEvent.objects.get(topic="market.raw.v1").payload["close"] == "10"
 
 
+def test_ibkr_delayed_metadata_is_repaired_at_backend_ingress(settings):
+    enable_fallback(settings)
+    instrument, contract = canonical()
+    item = subscription(instrument, contract.conid)
+    event_time = timezone.now().replace(microsecond=0, second=0) - timedelta(minutes=15)
+    received_at = timezone.now().replace(microsecond=0)
+    payload = bar_payload(
+        item,
+        item.provider_generation,
+        event_time,
+        source="ibkr_delayed",
+    )
+    payload["market_data_type"] = "LIVE"
+    payload["received_at"] = event_time.isoformat()
+
+    result = publish_provider_event(payload, received_at=received_at)
+
+    assert result["accepted"] is True
+    stored = OutboxEvent.objects.get(topic="market.raw.v1").payload
+    assert stored["source"] == "ibkr_delayed"
+    assert stored["market_data_type"] == "DELAYED"
+    assert stored["event_time"] == event_time.isoformat()
+    assert stored["received_at"] == received_at.isoformat()
+
+
 def test_confirmed_failback_promotes_probe_epoch_and_rejects_delayed_finnhub(settings):
     enable_fallback(settings)
     settings.PRIMARY_RECOVERY_CONFIRMATION_EVENTS = 3
