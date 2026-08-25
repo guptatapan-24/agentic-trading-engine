@@ -82,6 +82,19 @@ def _safe_exception_summary(value: str | None, limit: int = 1_000) -> str:
     return redacted
 
 
+def is_transient_resource_allocation_failure(value: str | None) -> bool:
+    """Return whether Flink is restarting while canceled slots are released."""
+    normalized = str(value or "").lower()
+    return any(
+        marker in normalized
+        for marker in (
+            "noresourceavailableexception",
+            "could not acquire the minimum required resources",
+            "not enough resources available",
+        )
+    )
+
+
 class RepairStatusStore:
     """Persist only bounded, non-secret repair outcomes for diagnostics."""
 
@@ -638,6 +651,7 @@ def wait_for_job(
 ) -> Job:
     deadline = monotonic() + config.start_timeout_seconds
     last_state = "NOT_VISIBLE"
+    resource_wait_logged = False
     while True:
         try:
             observed = client.get_job(expected.job_id)
@@ -669,6 +683,26 @@ def wait_for_job(
                 return observed
             if observed.state == "RESTARTING":
                 root_exception = client.root_exception(observed.job_id)
+                if is_transient_resource_allocation_failure(root_exception):
+                    if not resource_wait_logged:
+                        LOGGER.warning(
+                            "Flink job '%s' (%s) is waiting for TaskManager "
+                            "resources released by canceled jobs; allowing it to "
+                            "recover within the %g second start timeout",
+                            observed.name,
+                            observed.job_id,
+                            config.start_timeout_seconds,
+                        )
+                        resource_wait_logged = True
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise BootstrapError(
+                            f"Timed out waiting for Flink job '{observed.name}' "
+                            f"({observed.job_id}) to recover from temporary resource "
+                            "allocation pressure"
+                        )
+                    sleep(min(config.poll_interval_seconds, remaining))
+                    continue
                 LOGGER.error(
                     "Flink job '%s' (%s) returned to RESTARTING; root exception: %s",
                     observed.name,
@@ -902,10 +936,9 @@ def ensure_job(
             )
             try:
                 if decision.job.state == "RESTARTING":
-                    raise JobRestartingError(
-                        decision.job,
-                        client.root_exception(decision.job.job_id),
-                    )
+                    root_exception = client.root_exception(decision.job.job_id)
+                    if not is_transient_resource_allocation_failure(root_exception):
+                        raise JobRestartingError(decision.job, root_exception)
                 running = wait_for_job(client, decision.job, config, sleep=sleep)
                 return finish_repair(running)
             except JobRestartingError as exc:
@@ -1163,15 +1196,27 @@ def ensure_required_flink_jobs(
             "Missing required Flink jobs: %s",
             ", ".join(missing_jobs) if missing_jobs else "none",
         )
+        bootstrap_failures = []
         for name in config.required_jobs:
-            ensure_job(
-                client,
-                config,
-                name,
-                submit=submit,
-                reporter=status_store.record,
-                sleep=sleep,
-            )
+            try:
+                ensure_job(
+                    client,
+                    config,
+                    name,
+                    submit=submit,
+                    reporter=status_store.record,
+                    sleep=sleep,
+                )
+            except BootstrapError as exc:
+                bootstrap_failures.append(
+                    f"{name}={type(exc).__name__}: {_safe_exception_summary(str(exc))}"
+                )
+                LOGGER.error(
+                    "Required Flink job '%s' could not be made healthy; continuing "
+                    "with the remaining required jobs: %s",
+                    name,
+                    _safe_exception_summary(str(exc)),
+                )
 
         final_jobs = client.list_jobs()
         LOGGER.info("Final Flink jobs: %s", _format_jobs(final_jobs))
@@ -1185,9 +1230,15 @@ def ensure_required_flink_jobs(
                 states = ",".join(job.state for job in decision.matches) or "MISSING"
                 unresolved.append(f"{name}={states}")
         if unresolved:
+            failure_details = (
+                "; bootstrap failures: " + "; ".join(bootstrap_failures)
+                if bootstrap_failures
+                else ""
+            )
             raise BootstrapError(
                 "Required Flink jobs are not RUNNING after bootstrap: "
                 + ", ".join(unresolved)
+                + failure_details
             )
         return running
 

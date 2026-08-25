@@ -289,6 +289,38 @@ def test_transitional_job_is_waited_for_without_duplicate_submission(tmp_path):
     assert submissions == []
 
 
+def test_resource_starved_restarting_job_is_allowed_to_recover(tmp_path):
+    config = config_for(tmp_path)
+    name = config.required_jobs[0]
+    job_id = "0" * 32
+    restarting = Job(job_id, name, "RESTARTING")
+    running = Job(job_id, name, "RUNNING")
+    client = FakeClient(
+        [[restarting]],
+        {job_id: [restarting, running]},
+        root_exceptions={
+            job_id: (
+                "org.apache.flink.runtime.jobmanager.scheduler."
+                "NoResourceAvailableException: Could not acquire the minimum "
+                "required resources"
+            )
+        },
+    )
+    submissions = []
+
+    result = ensure_job(
+        client,
+        config,
+        name,
+        submit=lambda *args: submissions.append(args),
+        sleep=lambda _: None,
+    )
+
+    assert result == running
+    assert submissions == []
+    assert client.cancellations == []
+
+
 def test_terminal_job_is_deliberately_resubmitted_and_verified(tmp_path):
     config = config_for(tmp_path)
     name = config.required_jobs[0]
@@ -460,6 +492,49 @@ def test_full_bootstrap_is_idempotent_across_repeated_runs(tmp_path):
 
     assert first == second == [client.job]
     assert submissions == [name]
+
+
+def test_full_bootstrap_attempts_remaining_jobs_after_one_failure(tmp_path):
+    config = config_for(
+        tmp_path,
+        required_jobs=("market-normalization-v2", "bar-aggregation-v2"),
+    )
+    (config.files_root / "bar_aggregation.py").write_text(
+        "pass\n", encoding="utf-8"
+    )
+    first = Job("1" * 32, "market-normalization-v2", "RESTARTING")
+    second = Job("2" * 32, "bar-aggregation-v2", "RUNNING")
+
+    class PartiallyHealthyClient:
+        def __init__(self):
+            self.list_calls = 0
+
+        def list_jobs(self):
+            self.list_calls += 1
+            return [first, second]
+
+        def get_job(self, job_id):
+            return first if job_id == first.job_id else second
+
+        def root_exception(self, job_id):
+            assert job_id == first.job_id
+            return "Kafka broker connection timed out"
+
+    @contextmanager
+    def lock(_config):
+        yield
+
+    client = PartiallyHealthyClient()
+    with pytest.raises(BootstrapError, match="market-normalization-v2=RESTARTING"):
+        ensure_required_flink_jobs(
+            config,
+            client=client,
+            lock=lock,
+            sleep=lambda _: None,
+        )
+
+    # Availability, initial inventory, both per-job decisions, and final inventory.
+    assert client.list_calls == 5
 
 
 def test_restarting_job_with_known_missing_python_is_canceled_and_replaced(tmp_path):

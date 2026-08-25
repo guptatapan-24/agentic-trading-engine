@@ -23,7 +23,7 @@ if [ "${cleanup_database_on_start}" = "true" ]; then
   python manage.py flush --noinput
   echo "Re-seeding built-in strategy definitions and default policies..."
   python manage.py shell -c 'from importlib import import_module; from django.apps import apps; import_module("apps.strategies.migrations.0002_orderpolicy_strategydefinition_strategyriskpolicy_and_more").seed_plugins(apps, None)'
-  echo "Database and streaming-state reset completed. Set CLEANUP_DATABASE_ON_START=false before the next restart."
+  echo "Database and streaming-state reset completed; the next Backend restart will repeat this cleanup while CLEANUP_DATABASE_ON_START=true."
 fi
 
 echo "Checking required Kafka topics..."
