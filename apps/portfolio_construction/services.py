@@ -689,8 +689,11 @@ def run_construction(construction_run, *, refresh_history=True):
             item["strategy_name"], item["symbol"], item["execution_timeframe"], item["identity"]
         ))
         positions = {
-            item.instrument_id: D(item.quantity) * D(item.market_price) / D(run.nav)
-            for item in PortfolioPosition.objects.filter(portfolio=run.plan.portfolio)
+            item.instrument_id: D(item.quantity) * D(item.market_price)
+            * D(item.instrument.multiplier or 1) / D(run.nav)
+            for item in PortfolioPosition.objects.filter(
+                portfolio=run.plan.portfolio
+            ).select_related("instrument")
             if D(item.market_price) > 0
         }
         with transaction.atomic():

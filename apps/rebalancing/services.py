@@ -75,6 +75,28 @@ def _snapshot_attribution(snapshot):
     return attribution, contribution_rows
 
 
+def _option_execution_stage(snapshot, instrument_id, delta):
+    if snapshot is None:
+        return None
+    rows = [
+        row for row in snapshot.target_contributions
+        if int(row["instrument_id"]) == int(instrument_id)
+        and (row.get("target_metadata") or {}).get("option_strategy")
+    ]
+    if not rows:
+        return None
+    stages = []
+    for row in rows:
+        metadata = row.get("target_metadata") or {}
+        if metadata.get("exit"):
+            # Cover short contracts before selling long protection.
+            stages.append(0 if delta > 0 else 1)
+        else:
+            # Establish long protection before opening a short contract.
+            stages.append(0 if metadata.get("hedge_first") else 1)
+    return min(stages)
+
+
 def _portfolio_order_limit(snapshot, quantity, notional):
     limits = snapshot.portfolio_risk_limits or {}
     maximum_quantity = D(str(limits.get("maximum_order_quantity", "Infinity")))
@@ -205,16 +227,22 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
         if optimization_run.portfolio_id != portfolio.pk or optimization_run.status != "COMPLETED":
             raise ValueError("Optimization run is not a completed target set for this portfolio")
         target_weights = {item.instrument_id: D(item.optimized_weight) for item in optimization_run.targets.all()}
+        target_quantities = {}
         attribution = {}
     elif construction_run:
         if construction_run.plan.portfolio_id != portfolio.pk or construction_run.status != "COMPLETED":
             raise ValueError("Construction run is not a completed target set for this portfolio")
         target_weights = {item.instrument_id: D(item.target_weight) for item in construction_run.targets.all()}
+        target_quantities = {}
         attribution = {}
     else:
         target_weights = {
             int(instrument_id): D(str(weight))
             for instrument_id, weight in target_snapshot.net_targets.items()
+        }
+        target_quantities = {
+            int(instrument_id): D(str(quantity))
+            for instrument_id, quantity in target_snapshot.net_target_quantities.items()
         }
         attribution, contribution_rows = _snapshot_attribution(target_snapshot)
     # A strategy target snapshot owns only its contributed instruments. Broker
@@ -222,7 +250,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
     # must remain HOLD; treating their absent target as zero would turn an
     # unrelated automatic strategy into an account-wide liquidation.
     instrument_ids = (
-        set(target_weights)
+        set(target_weights) | set(target_quantities)
         if target_snapshot and automatic
         else set(target_weights) | set(current_rows)
     )
@@ -231,6 +259,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             instrument_id
             for instrument_id in instrument_ids
             if target_weights.get(instrument_id, D(0)) == 0
+            and target_quantities.get(instrument_id, D(0)) == 0
             and instrument_id not in current_rows
             and D(
                 str(
@@ -271,15 +300,23 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             current = D(str(position_snapshot.get("projected_quantity", 0)))
         else:
             current = D(row.quantity if row else 0)
-        weight = D(target_weights.get(instrument_id, 0)); current_weight = current*price/nav
+        multiplier = D(str(instrument.multiplier or 1))
+        exact_quantity = instrument_id in target_quantities
+        weight = D(target_weights.get(instrument_id, 0)); current_weight = current*price*multiplier/nav
         drift = weight-current_weight
         lot = D(str((prices or {}).get(f"lot:{instrument_id}", instrument.lot_size)))
-        target_qty = _round_lot(weight*nav/price, lot)
+        target_qty = _round_lot(
+            target_quantities[instrument_id] if exact_quantity else weight*nav/(price*multiplier),
+            lot,
+        )
+        if exact_quantity:
+            weight = target_qty*price*multiplier/nav
+            drift = weight-current_weight
         delta = target_qty-current
-        notional = abs(delta*price)
+        notional = abs(delta*price*multiplier)
         reason = ""
         if instrument_id in unusable: reason = "STALE_OR_UNAVAILABLE_PRICE"
-        elif abs(drift) < D(policy.instrument_drift_threshold) and trigger not in {"MANUAL", "SCHEDULED", "DEPOSIT", "WITHDRAWAL"}: reason = "BELOW_DRIFT_THRESHOLD"
+        elif not exact_quantity and abs(drift) < D(policy.instrument_drift_threshold) and trigger not in {"MANUAL", "SCHEDULED", "DEPOSIT", "WITHDRAWAL"}: reason = "BELOW_DRIFT_THRESHOLD"
         elif abs(delta) < D(policy.minimum_trade_quantity): reason = "BELOW_MINIMUM_QUANTITY"
         elif notional < D(policy.minimum_trade_notional): reason = "BELOW_MINIMUM_NOTIONAL"
         elif strict_market_state and not hasattr(instrument, "broker_contract"): reason = "UNQUALIFIED_CONTRACT"
@@ -288,35 +325,42 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
         estimated_cost = D(policy.fee_buffer) + notional*VARIABLE_FEE_RATE
         benefit = abs(drift)*nav
         if not reason and estimated_cost >= benefit: reason = "COST_EXCEEDS_BENEFIT"
+        option_stage = _option_execution_stage(target_snapshot, instrument_id, delta)
         candidates.append({"instrument":instrument, "weight":weight, "current":current, "current_weight":current_weight,
             "drift":drift, "target":target_qty, "delta":delta, "price":price, "lot":lot,
+            "multiplier":multiplier,"exact_quantity":exact_quantity,"option_stage":option_stage,
             "estimated_cost":estimated_cost, "reason":reason})
-    candidates.sort(key=lambda x: (0 if x["delta"]<0 else 1, -abs(x["drift"]), x["estimated_cost"], x["instrument"].pk))
+    has_option_stages=any(item["option_stage"] is not None and not item["reason"] for item in candidates)
+    has_option_hedge_stage=any(item["option_stage"] == 0 and not item["reason"] for item in candidates)
+    candidates.sort(key=lambda x: (
+        x["option_stage"] if has_option_stages and x["option_stage"] is not None else (0 if x["delta"]<0 else 1),
+        -abs(x["drift"]),x["estimated_cost"],x["instrument"].pk,
+    ))
     turnover_used = D(0)
     buy_cash = max(available_cash*(D(1)-D(policy.cash_buffer_percent)), D(0))
     for rank, item in enumerate(candidates):
         item["desired_delta"] = item["delta"]
         if not item["reason"] and item["delta"] > 0:
             affordable = _floor_lot(
-                max(buy_cash-D(policy.fee_buffer), D(0))/(item["price"]*(D(1)+VARIABLE_FEE_RATE)),
+                max(buy_cash-D(policy.fee_buffer), D(0))/(item["price"]*item["multiplier"]*(D(1)+VARIABLE_FEE_RATE)),
                 item["lot"],
             )
             if affordable < item["delta"]:
                 item["delta"] = affordable
             if item["delta"] <= 0:
                 item["reason"] = "CASH_OR_FEE_BUFFER"
-        trade_turnover = abs(item["delta"]*item["price"])/nav if not item["reason"] else D(0)
+        trade_turnover = abs(item["delta"]*item["price"]*item["multiplier"])/nav if not item["reason"] else D(0)
         if not item["reason"] and turnover_used+trade_turnover > D(policy.maximum_turnover):
             item["reason"] = "TURNOVER_LIMIT"
         if not item["reason"]:
             turnover_used += trade_turnover
             if item["delta"] < 0 and policy.sell_before_buy:
-                sell_notional = abs(item["delta"])*item["price"]
+                sell_notional = abs(item["delta"])*item["price"]*item["multiplier"]
                 buy_cash += max(sell_notional-D(policy.fee_buffer)-sell_notional*VARIABLE_FEE_RATE, D(0))
             elif item["delta"] > 0:
-                buy_notional = item["delta"]*item["price"]
+                buy_notional = item["delta"]*item["price"]*item["multiplier"]
                 buy_cash -= buy_notional+D(policy.fee_buffer)+buy_notional*VARIABLE_FEE_RATE
-            item["estimated_cost"] = D(policy.fee_buffer) + abs(item["delta"]*item["price"])*VARIABLE_FEE_RATE
+            item["estimated_cost"] = D(policy.fee_buffer) + abs(item["delta"]*item["price"]*item["multiplier"])*VARIABLE_FEE_RATE
         item["target_row"] = TargetPortfolioPosition.objects.create(rebalance=run, instrument=item["instrument"],
             target_weight=item["weight"], target_quantity=item["target"], trade_quantity=D(0) if item["reason"] else item["delta"],
             reference_price=item["price"], current_quantity=item["current"], current_weight=item["current_weight"],
@@ -328,9 +372,21 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
     run.phase = (
         "PREVIEW_COMPLETE"
         if run_type == RunType.PREVIEW
-        else ("SELLS" if policy.sell_before_buy and planned_has_sells else "BUYS")
+        else (
+            ("OPTION_HEDGES" if has_option_hedge_stage else "OPTION_SHORTS") if has_option_stages
+            else ("SELLS" if policy.sell_before_buy and planned_has_sells else "BUYS")
+        )
     )
     run.status = "PLANNED" if run_type == RunType.PREVIEW else "INTENTS_CREATED"
+    if has_option_stages:
+        run.snapshot={
+            **run.snapshot,
+            "option_execution_stages": {
+                "0": [item["instrument"].pk for item in candidates if item["option_stage"] == 0 and not item["reason"]],
+                "1": [item["instrument"].pk for item in candidates if item["option_stage"] == 1 and not item["reason"]],
+                "rule": "LONG_PROTECTION_BEFORE_SHORT_ENTRY;SHORT_COVER_BEFORE_LONG_EXIT",
+            },
+        }
     run.last_recalculated_at = timezone.now()
     run.save(update_fields=["nav","snapshot","total_drift","planned_turnover","phase","status","last_recalculated_at"])
     if run_type == RunType.EXECUTION:
@@ -338,7 +394,10 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             if item["reason"] or not item["delta"]:
                 continue
             is_buy = item["delta"] > 0
-            eligible = not (policy.sell_before_buy and is_buy and run.phase == "SELLS")
+            eligible = (
+                item["option_stage"] != 1 if run.phase == "OPTION_HEDGES"
+                else not (policy.sell_before_buy and is_buy and run.phase == "SELLS")
+            )
             contributions = attribution.get(item["instrument"].pk, {})
             order_type,tif,limit_price=_net_order_policy(
                 target_snapshot, item["instrument"].pk, item["price"], "BUY" if is_buy else "SELL"
@@ -363,8 +422,14 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
                     "side":"BUY" if is_buy else "SELL","quantity":abs(item["delta"]),"order_type":order_type,
                     "time_in_force":tif,"limit_price":limit_price,"strategy_versions":sorted(version_ids)}), source="REBALANCE",
                 origin=OrderIntent.Origin.REBALANCE, mode=mode, requires_fresh_price=True,
-                execution_priority=item["target_row"].rank, eligible=eligible)
-            if strict_market_state:
+                execution_priority=(item["option_stage"] or 0)*10000+item["target_row"].rank, eligible=eligible)
+            # Exact multi-leg option lots are already bounded by the strategy,
+            # portfolio, quote-freshness, and pre-trade option-collateral checks.
+            # The generic single-instrument ADV/weight sizer would independently
+            # resize legs and can destroy a defined-risk hedge ratio.
+            if strict_market_state and not (
+                item["exact_quantity"] and item["instrument"].asset_class == "OPT"
+            ):
                 from apps.position_sizing.models import PositionSizingPolicy
                 from apps.position_sizing.services import size_and_record
                 sizing_policy = PositionSizingPolicy.objects.filter(portfolio=portfolio, enabled=True).first() or PositionSizingPolicy.objects.create(portfolio=portfolio)
@@ -414,7 +479,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
                  "construction_run_id":construction_run.pk if construction_run else None,
                  "target_snapshot_id":target_snapshot.pk if target_snapshot else None},
         idempotency_key=f"rebalance:{run.pk}:planned")
-    if run_type == RunType.EXECUTION and run.phase != "SELLS":
+    if run_type == RunType.EXECUTION and run.phase not in {"SELLS","OPTION_HEDGES"}:
         run = _finish_rebalance_at_safe_boundary(run)
     return run
 
@@ -424,6 +489,33 @@ def advance_rebalance(run):
     run = RebalanceRun.objects.select_for_update().get(pk=run.pk)
     if run.run_type != RunType.EXECUTION:
         return run
+    if run.phase == "OPTION_HEDGES":
+        stage_ids=set((run.snapshot.get("option_execution_stages") or {}).get("0",[]))
+        stage_intents=list(OrderIntent.objects.filter(rebalance=run,instrument_id__in=stage_ids))
+        requested=sum((D(intent.quantity) for intent in stage_intents),D(0))
+        filled=sum((D(intent.order.filled_quantity) for intent in stage_intents if hasattr(intent,"order")),D(0))
+        threshold=D(run.policy.partial_fill_threshold if run.policy else "0.95")
+        terminal=all(
+            (hasattr(intent,"order") and intent.order.status in TERMINAL_ORDER_STATUSES)
+            or (not hasattr(intent,"order") and intent.operation_status in TERMINAL_INTENT_STATUSES)
+            for intent in stage_intents
+        )
+        fill_ratio=filled/requested if requested else D(1)
+        if terminal and fill_ratio < threshold:
+            run.phase="BLOCKED";run.status="PARTIALLY_COMPLETED" if filled else "FAILED"
+            run.last_error=(f"Option protection stage ended at fill ratio {fill_ratio}; required threshold is {threshold}. Short-leg intents remain ineligible.")
+            run.last_recalculated_at=timezone.now();run.completed_at=timezone.now()
+            run.save(update_fields=["phase","status","last_error","last_recalculated_at","completed_at"])
+            from apps.rebalancing.coordinator import release_portfolio_coordination
+            release_portfolio_coordination(run)
+            return run
+        if requested == 0 or fill_ratio >= threshold:
+            stage_one_ids=set((run.snapshot.get("option_execution_stages") or {}).get("1",[]))
+            OrderIntent.objects.filter(rebalance=run,instrument_id__in=stage_one_ids).update(eligible=True)
+            run.phase="OPTION_SHORTS";run.status="EXECUTING";run.last_error=""
+            run.last_recalculated_at=timezone.now()
+            run.save(update_fields=["phase","status","last_error","last_recalculated_at"])
+        return _finish_rebalance_at_safe_boundary(run)
     if run.phase != "SELLS":
         return _finish_rebalance_at_safe_boundary(run)
     sell_intents = OrderIntent.objects.filter(rebalance=run, side="SELL")
@@ -448,8 +540,8 @@ def advance_rebalance(run):
         cash = max(D(portfolio.account.available_cash)*(D(1)-D(run.policy.cash_buffer_percent)), D(0))
         positions = {x.instrument_id:D(x.quantity) for x in PortfolioPosition.objects.filter(portfolio=portfolio)}
         turnover_used = sum(
-            abs(D(target.trade_quantity) * D(target.reference_price)) / D(run.nav)
-            for target in run.targets.filter(trade_quantity__lt=0, suppressed=False)
+            abs(D(target.trade_quantity) * D(target.reference_price) * D(target.instrument.multiplier or 1)) / D(run.nav)
+            for target in run.targets.filter(trade_quantity__lt=0, suppressed=False).select_related("instrument")
         )
         for target in run.targets.filter(trade_quantity__gt=0).order_by("rank"):
             intent = OrderIntent.objects.filter(rebalance=run, instrument=target.instrument, side="BUY").first()
@@ -457,11 +549,11 @@ def advance_rebalance(run):
                 continue
             desired = max(D(target.target_quantity)-positions.get(target.instrument_id,D(0)),D(0))
             affordable = _floor_lot(
-                max(cash-D(run.policy.fee_buffer),D(0))/(D(target.reference_price)*(D(1)+VARIABLE_FEE_RATE)),
+                max(cash-D(run.policy.fee_buffer),D(0))/(D(target.reference_price)*D(target.instrument.multiplier or 1)*(D(1)+VARIABLE_FEE_RATE)),
                 D(target.lot_size),
             )
             turnover_quantity = _floor_lot(
-                max(D(run.policy.maximum_turnover)-turnover_used, D(0))*D(run.nav)/D(target.reference_price),
+                max(D(run.policy.maximum_turnover)-turnover_used, D(0))*D(run.nav)/(D(target.reference_price)*D(target.instrument.multiplier or 1)),
                 D(target.lot_size),
             )
             quantity = min(desired, affordable, turnover_quantity)
@@ -469,9 +561,9 @@ def advance_rebalance(run):
                 intent.quantity=quantity;intent.eligible=True;intent.save(update_fields=["quantity","eligible"])
                 target.trade_quantity=quantity;target.suppressed=False;target.suppression_reason=""
                 target.save(update_fields=["trade_quantity","suppressed","suppression_reason"])
-                buy_notional = quantity*D(target.reference_price)
+                buy_notional = quantity*D(target.reference_price)*D(target.instrument.multiplier or 1)
                 cash -= buy_notional+D(run.policy.fee_buffer)+buy_notional*VARIABLE_FEE_RATE
-                turnover_used += quantity*D(target.reference_price)/D(run.nav)
+                turnover_used += quantity*D(target.reference_price)*D(target.instrument.multiplier or 1)/D(run.nav)
             else:
                 target.trade_quantity=0;target.suppressed=True;target.suppression_reason="CASH_OR_FEE_BUFFER"
                 if affordable > 0 and turnover_quantity <= 0:

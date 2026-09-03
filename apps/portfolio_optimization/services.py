@@ -254,7 +254,7 @@ def _current_weights(portfolio, nav, instrument_ids, available_cash=None):
     outside = D(0)
     for position in positions:
         price,_,_=effective_position_price(position)
-        value = D(position.quantity) * price
+        value = D(position.quantity) * price * D(position.instrument.multiplier or 1)
         weight = value / nav if nav else D(0)
         if position.instrument_id in instrument_ids:
             result[position.instrument_id] = weight

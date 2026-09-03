@@ -117,9 +117,12 @@ def _goal_weights(rows, goal, policy, rules, *, strategy_family_cap, recommended
     if nav > 0 and allocation > 0:
         for position in PortfolioPosition.objects.filter(
             portfolio=goal.plan.portfolio, instrument_id__in=[row["instrument_id"] for row in rows],
-        ):
+        ).select_related("instrument"):
             current[str(position.instrument_id)] = float(
-                (D(position.quantity) * D(position.market_price) / nav) / allocation
+                (
+                    D(position.quantity) * D(position.market_price)
+                    * D(position.instrument.multiplier or 1) / nav
+                ) / allocation
             ) if D(position.market_price) > 0 else 0.0
     sectors = {row["sector"] for row in candidates if row.get("sector")}
     result = optimize_sleeves(candidates, constraints={

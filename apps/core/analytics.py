@@ -66,7 +66,11 @@ def dashboard_summary(request):
     positions = (PortfolioPosition.objects.filter(portfolio=portfolio).select_related("instrument__market_state")
                  if portfolio else PortfolioPosition.objects.none())
     from apps.market_data.pricing import effective_position_price
-    position_values=[Decimal(item.quantity)*effective_position_price(item)[0] for item in positions]
+    position_values=[
+        Decimal(item.quantity) * effective_position_price(item)[0]
+        * Decimal(item.instrument.multiplier or 1).normalize()
+        for item in positions
+    ]
     gross_exposure = sum((abs(value) for value in position_values), Decimal(0))
     net_exposure = sum(position_values, Decimal(0))
     order_query = Order.objects.all()
@@ -146,7 +150,15 @@ def portfolio_series(request):
     from apps.market_data.pricing import effective_position_price
     quantities = {item.instrument_id: Decimal(item.quantity) for item in positions}
     current_prices = {item.instrument_id: effective_position_price(item) for item in positions}
-    current_values = {item.instrument_id: Decimal(item.quantity) * current_prices[item.instrument_id][0] for item in positions}
+    multipliers = {
+        item.instrument_id: Decimal(item.instrument.multiplier or 1).normalize()
+        for item in positions
+    }
+    current_values = {
+        item.instrument_id: Decimal(item.quantity) * current_prices[item.instrument_id][0]
+        * multipliers[item.instrument_id]
+        for item in positions
+    }
     gross_current = sum((abs(value) for value in current_values.values()), Decimal(0))
     allocation = [{
         "instrument_id": item.instrument_id,
@@ -169,7 +181,10 @@ def portfolio_series(request):
         latest_prices[bar.instrument_id] = Decimal(bar.close)
         if quantities and not all(instrument_id in latest_prices for instrument_id in quantities):
             continue
-        values = [quantities[instrument_id] * latest_prices[instrument_id] for instrument_id in quantities]
+        values = [
+            quantities[instrument_id] * latest_prices[instrument_id] * multipliers[instrument_id]
+            for instrument_id in quantities
+        ]
         net = sum(values, Decimal(0))
         gross = sum((abs(value) for value in values), Decimal(0))
         points.append({"time": bar.window_end, "estimated_nav": Decimal(portfolio.account.available_cash) + net, "gross": gross, "net": net})

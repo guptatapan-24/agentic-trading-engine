@@ -262,8 +262,11 @@ def _optimized_flow_unallocated(flow, run, optimization, rebalance):
         cash_funding = min(max(cash, D(0)), amount)
         fee_buffer = D(rebalance.policy.fee_buffer) if rebalance.policy_id else D(0)
         sell_proceeds = D(0)
-        for target in rebalance.targets.all():
-            notional = max(-D(target.trade_quantity), D(0)) * D(target.reference_price)
+        for target in rebalance.targets.select_related("instrument"):
+            notional = (
+                max(-D(target.trade_quantity), D(0)) * D(target.reference_price)
+                * D(target.instrument.multiplier or 1)
+            )
             if notional:
                 sell_proceeds += max(notional-fee_buffer-notional*D("0.0005"), D(0))
         return _money(min(max(amount - cash_funding - sell_proceeds, D(0)), amount))

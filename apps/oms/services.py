@@ -22,7 +22,7 @@ ALLOWED = {
 }
 
 
-def _apply_weighted_average_fill(position, signed_quantity, price):
+def _apply_weighted_average_fill(position, signed_quantity, price, multiplier=Decimal(1)):
     """Apply average-cost accounting and return gross realized P&L for this fill."""
     prior_quantity = Decimal(position.quantity)
     prior_average = Decimal(position.average_cost)
@@ -37,7 +37,7 @@ def _apply_weighted_average_fill(position, signed_quantity, price):
     elif signed_quantity:
         closed_quantity = min(abs(prior_quantity), abs(signed_quantity))
         direction = Decimal(1) if prior_quantity > 0 else Decimal(-1)
-        realized_pnl = (price - prior_average) * closed_quantity * direction
+        realized_pnl = (price - prior_average) * closed_quantity * direction * multiplier
         if new_quantity == 0:
             position.average_cost = 0
         elif prior_quantity * new_quantity < 0:
@@ -172,9 +172,10 @@ def apply_execution(order, execution):
     )
     transition(order, status, "execution", f"execution:{fill.execution_id}")
     signed_qty = fill.quantity if order.intent.side == "BUY" else -fill.quantity
-    cash = -(signed_qty * fill.price) - fill.commission
+    multiplier = Decimal(order.intent.instrument.multiplier or 1)
+    cash = -(signed_qty * fill.price * multiplier) - fill.commission
     position, _ = PortfolioPosition.objects.select_for_update().get_or_create(portfolio=order.intent.portfolio, instrument=order.intent.instrument)
-    realized_pnl = _apply_weighted_average_fill(position, signed_qty, fill.price)
+    realized_pnl = _apply_weighted_average_fill(position, signed_qty, fill.price, multiplier)
     position.market_price = fill.price
     position.save(update_fields=["quantity", "average_cost", "realized_pnl", "market_price", "updated_at"])
     PositionLedgerEntry.objects.create(portfolio=order.intent.portfolio, instrument=order.intent.instrument,
@@ -190,7 +191,7 @@ def apply_execution(order, execution):
             fill_fraction=fill.quantity/Decimal(order.quantity)
             attributed_signed=Decimal(attribution.allocated_quantity)*fill_fraction
             cost_share=abs(Decimal(attribution.allocated_quantity))/gross_allocated
-            attribution.allocated_value+=abs(attributed_signed)*fill.price
+            attribution.allocated_value+=abs(attributed_signed)*fill.price*multiplier
             attribution.allocated_cost+=fill.commission*cost_share
             attribution.save(update_fields=["allocated_value","allocated_cost"])
             if attribution.strategy_instance_id:

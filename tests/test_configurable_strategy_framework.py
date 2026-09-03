@@ -47,7 +47,7 @@ def test_definitions_default_paper_and_immutable_version(portfolio):
     tsla=instrument("TSLA",76792991)
     instance=make(portfolio,tsla,"RSI_MEAN_REVERSION","TSLA_RSI_5M",{"window":14,"entry_threshold":30,
         "exit_threshold":65,"entry_rule":"CROSS_ABOVE","exit_rule":"CROSS_ABOVE","direction":"LONG"})
-    assert StrategyDefinition.objects.count()==5
+    assert StrategyDefinition.objects.count()==14
     assert instance.execution_mode=="PAPER" and not instance.enabled and instance.version==1
     version=instance.versions.get();version.configuration_snapshot={}
     with pytest.raises(ValidationError):version.save()
@@ -188,7 +188,7 @@ def test_persisted_final_inputs_trigger_once_and_corrected_bar_gets_new_namespac
 def test_strategy_management_api_create_patch_and_gateway_mode_enforcement(client,portfolio):
     item=instrument("MSFT",7)
     definitions=client.get("/api/v1/strategy-definitions/").json()
-    assert definitions["ok"] and len(definitions["data"])==5
+    assert definitions["ok"] and len(definitions["data"])==14
     payload={"name":"MSFT_FIXED","definition_key":"FIXED_WEIGHT_REBALANCE","instrument_id":item.pk,
         "portfolio_id":portfolio.pk,"timeframe":"1d","parameters":{"direction":"LONG"},
         "target_configuration":{"target_weight":"0.10"},"qualify":False}

@@ -156,6 +156,55 @@ def _rsi(values, n):
     return Decimal(100) if losses == 0 else Decimal(100) - Decimal(100) / (Decimal(1) + gains/losses)
 
 
+def _completed_weekly_bars(ordered):
+    """Aggregate daily bars into completed ISO weeks only.
+
+    The current bar's week is deliberately excluded. This preserves the RPS V2
+    causal boundary for the whole trading week and prevents a partial week from
+    moving the entry range.
+    """
+    if not ordered:
+        return []
+    current_week = utc(ordered[-1]["window_end"]).date().isocalendar()[:2]
+    grouped = {}
+    for bar in ordered:
+        stamp = utc(bar["window_end"])
+        key = stamp.date().isocalendar()[:2]
+        if key == current_week:
+            continue
+        values = {name: Decimal(str(bar[name])) for name in ("open", "high", "low", "close")}
+        if key not in grouped:
+            grouped[key] = {
+                "open": values["open"], "high": values["high"],
+                "low": values["low"], "close": values["close"],
+            }
+        else:
+            grouped[key]["high"] = max(grouped[key]["high"], values["high"])
+            grouped[key]["low"] = min(grouped[key]["low"], values["low"])
+            grouped[key]["close"] = values["close"]
+    return [grouped[key] for key in sorted(grouped)]
+
+
+def _wilder_atr(weekly, period):
+    if len(weekly) < period:
+        return None
+    true_ranges = []
+    previous_close = None
+    for bar in weekly:
+        candidates = [bar["high"] - bar["low"]]
+        if previous_close is not None:
+            candidates.extend((abs(bar["high"] - previous_close), abs(bar["low"] - previous_close)))
+        true_ranges.append(max(candidates))
+        previous_close = bar["close"]
+    # Equivalent to pandas ewm(alpha=1/period, adjust=False,
+    # min_periods=period), as used by Aryan_Options.
+    atr = true_ranges[0]
+    alpha = Decimal(1) / Decimal(period)
+    for value in true_ranges[1:]:
+        atr = alpha * value + (Decimal(1) - alpha) * atr
+    return atr
+
+
 def compute_indicators(bars, fast=20, slow=50, rsi_period=14, donchian=20, momentum_period=20, volatility_period=20, adv_period=20):
     ordered = sorted((x for x in bars if x.get("is_final", True)), key=lambda x: utc(x["window_end"]))
     closes = [Decimal(x["close"]) for x in ordered]
@@ -200,6 +249,11 @@ def compute_indicator(bars, name, parameters):
         mean=sum(returns)/Decimal(len(returns));variance=sum((x-mean)**2 for x in returns)/Decimal(len(returns)-1)
         return Decimal(str(math.sqrt(float(variance))))*Decimal(str(math.sqrt(252)))
     if name=="average_volume":return _sma(volumes,window)
+    if name in {"weekly_atr", "weekly_close"}:
+        weekly = _completed_weekly_bars(ordered)
+        if not weekly:return None
+        if name == "weekly_close":return weekly[-1]["close"]
+        return _wilder_atr(weekly, window)
     if name=="reference_price":return closes[-1]
     raise ValueError(f"unsupported indicator: {name}")
 

@@ -205,8 +205,13 @@ def run_recommendation(run_or_id):
                 }
                 nav = D(run.goal_allocation.plan.portfolio.account.net_liquidation)
                 positions = {
-                    str(item.instrument_id): float(D(item.quantity) * D(item.market_price) / nav)
-                    for item in PortfolioPosition.objects.filter(portfolio=run.goal_allocation.plan.portfolio)
+                    str(item.instrument_id): float(
+                        D(item.quantity) * D(item.market_price)
+                        * D(item.instrument.multiplier or 1) / nav
+                    )
+                    for item in PortfolioPosition.objects.filter(
+                        portfolio=run.goal_allocation.plan.portfolio
+                    ).select_related("instrument")
                     if nav > 0 and D(item.market_price) > 0
                 }
                 current = {row["identity"]: positions.get(str(row["instrument_id"]), 0) for row in candidates}

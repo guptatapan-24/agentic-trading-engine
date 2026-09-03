@@ -11,6 +11,7 @@ from apps.event_bus.models import ConsumedEvent
 from apps.instruments.models import BrokerContract, Instrument
 from apps.market_streams.models import (
     IndicatorValue,
+    InstrumentMarketState,
     StrategyEvaluationJob,
 )
 from apps.market_streams.services import consume_market_event
@@ -24,6 +25,7 @@ from apps.strategies.evaluation_jobs import (
     classify_evaluation_failure,
     process_strategy_evaluation_jobs,
     recover_stuck_strategy_evaluation_jobs,
+    resume_option_quote_evaluation_jobs,
 )
 from apps.strategies.framework import create_instance
 from apps.strategies.models import StrategyRun
@@ -204,6 +206,91 @@ def test_bar_before_indicators_promotes_the_same_waiting_job(portfolio, instrume
     assert job.status == "PENDING"
     assert StrategyEvaluationJob.objects.count() == 1
     assert process_strategy_evaluation_jobs()["completed"] == 1
+
+
+def test_option_quote_quality_resumes_waiting_evaluation_only_after_all_legs_are_fresh(
+    portfolio, instrument,
+):
+    _, _, job = schedule_fixed_job(portfolio, instrument)
+    second = Instrument.objects.create(symbol="JOBS-OPTION-2", asset_class="OPT", exchange="SMART")
+    StrategyEvaluationJob.objects.filter(pk=job.pk).update(
+        status="WAITING_FOR_INPUT",
+        error_code="MISSING_INPUT",
+        error_details={
+            "input_kind": "OPTION_QUOTES",
+            "selection_snapshot_id": 88,
+            "instrument_ids": [instrument.pk, second.pk],
+        },
+    )
+    InstrumentMarketState.objects.create(
+        instrument=instrument, status="FRESH", reference_price=100,
+        latest_event_at=timezone.now(), stale_after_seconds=300,
+        reference_price_provider="IBKR", reference_price_source="ibkr_realtime",
+        market_data_type="LIVE",
+    )
+    assert resume_option_quote_evaluation_jobs(instrument.pk) == 0
+
+    result = consume(envelope("market.quality", {
+        "instrument_id": second.pk,
+        "status": "FRESH",
+        "reference_price": "10",
+        "latest_event_at": timezone.now().isoformat(),
+        "market_event_at": timezone.now().isoformat(),
+        "watermark_at": timezone.now().isoformat(),
+        "stale_after_seconds": 300,
+        "provider": "IBKR",
+        "source": "ibkr_realtime",
+        "market_data_type": "LIVE",
+        "processing_mode": "LIVE",
+    }))
+    job.refresh_from_db()
+    assert result["option_evaluation_jobs_resumed"] == 1
+    assert job.status == "PENDING" and job.error_code == ""
+
+
+def test_option_evaluation_waits_without_emitting_a_run_then_resumes(
+    portfolio, instrument, monkeypatch,
+):
+    instance, _, job = schedule_fixed_job(portfolio, instrument)
+
+    real_plugin = evaluation_jobs.get_plugin(instance.definition)
+
+    class OptionContextPlugin:
+        requires_option_context = True
+
+        def __getattr__(self, name):
+            return getattr(real_plugin, name)
+
+    monkeypatch.setattr(evaluation_jobs, "get_plugin", lambda definition: OptionContextPlugin())
+    monkeypatch.setattr(
+        "apps.strategies.option_execution.prepare_option_context",
+        lambda *args, **kwargs: {
+            "status": "WAITING_FOR_OPTION_QUOTES",
+            "reason": "Waiting for the exact IBKR option quote",
+            "selection_snapshot_id": 99,
+            "legs": [{"instrument_id": instrument.pk}],
+        },
+    )
+    result = process_strategy_evaluation_jobs()
+    job.refresh_from_db()
+    assert result["waiting_for_input"] == 1
+    assert job.status == "WAITING_FOR_INPUT"
+    assert job.error_details["input_kind"] == "OPTION_QUOTES"
+    assert not instance.runs.exists()
+
+    InstrumentMarketState.objects.create(
+        instrument=instrument, status="FRESH", reference_price=100,
+        latest_event_at=timezone.now(), stale_after_seconds=300,
+        reference_price_provider="IBKR", reference_price_source="ibkr_realtime",
+        market_data_type="LIVE",
+    )
+    assert resume_option_quote_evaluation_jobs(instrument.pk) == 1
+    monkeypatch.setattr(
+        "apps.strategies.option_execution.prepare_option_context",
+        lambda *args, **kwargs: {"status": "READY"},
+    )
+    assert process_strategy_evaluation_jobs()["completed"] == 1
+    assert instance.runs.count() == 1
 
 
 def test_indicators_before_bar_create_one_ready_job_when_bar_arrives(portfolio, instrument):

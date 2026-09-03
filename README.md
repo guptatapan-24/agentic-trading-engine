@@ -55,6 +55,36 @@ Managed noVNC HTTP and WebSocket traffic is proxied through `/api/v1/broker-sess
 
 PostgreSQL, Redis, Celery broker/result storage, Kafka, Flink, and Finnhub configuration belong only to this application. Managed live sessions still require the independent `ALLOW_LIVE_TRADING` gate and all kill-switch, sizing, risk, OMS, ledger, and reconciliation controls.
 
+## Automatic option strategies
+
+The built-in strategy seed now includes Cash-Secured Put, Put Credit Spread,
+Call Credit Spread, Iron Condor, Iron Butterfly, Delta Put Credit Spread, Long
+ATM Straddle, Calendar Call, and the RPS Options Auto Selector. Run the
+idempotent seed explicitly with:
+
+```bash
+python manage.py seed_strategy_definitions
+```
+
+Automatic entry freezes the prior completed weekly close plus/minus exactly
+`0.75 * Wilder ATR(14)` and requires confirmation from the OI-weighted top-five
+put and call walls. Dhan supplies the live option-chain OI, volume, IV, and
+Greeks used for selection; set `DHAN_OPTIONS_ENABLED=true`, `DHAN_CLIENT_ID`,
+and `DHAN_ACCESS_TOKEN`. The chosen legs are then independently matched and
+qualified through the portfolio's IBKR Gateway. Dhan is never an order route.
+
+Each decision and exact leg set is retained in `OptionSelectionSnapshot`. The
+selected structure stays locked until its configured hold-period/expiry exit.
+When newly qualified legs are still awaiting IBKR prices, the evaluation job
+waits durably; fresh `market.quality` events promote that same bar/version job
+as soon as every leg has an executable quote, without waiting for another daily
+underlying bar.
+Execution uses exact contract quantities and multipliers, fills long protection
+before short entry legs, and covers short legs before selling long protection
+on exit. Automatic short legs pass only with an already-filled matching hedge
+or a cash-secured-put assignment reserve; manual naked-short behavior remains
+unchanged.
+
 Database startup uses normal Django migrations. See [database upgrades](../docs/DATABASE_UPGRADES.md), [async operations](../docs/ASYNC_OPERATIONS.md), and [QFS deployment](../docs/QFS_DEPLOYMENT.md).
 
 From the repository root, the complete automatic path can be checked with:

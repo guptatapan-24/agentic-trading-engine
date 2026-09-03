@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from apps.market_streams.models import (
     IndicatorValue,
+    InstrumentMarketState,
     StrategyEvaluationJob,
 )
 from apps.strategies.framework import evaluate_instance
@@ -38,6 +39,10 @@ class RetryableInfrastructureError(EvaluationJobError):
 
 class MissingInputError(EvaluationJobError):
     error_code = "MISSING_INPUT"
+
+
+class OptionQuoteInputPending(MissingInputError):
+    """Selected contracts exist, but their executable IBKR quotes are pending."""
 
 
 class StaleInputError(EvaluationJobError):
@@ -370,6 +375,52 @@ def _backoff_seconds(attempt_count):
     return min(maximum, base * (2 ** max(0, attempt_count - 1)))
 
 
+def _option_quote_details_ready(details, execution_mode):
+    if details.get("input_kind") != "OPTION_QUOTES":
+        return False
+    instrument_ids = {int(value) for value in details.get("instrument_ids", [])}
+    if not instrument_ids:
+        return False
+    states = {
+        state.instrument_id: state
+        for state in InstrumentMarketState.objects.filter(instrument_id__in=instrument_ids)
+    }
+    return len(states) == len(instrument_ids) and all(
+        states[instrument_id].is_execution_usable(execution_mode=execution_mode)
+        for instrument_id in instrument_ids
+    )
+
+
+@transaction.atomic
+def resume_option_quote_evaluation_jobs(instrument_id):
+    """Promote quote-blocked evaluations when every selected IBKR leg is fresh."""
+    jobs = list(
+        StrategyEvaluationJob.objects.select_for_update()
+        .filter(
+            status="WAITING_FOR_INPUT", error_code="MISSING_INPUT",
+            error_details__input_kind="OPTION_QUOTES",
+        )
+        .select_related("strategy_instance")
+    )
+    resumed = 0
+    for job in jobs:
+        details = job.error_details or {}
+        instrument_ids = {int(value) for value in details.get("instrument_ids", [])}
+        if int(instrument_id) not in instrument_ids:
+            continue
+        if not _option_quote_details_ready(details, job.strategy_instance.execution_mode):
+            continue
+        job.status = "PENDING"
+        job.next_attempt_at = timezone.now()
+        job.error_code = ""
+        job.error_details = {}
+        job.save(update_fields=[
+            "status", "next_attempt_at", "error_code", "error_details", "updated_at",
+        ])
+        resumed += 1
+    return resumed
+
+
 def classify_evaluation_failure(exc):
     if isinstance(exc, EvaluationJobError):
         return exc
@@ -404,7 +455,13 @@ def _record_failure(job_id, raw_error):
         **error.details,
     }
     if error.error_code == "MISSING_INPUT":
-        job.status = "WAITING_FOR_INPUT"
+        if _option_quote_details_ready(details, job.strategy_instance.execution_mode):
+            job.status = "PENDING"
+            job.next_attempt_at = now
+            error.error_code = ""
+            details = {}
+        else:
+            job.status = "WAITING_FOR_INPUT"
         job.completed_at = None
     elif error.retryable and job.attempt_count < maximum_attempts:
         job.status = "RETRY"
@@ -445,6 +502,35 @@ def execute_strategy_evaluation_job(job_id):
         return "SKIPPED"
     try:
         job, instance, bar, values, previous, payload = _load_evaluation_inputs(job_id)
+        plugin = get_plugin(instance.definition)
+        if plugin.requires_option_context:
+            from apps.broker_gateway.client import GatewayError
+            from apps.market_data.dhan_options import DhanOptionsError
+            from apps.strategies.option_execution import prepare_option_context
+            try:
+                payload["option_context"] = prepare_option_context(
+                    instance, job.strategy_version, payload, values,
+                )
+                if payload["option_context"].get("status") == "WAITING_FOR_OPTION_QUOTES":
+                    legs = payload["option_context"].get("legs") or []
+                    raise OptionQuoteInputPending(
+                        payload["option_context"].get("reason")
+                        or "Selected option contracts are waiting for executable IBKR quotes",
+                        details={
+                            "input_kind": "OPTION_QUOTES",
+                            "selection_snapshot_id": payload["option_context"].get("selection_snapshot_id"),
+                            "instrument_ids": sorted({int(leg["instrument_id"]) for leg in legs}),
+                        },
+                    )
+            except DhanOptionsError as exc:
+                error_class = RetryableInfrastructureError if exc.retryable else InvalidConfigurationError
+                raise error_class(str(exc), details={"provider": "DHAN"}) from exc
+            except GatewayError as exc:
+                error_class = RetryableInfrastructureError if exc.retryable else InvalidConfigurationError
+                raise error_class(
+                    str(exc),
+                    details={"provider": "IBKR", "gateway_code": exc.code, **exc.details},
+                ) from exc
         try:
             run = evaluate_instance(
                 instance,

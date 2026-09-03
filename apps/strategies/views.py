@@ -40,6 +40,7 @@ from .framework import (
 from .models import (OrderPolicy, StrategyAction, StrategyAttributedPosition, StrategyDefinition,
     StrategyInputBinding, StrategyInstance, StrategyRiskPolicy, StrategyRun)
 from .models import StrategyVersion
+from .option_execution import RPS_SCORE_SCALE, RPS_SCORE_WEIGHTS
 from .plugins import get_plugin
 from .workflow import execution_workflow
 
@@ -54,6 +55,7 @@ def _definition(item):
         "input_requirements":[{"input_type":x.input_type,"name":x.name,"parameters":x.parameters,"warmup_bars":x.warmup_bars}
             for x in plugin.required_stream_inputs(plugin.default_parameters)],
         "parameter_schema":plugin.parameter_schema,"default_parameters":plugin.default_parameters,
+        "strategy_kind":plugin.strategy_kind,"execution_model":plugin.execution_model,
         "supported_asset_types":item.supported_asset_types,"supported_directions":item.supported_directions,
         "supported_timeframes":item.supported_timeframes,"version":item.version,"enabled":item.enabled}
 
@@ -382,6 +384,59 @@ def _instance(item, detail=False):
             "is_current":evidence.is_current,
             "completed_at":evidence.completed_at,
         } for evidence in readiness]
+        if plugin.strategy_kind=="OPTIONS":
+            selection=item.option_selections.order_by("-observed_at","-pk").first()
+            quote_job=item.evaluation_jobs.filter(
+                status="WAITING_FOR_INPUT",
+                error_details__input_kind="OPTION_QUOTES",
+            ).order_by("-updated_at","-pk").first()
+            positions=list(item.attributed_positions.exclude(quantity=0).select_related(
+                "instrument__broker_contract","instrument__option_contract",
+            ))
+            evidence_legs = (
+                selection.selected_legs if selection else item.state_data.get("legs", [])
+            )
+            evidence_by_instrument = {
+                int(leg["instrument_id"]): leg
+                for leg in evidence_legs
+                if leg.get("instrument_id") is not None
+            }
+            row["attributed_quantity"]=sum((abs(position.quantity) for position in positions),0)
+            row["option_execution"]={
+                "model_version":selection.model_version if selection else None,
+                "status":"WAITING_FOR_OPTION_QUOTES" if quote_job else item.state,
+                "readiness_reason":(
+                    (quote_job.error_details or {}).get("message") if quote_job else None
+                ),
+                "selected_strategy":(
+                    selection.selected_strategy if selection else item.state_data.get("selected_strategy")
+                ),
+                "entry_score":selection.entry_score if selection else item.state_data.get("entry_score"),
+                "entry_score_scale":RPS_SCORE_SCALE,
+                "entry_score_weights":RPS_SCORE_WEIGHTS,
+                "observed_at":selection.observed_at if selection else None,
+                "expiration":selection.expiration if selection else item.state_data.get("expiration"),
+                "atr_reference":selection.atr_reference if selection else None,
+                "atr_value":selection.atr_value if selection else None,
+                "atr_multiplier":"0.75",
+                "atr_support":selection.atr_support if selection else None,
+                "atr_resistance":selection.atr_resistance if selection else None,
+                "oi_support":selection.oi_support if selection else None,
+                "oi_resistance":selection.oi_resistance if selection else None,
+                "spot":selection.spot if selection else None,
+                "candidate_rankings":selection.candidate_rankings if selection else [],
+                "legs":[{
+                    **evidence_by_instrument.get(position.instrument_id, {}),
+                    "instrument_id":position.instrument_id,
+                    "symbol":position.instrument.symbol,
+                    "conid":getattr(position.instrument.broker_contract,"conid",None),
+                    "quantity":position.quantity,
+                    "right":position.instrument.option_contract.right,
+                    "strike":position.instrument.option_contract.strike,
+                    "expiration":position.instrument.option_contract.expiration,
+                    "multiplier":position.instrument.option_contract.multiplier,
+                } for position in positions] or evidence_legs,
+            }
     return row
 
 
@@ -564,6 +619,7 @@ def related(request, instance_id, resource):
     if resource=="targets":return response([{"id":x.pk,"run_id":x.run_id,"version":x.strategy_version.version if x.strategy_version else None,
         "target_type":x.target_type,"target_weight":x.target_weight,"target_value":x.target_value,"target_quantity":x.target_quantity,
         "direction":x.direction,"signal_type":x.signal_type,"signal_time":x.signal_time,"source_event_id":x.source_event_id,
+        "instrument_id":x.instrument_id,"metadata":x.metadata,
         "reason":x.reason,"status":x.status} for x in item.targets.order_by("-created_at")[:100]])
     if resource=="execution-timeline":
         return response(execution_workflow(item)["stages"])

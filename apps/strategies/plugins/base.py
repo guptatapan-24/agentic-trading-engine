@@ -27,6 +27,7 @@ class EvaluationContext:
     state_data: dict[str, Any]
     attributed_position: Any = None
     active_orders: tuple[Any, ...] = ()
+    attributed_positions: tuple[Any, ...] = ()
     portfolio_state: dict[str, Any] = field(default_factory=dict)
     market_session: dict[str, Any] = field(default_factory=dict)
     event_metadata: dict[str, Any] = field(default_factory=dict)
@@ -41,6 +42,18 @@ class StrategyDecision:
     next_state: str
     confidence: Decimal | None = None
     state_data: dict[str, Any] = field(default_factory=dict)
+    targets: tuple["StrategyLegTarget", ...] = ()
+
+
+@dataclass(frozen=True)
+class StrategyLegTarget:
+    """One exact instrument target emitted by a multi-leg strategy."""
+
+    instrument: Any
+    quantity: Decimal
+    direction: str
+    role: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class StrategyPlugin(ABC):
@@ -52,6 +65,9 @@ class StrategyPlugin(ABC):
     supported_timeframes = ("1m", "5m", "15m", "1h", "1d")
     parameter_schema: dict[str, Any] = {"type": "object"}
     default_parameters: dict[str, Any] = {}
+    strategy_kind = "DIRECTIONAL"
+    execution_model = "SINGLE_INSTRUMENT_WEIGHT"
+    requires_option_context = False
 
     def validate_configuration(self, parameters, target_configuration=None):
         from jsonschema import Draft202012Validator
@@ -88,6 +104,25 @@ class StrategyPlugin(ABC):
             "reason": decision.reason,
             "confidence": decision.confidence,
         }
+
+    def build_targets(self, decision, context):
+        if decision.targets:
+            return [
+                {
+                    "instrument": target.instrument,
+                    "target_type": "FLAT" if target.quantity == 0 else "QUANTITY",
+                    "target_weight": Decimal(0),
+                    "target_quantity": target.quantity,
+                    "direction": target.direction,
+                    "signal_type": decision.signal_type,
+                    "reason": decision.reason,
+                    "confidence": decision.confidence,
+                    "metadata": {"role": target.role, **target.metadata},
+                }
+                for target in decision.targets
+            ]
+        target = self.build_target(decision, context)
+        return [{"instrument": context.instrument, **target}] if target else []
 
 
 def D(value):

@@ -436,7 +436,9 @@ def persist_quality(envelope):
         "reference_price_source":payload.get("source", ""),
         "market_data_type":str(payload.get("market_data_type") or "LIVE").upper(),
         "provider_generation":payload.get("provider_generation") or None})
-    return {"market_state_id": state.pk}
+    from apps.strategies.evaluation_jobs import resume_option_quote_evaluation_jobs
+    resumed = resume_option_quote_evaluation_jobs(state.instrument_id)
+    return {"market_state_id": state.pk, "option_evaluation_jobs_resumed": resumed}
 
 
 def consume_market_event(consumer_name, envelope):

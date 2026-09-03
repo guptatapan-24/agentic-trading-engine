@@ -277,7 +277,13 @@ def _validate_activation(instance):
         raise StrategyActivationError("Portfolio account is not available through its broker Gateway session")
     if not instance.definition.enabled:
         raise StrategyActivationError("Strategy definition is disabled")
-    get_plugin(instance.definition).validate_configuration(instance.parameters,instance.target_configuration)
+    plugin=get_plugin(instance.definition)
+    plugin.validate_configuration(instance.parameters,instance.target_configuration)
+    if plugin.requires_option_context:
+        if not getattr(settings,"DHAN_OPTIONS_ENABLED",False):
+            raise StrategyActivationError("Dhan automatic option data is disabled")
+        if not getattr(settings,"DHAN_CLIENT_ID","") or not getattr(settings,"DHAN_ACCESS_TOKEN",""):
+            raise StrategyActivationError("DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN are required for automatic option entry")
     return instance
 
 
@@ -473,9 +479,28 @@ def pause_instance(instance,gateway=None):
     return instance
 
 
-def _latest_target_weight(instance):
-    target=instance.targets.filter(status="ACTIVE").order_by("-created_at").first()
-    return Decimal(target.target_weight) if target else None
+def _latest_target(instance, instrument_id):
+    return instance.targets.filter(
+        status="ACTIVE", instrument_id=instrument_id,
+    ).order_by("-created_at", "-pk").first()
+
+
+def _target_changed(instance, target_data):
+    if (target_data.get("metadata") or {}).get("lifecycle_locked"):
+        # Multi-leg option structures intentionally restate every locked leg on
+        # each final bar. This refreshes durable execution evidence as one
+        # atomic target set and prevents historical expiries leaking forward.
+        return True
+    instrument = target_data["instrument"]
+    latest = _latest_target(instance, instrument.pk)
+    if latest is None:
+        return True
+    return any((
+        latest.target_type != target_data["target_type"],
+        Decimal(latest.target_weight) != Decimal(target_data.get("target_weight") or 0),
+        (Decimal(latest.target_quantity) if latest.target_quantity is not None else None)
+        != (Decimal(target_data["target_quantity"]) if target_data.get("target_quantity") is not None else None),
+    ))
 
 
 @transaction.atomic
@@ -515,24 +540,39 @@ def evaluate_instance(instance, *, bar, indicators, previous_indicators=None, ev
                 "strategy_state":instance.state,"strategy_state_data":instance.state_data},default=str)))
     try:
         with transaction.atomic():
-            attributed=StrategyAttributedPosition.objects.filter(strategy_instance=instance,instrument=instance.instrument,portfolio=instance.portfolio).first()
+            attributed_positions=tuple(StrategyAttributedPosition.objects.filter(
+                strategy_instance=instance,portfolio=instance.portfolio,
+            ).exclude(quantity=0).select_related("instrument__option_contract"))
+            attributed=next((item for item in attributed_positions if item.instrument_id==instance.instrument_id),None)
             active_orders=tuple(Order.objects.filter(intent__attributions__strategy_instance=instance,
                 status__in=["CREATED","RISK_APPROVED","QUEUED","SUBMITTED","ACKNOWLEDGED","PARTIALLY_FILLED"]))
-            context=EvaluationContext(instance,version,instance.instrument,bar,indicators,previous_indicators or {},instance.state,
-                instance.state_data,attributed,active_orders,event_metadata={"event_id":event_id,"source_data_version":source_data_version})
+            context=EvaluationContext(
+                strategy_instance=instance,strategy_version=version,instrument=instance.instrument,
+                bar=bar,indicators=indicators,previous_indicators=previous_indicators or {},
+                previous_state=instance.state,state_data=instance.state_data,
+                attributed_position=attributed,active_orders=active_orders,
+                attributed_positions=attributed_positions,
+                event_metadata={"event_id":event_id,"source_data_version":source_data_version},
+            )
             plugin=get_plugin(instance.definition);decision=plugin.evaluate(context);when=event_time or timezone.now()
             StrategySignal.objects.create(run=run,strategy_instance=instance,strategy_version=version,signal_type=decision.signal_type,
                 signal_time=when,reason=decision.reason,details={"direction":decision.direction,"confidence":str(decision.confidence) if decision.confidence else None})
-            target_data=plugin.build_target(decision,context);latest_weight=_latest_target_weight(instance)
+            target_data=plugin.build_targets(decision,context)
             normalize_execution_mode(instance.execution_mode)
-            if target_data and (latest_weight is None or latest_weight != Decimal(target_data["target_weight"])):
-                StrategyTarget.objects.create(run=run,strategy_instance=instance,strategy_version=version,portfolio=instance.portfolio,
-                    instrument=instance.instrument,signal_time=when,source_event_id=event_id,
-                    execution_mode=instance.execution_mode,**target_data,rationale=target_data["reason"])
+            created_targets=[]
+            for item in target_data:
+                if not _target_changed(instance,item):
+                    continue
+                values=dict(item);instrument=values.pop("instrument")
+                created_targets.append(StrategyTarget.objects.create(
+                    run=run,strategy_instance=instance,strategy_version=version,portfolio=instance.portfolio,
+                    instrument=instrument,signal_time=when,source_event_id=event_id,
+                    execution_mode=instance.execution_mode,**values,rationale=values["reason"],
+                ))
             instance.state=decision.next_state;instance.state_data=decision.state_data
             completed_at=timezone.now()
             instance.first_evaluation_completed_at=instance.first_evaluation_completed_at or completed_at
-            if target_data:
+            if created_targets:
                 instance.execution_active_at=instance.execution_active_at or completed_at
             instance.save(update_fields=[
                 "state","state_data","first_evaluation_completed_at",
@@ -578,11 +618,17 @@ def flatten_instance(instance, *, event_id=None, event_time=None):
     when=event_time or timezone.now()
     StrategySignal.objects.create(run=run,strategy_instance=instance,strategy_version=version,signal_type="SET_TARGET",
         signal_time=when,reason="Operator requested strategy-attributed flat target")
-    StrategyTarget.objects.create(run=run,strategy_instance=instance,strategy_version=version,portfolio=instance.portfolio,
-        instrument=instance.instrument,target_type="FLAT",target_weight=0,direction="FLAT",signal_type="SET_TARGET",
-        signal_time=when,source_event_id=event_id,execution_mode=instance.execution_mode,
-        reason="Operator requested strategy-attributed flat target",
-        rationale="Operator requested strategy-attributed flat target")
+    attributed=list(StrategyAttributedPosition.objects.filter(
+        strategy_instance=instance,portfolio=instance.portfolio,
+    ).exclude(quantity=0).select_related("instrument"))
+    instruments=[row.instrument for row in attributed] or [instance.instrument]
+    for instrument in instruments:
+        StrategyTarget.objects.create(run=run,strategy_instance=instance,strategy_version=version,portfolio=instance.portfolio,
+            instrument=instrument,target_type="FLAT",target_weight=0,target_quantity=0,
+            direction="FLAT",signal_type="SET_TARGET",metadata={"exit":True,"operator":True},
+            signal_time=when,source_event_id=event_id,execution_mode=instance.execution_mode,
+            reason="Operator requested strategy-attributed flat target",
+            rationale="Operator requested strategy-attributed flat target")
     instance.state="FLATTEN_REQUESTED";instance.save(update_fields=["state","updated_at"])
     run.status="COMPLETED";run.completed_at=timezone.now();run.save(update_fields=["status","completed_at"])
     OutboxEvent.objects.create(topic="strategy.targets.v1",event_type="strategy.flattened",aggregate_type="strategy_instance",

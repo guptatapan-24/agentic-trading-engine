@@ -188,6 +188,7 @@ def test_five_strategy_targets_for_one_bar_create_one_reproducible_snapshot():
     assert len(snapshot.source_strategy_runs) == 5
     assert len(snapshot.target_contributions) == 5
     assert Decimal(snapshot.net_targets[str(instrument.pk)]) == Decimal("0.10")
+    assert snapshot.net_target_quantities == {}
     assert run.target_snapshot == snapshot
     assert run.snapshot["target_snapshot_id"] == snapshot.pk
     snapshot.status = "REJECTED"

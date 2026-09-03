@@ -234,6 +234,7 @@ class StrategyTarget(models.Model):
     reason = models.CharField(max_length=255, blank=True)
     rationale = models.CharField(max_length=255, blank=True)
     confidence = models.DecimalField(max_digits=8, decimal_places=6, null=True, blank=True)
+    metadata = models.JSONField(default=dict)
     status = models.CharField(max_length=24, default="ACTIVE")
     created_at = models.DateTimeField(default=timezone.now)
     class Meta:
@@ -245,6 +246,58 @@ class StrategyTarget(models.Model):
             ),
         ]
         indexes = [models.Index(fields=["strategy_instance","status","-created_at"],name="strategy_target_latest_idx")]
+
+
+class OptionSelectionSnapshot(models.Model):
+    """Immutable audit evidence for one ATR/OI option entry decision."""
+
+    strategy_instance = models.ForeignKey(
+        StrategyInstance, on_delete=models.PROTECT, related_name="option_selections"
+    )
+    strategy_version = models.ForeignKey(
+        StrategyVersion, on_delete=models.PROTECT, related_name="option_selections"
+    )
+    market_bar_id = models.CharField(max_length=160)
+    market_bar_version = models.PositiveIntegerField(default=1)
+    observed_at = models.DateTimeField()
+    provider = models.CharField(max_length=32, default="DHAN")
+    model_version = models.CharField(max_length=64, default="rps-atr075-oi-v1")
+    atr_reference = models.DecimalField(max_digits=24, decimal_places=8)
+    atr_value = models.DecimalField(max_digits=24, decimal_places=8)
+    atr_support = models.DecimalField(max_digits=24, decimal_places=8)
+    atr_resistance = models.DecimalField(max_digits=24, decimal_places=8)
+    oi_support = models.DecimalField(max_digits=24, decimal_places=8)
+    oi_resistance = models.DecimalField(max_digits=24, decimal_places=8)
+    spot = models.DecimalField(max_digits=24, decimal_places=8)
+    entry_score = models.DecimalField(max_digits=8, decimal_places=4)
+    selected_strategy = models.CharField(max_length=64)
+    expiration = models.DateField()
+    candidate_rankings = models.JSONField(default=list)
+    selected_legs = models.JSONField(default=list)
+    source_snapshot = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "strategy_instance", "strategy_version", "market_bar_id",
+                    "market_bar_version",
+                ],
+                name="unique_option_selection_input",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["strategy_instance", "-observed_at"],
+                name="option_selection_time_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and OptionSelectionSnapshot.objects.filter(pk=self.pk).exists():
+            raise ValidationError("OptionSelectionSnapshot records are immutable")
+        return super().save(*args, **kwargs)
 
 
 class StrategyAttributedPosition(models.Model):

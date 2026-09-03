@@ -119,6 +119,150 @@ def _unreserved_committed_capital(intent, policy):
     return committed
 
 
+def _automatic_option_short_coverage(intent):
+    """Return staged hedge/collateral evidence for an automatic option short.
+
+    Manual sells and ordinary stock shorts deliberately never enter this path.
+    The immutable target snapshot must identify an opening option leg, and each
+    defined-risk short must already have its strategy-attributed long hedge.
+    """
+    if (
+        intent.origin != intent.Origin.REBALANCE
+        or intent.instrument.asset_class != "OPT"
+        or not intent.rebalance_id
+        or not intent.rebalance.target_snapshot_id
+    ):
+        return None
+    snapshot = intent.rebalance.target_snapshot
+    short_rows = [
+        row for row in snapshot.target_contributions
+        if int(row["instrument_id"]) == intent.instrument_id
+        and (row.get("target_metadata") or {}).get("option_strategy")
+        and not (row.get("target_metadata") or {}).get("exit")
+        and Decimal(str(row.get("target_quantity") or 0)) < 0
+    ]
+    if not short_rows:
+        return None
+
+    from apps.instruments.models import Instrument
+    from apps.portfolios.models import PortfolioPosition
+    from apps.strategies.models import StrategyAttributedPosition
+
+    short_contract = intent.instrument.option_contract
+    candidate_rows = [
+        row for row in snapshot.target_contributions
+        if Decimal(str(row.get("target_quantity") or 0)) > 0
+        and (row.get("target_metadata") or {}).get("option_strategy")
+    ]
+    instruments = {
+        item.pk: item
+        for item in Instrument.objects.filter(
+            pk__in={int(row["instrument_id"]) for row in candidate_rows}
+        ).select_related("option_contract")
+    }
+    covered_quantity = Decimal(0)
+    collateral_per_contract = Decimal(0)
+    coverage = []
+    for short_row in short_rows:
+        metadata = short_row.get("target_metadata") or {}
+        strategy_id = int(short_row["strategy_instance_id"])
+        required = abs(Decimal(str(short_row.get("target_quantity") or 0)))
+        current_short = StrategyAttributedPosition.objects.filter(
+            strategy_instance_id=strategy_id,
+            portfolio=intent.portfolio,
+            instrument=intent.instrument,
+        ).first()
+        existing_short = abs(min(
+            Decimal(current_short.quantity) if current_short else Decimal(0),
+            Decimal(0),
+        ))
+        remaining_required = max(required - existing_short, Decimal(0))
+        if metadata.get("option_strategy") == "CASH_SECURED_PUT":
+            covered_quantity += remaining_required
+            collateral_per_contract = max(
+                collateral_per_contract,
+                Decimal(short_contract.strike) * _contract_multiplier(intent.instrument),
+            )
+            coverage.append({
+                "strategy_instance_id": strategy_id,
+                "coverage": "CASH_SECURED_PUT",
+                "quantity": str(remaining_required),
+            })
+            continue
+
+        matches = []
+        for row in candidate_rows:
+            if int(row["strategy_instance_id"]) != strategy_id:
+                continue
+            hedge = instruments.get(int(row["instrument_id"]))
+            if hedge is None or not hasattr(hedge, "option_contract"):
+                continue
+            contract = hedge.option_contract
+            if contract.underlying_conid != short_contract.underlying_conid:
+                continue
+            same_expiry_hedge = (
+                contract.expiration == short_contract.expiration
+                and (
+                    (short_contract.right == "P" and contract.right == "P" and contract.strike < short_contract.strike)
+                    or (short_contract.right == "C" and contract.right == "C" and contract.strike > short_contract.strike)
+                )
+            )
+            calendar_hedge = (
+                short_contract.right == "C"
+                and contract.right == "C"
+                and contract.expiration > short_contract.expiration
+                and contract.strike <= short_contract.strike
+            )
+            if same_expiry_hedge or calendar_hedge:
+                matches.append((hedge, contract, same_expiry_hedge))
+        if not matches:
+            return None
+        hedge, hedge_contract, same_expiry = min(
+            matches,
+            key=lambda item: (
+                not item[2],
+                abs(item[1].strike - short_contract.strike),
+                item[1].expiration,
+            ),
+        )
+        attributed = StrategyAttributedPosition.objects.filter(
+            strategy_instance_id=strategy_id,
+            portfolio=intent.portfolio,
+            instrument=hedge,
+        ).first()
+        portfolio_position = PortfolioPosition.objects.filter(
+            portfolio=intent.portfolio,
+            instrument=hedge,
+        ).first()
+        available = min(
+            max(Decimal(attributed.quantity), Decimal(0)) if attributed else Decimal(0),
+            max(Decimal(portfolio_position.quantity), Decimal(0)) if portfolio_position else Decimal(0),
+        )
+        protected = min(
+            remaining_required,
+            max(available - existing_short, Decimal(0)),
+        )
+        if protected <= 0:
+            return None
+        covered_quantity += protected
+        per_contract = (
+            abs(Decimal(hedge_contract.strike) - Decimal(short_contract.strike))
+            if same_expiry else Decimal(short_contract.strike)
+        ) * _contract_multiplier(intent.instrument)
+        collateral_per_contract = max(collateral_per_contract, per_contract)
+        coverage.append({
+            "strategy_instance_id": strategy_id,
+            "coverage": "DEFINED_RISK_HEDGE" if same_expiry else "CALENDAR_HEDGE",
+            "hedge_instrument_id": hedge.pk,
+            "quantity": str(protected),
+        })
+    return {
+        "covered_quantity": covered_quantity,
+        "collateral_per_contract": collateral_per_contract,
+        "coverage": coverage,
+    }
+
+
 @transaction.atomic
 def evaluate_intent(intent, gateway_state=None):
     from apps.accounts.models import BrokerAccount
@@ -274,7 +418,6 @@ def evaluate_intent(intent, gateway_state=None):
         add("policy_limits", "REJECTED", "Persisted risk policy approved zero quantity", 0)
         return "REJECTED", Decimal(0), checks
 
-    decision = "RESIZED" if approved < requested else "APPROVED"
     if intent.side == "SELL":
         from apps.portfolios.models import PortfolioPosition
 
@@ -290,19 +433,92 @@ def evaluate_intent(intent, gateway_state=None):
         reserved_sell = _reserved_sell_quantity(intent)
         available_position = max(long_position - reserved_sell, Decimal(0))
         if requested > available_position:
-            add(
-                "available_position",
-                "REJECTED",
-                "SELL quantity exceeds the available unreserved long position; short selling is disabled",
-                0,
-                {
-                    "long_position": str(long_position),
-                    "reserved_sell_quantity": str(reserved_sell),
-                    "available_position_quantity": str(available_position),
-                    "short_selling_enabled": False,
+            shortfall = requested - available_position
+            coverage = _automatic_option_short_coverage(intent)
+            if coverage is None:
+                add(
+                    "available_position",
+                    "REJECTED",
+                    "SELL quantity exceeds the available unreserved long position; short selling is disabled",
+                    0,
+                    {
+                        "long_position": str(long_position),
+                        "reserved_sell_quantity": str(reserved_sell),
+                        "available_position_quantity": str(available_position),
+                        "short_selling_enabled": False,
+                    },
+                )
+                return "REJECTED", Decimal(0), checks
+            collateral_unit = coverage["collateral_per_contract"]
+            coverage_details = {
+                **coverage,
+                "covered_quantity": str(coverage["covered_quantity"]),
+                "collateral_per_contract": str(collateral_unit),
+            }
+            if collateral_unit <= 0:
+                add("option_short_coverage", "REJECTED", "Option short collateral is invalid", 0)
+                return "REJECTED", Decimal(0), checks
+            collateral_limit = (
+                Decimal(policy.maximum_order_notional) / collateral_unit
+            ).to_integral_value(rounding=ROUND_FLOOR)
+            approved = min(
+                approved,
+                available_position + min(
+                    shortfall,
+                    coverage["covered_quantity"],
+                    collateral_limit,
+                ),
+            )
+            if approved <= available_position:
+                add(
+                    "option_short_coverage", "REJECTED",
+                    "Option short collateral exceeds the portfolio order-notional limit", 0,
+                    coverage_details,
+                )
+                return "REJECTED", Decimal(0), checks
+            opening_quantity = approved - available_position
+            collateral = opening_quantity * collateral_unit
+            already_reserved = CapitalReservation.objects.filter(
+                account=account, status__in=["ACTIVE", "CONSUMED"]
+            ).exclude(order_intent=intent).aggregate(models_sum=Sum("amount"))["models_sum"] or Decimal(0)
+            available_cash = Decimal(account.available_cash) * (
+                Decimal(1) - Decimal(intent.portfolio.cash_buffer_pct)
+            )
+            if collateral + Decimal(already_reserved) > available_cash:
+                add(
+                    "option_short_collateral", "HELD",
+                    "Automatic option short exceeds cash available after active reservations", 0,
+                    {
+                        **coverage_details,
+                        "required_collateral": str(collateral),
+                        "available_cash": str(available_cash),
+                        "already_reserved": str(already_reserved),
+                    },
+                )
+                return "HELD", Decimal(0), checks
+            CapitalReservation.objects.update_or_create(
+                idempotency_key=f"option-short-collateral:{intent.pk}",
+                defaults={
+                    "account": account,
+                    "portfolio": intent.portfolio,
+                    "order_intent": intent,
+                    "reference_type": "OPTION_SHORT_COLLATERAL",
+                    "reference_id": str(intent.pk),
+                    "amount": collateral,
+                    "estimated_fees": 0,
+                    "status": "ACTIVE",
+                    "released_at": None,
                 },
             )
-            return "REJECTED", Decimal(0), checks
+            add(
+                "option_short_coverage",
+                "RESIZED" if approved < requested else "APPROVED",
+                "Automatic option short is covered by a filled hedge or reserved assignment cash",
+                approved,
+                {**coverage_details, "required_collateral": str(collateral)},
+            )
+
+    decision = "RESIZED" if approved < requested else "APPROVED"
 
     if intent.side == "BUY" and price > 0:
         notional = approved * price * _contract_multiplier(intent.instrument)
@@ -310,12 +526,25 @@ def evaluate_intent(intent, gateway_state=None):
         already_reserved = CapitalReservation.objects.filter(
             account=account, status__in=["ACTIVE", "CONSUMED"]
         ).exclude(order_intent=intent).aggregate(models_sum=Sum("amount"))["models_sum"] or Decimal(0)
+        short_collateral = Decimal(0)
+        if intent.instrument.asset_class == "OPT":
+            short_collateral = CapitalReservation.objects.filter(
+                portfolio=intent.portfolio,
+                order_intent__instrument=intent.instrument,
+                reference_type="OPTION_SHORT_COLLATERAL",
+                status__in=["ACTIVE", "CONSUMED"],
+            ).aggregate(models_sum=Sum("amount"))["models_sum"] or Decimal(0)
+        reserved_for_cash_check = max(
+            Decimal(already_reserved) - short_collateral,
+            Decimal(0),
+        )
         committed_without_reservation = _unreserved_committed_capital(intent, policy)
         available = Decimal(account.available_cash) * (Decimal(1) - Decimal(intent.portfolio.cash_buffer_pct))
         required = notional + fees
-        if required + Decimal(already_reserved) + committed_without_reservation > available:
+        if required + reserved_for_cash_check + committed_without_reservation > available:
             add("available_cash", "HELD", "Order exceeds cash after active reservations, fees, and pending withdrawals", 0,
-                {"available":str(available),"reserved":str(already_reserved),
+                {"available":str(available),"reserved":str(reserved_for_cash_check),
+                 "offset_option_short_collateral":str(short_collateral),
                  "unreserved_commitments":str(committed_without_reservation),"required":str(required)})
             return "HELD", Decimal(0), checks
         CapitalReservation.objects.update_or_create(
@@ -348,4 +577,23 @@ def settle_order_reservation(order, terminal_status):
     else:
         return reservation
     reservation.save(update_fields=["status", "released_at"])
+    if (
+        terminal_status == "FILLED"
+        and order.intent.side == "BUY"
+        and order.intent.instrument.asset_class == "OPT"
+    ):
+        from apps.strategies.models import StrategyAttributedPosition
+
+        remaining_short = StrategyAttributedPosition.objects.filter(
+            portfolio=order.intent.portfolio,
+            instrument=order.intent.instrument,
+            quantity__lt=0,
+        ).exists()
+        if not remaining_short:
+            CapitalReservation.objects.filter(
+                portfolio=order.intent.portfolio,
+                order_intent__instrument=order.intent.instrument,
+                reference_type="OPTION_SHORT_COLLATERAL",
+                status__in=["ACTIVE", "CONSUMED"],
+            ).update(status="RELEASED", released_at=timezone.now())
     return reservation

@@ -21,8 +21,8 @@ if [ "${cleanup_database_on_start}" = "true" ]; then
   python -u scripts/ensure_kafka_topics.py --flush-existing
   echo "CLEANUP_DATABASE_ON_START=true: deleting all database rows..."
   python manage.py flush --noinput
-  echo "Re-seeding built-in strategy definitions and default policies..."
-  python manage.py shell -c 'from importlib import import_module; from django.apps import apps; import_module("apps.strategies.migrations.0002_orderpolicy_strategydefinition_strategyriskpolicy_and_more").seed_plugins(apps, None)'
+  echo "Re-seeding built-in stock and option strategy definitions and default policies..."
+  python manage.py seed_strategy_definitions
   echo "Database and streaming-state reset completed; the next Backend restart will repeat this cleanup while CLEANUP_DATABASE_ON_START=true."
 fi
 

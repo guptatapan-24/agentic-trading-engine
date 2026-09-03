@@ -7,6 +7,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 import json
 import hashlib
 import uuid
+from decimal import Decimal
 from apps.core.idempotency import IdempotencyConflict
 from apps.broker_gateway.configuration import managed_broker_deployment_configuration
 
@@ -341,7 +342,7 @@ def positions(request):
     for item in query:
         from apps.market_data.pricing import effective_position_price
         price,provider,source=effective_position_price(item)
-        rows.append({"id":item.pk,"portfolio_id":item.portfolio_id,"portfolio":item.portfolio.name,"account_id":item.portfolio.account.account_id,"instrument_id":item.instrument_id,"symbol":item.instrument.symbol,"asset_class":item.instrument.asset_class,"currency":item.instrument.currency,"quantity":item.quantity,"average_cost":item.average_cost,"market_price":price,"broker_market_price":item.market_price,"market_price_provider":provider,"market_price_source":source,"market_value":item.quantity*price,"updated_at":item.updated_at})
+        rows.append({"id":item.pk,"portfolio_id":item.portfolio_id,"portfolio":item.portfolio.name,"account_id":item.portfolio.account.account_id,"instrument_id":item.instrument_id,"symbol":item.instrument.symbol,"asset_class":item.instrument.asset_class,"currency":item.instrument.currency,"quantity":item.quantity,"average_cost":item.average_cost,"market_price":price,"broker_market_price":item.market_price,"market_price_provider":provider,"market_price_source":source,"market_value":item.quantity*price*Decimal(item.instrument.multiplier or 1).normalize(),"updated_at":item.updated_at})
     return response(rows)
 
 

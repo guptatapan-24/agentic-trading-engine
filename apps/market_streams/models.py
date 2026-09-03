@@ -44,7 +44,7 @@ class MarketDataSubscription(models.Model):
 class MarketDataConsumerLease(models.Model):
     """Temporary, persisted demand for a routed market-data subscription."""
 
-    CONSUMER_TYPES = [(value, value) for value in ["MANUAL", "WATCHLIST", "MONITORING", "RISK"]]
+    CONSUMER_TYPES = [(value, value) for value in ["MANUAL", "WATCHLIST", "MONITORING", "RISK", "STRATEGY"]]
     gateway_session = models.ForeignKey(
         "broker_gateway.BrokerGatewaySession", on_delete=models.CASCADE, related_name="market_data_leases"
     )

@@ -102,6 +102,7 @@ class PortfolioTargetSnapshot(models.Model):
     target_contributions = models.JSONField(default=list)
     target_ages = models.JSONField(default=list)
     net_targets = models.JSONField(default=dict)
+    net_target_quantities = models.JSONField(default=dict)
     account_nav = models.DecimalField(max_digits=24, decimal_places=8)
     portfolio_nav = models.DecimalField(max_digits=24, decimal_places=8)
     available_cash = models.DecimalField(max_digits=24, decimal_places=8)
