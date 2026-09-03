@@ -93,11 +93,12 @@ function OverviewTab({strategy, timeline, timelineLoading, chart}: {strategy: St
     </section>
     <section className="metric-grid compact">
       <TerminalMetric label="Latest signal" value={strategy.latest_signal || 'No signal'} helper={strategy.last_final_bar ? `Final bar ${formatDateTime(strategy.last_final_bar)}` : 'Awaiting a final bar'} />
-      <TerminalMetric label="Current target" value={formatPercent(strategy.current_target)} helper="Strategy-attributed target" />
+      <TerminalMetric label="Current target" value={strategy.option_execution ? (strategy.option_execution.selected_strategy?.replaceAll('_', ' ') || 'Awaiting ATR/OI entry') : formatPercent(strategy.current_target)} helper={strategy.option_execution ? 'Locked multi-leg structure' : 'Strategy-attributed target'} />
       <TerminalMetric label="Attributed quantity" value={<span className="mono">{formatNumber(strategy.attributed_quantity)}</span>} helper="Ledger-derived" />
       <TerminalMetric label="Active order" value={strategy.active_order ? <code>{strategy.active_order.slice(0, 12)}</code> : 'None'} helper={strategy.last_fill ? `Last fill ${strategy.last_fill}` : 'No recent fill'} />
     </section>
     <div className="detail-grid">
+      {strategy.option_execution && <OptionExecutionPanel strategy={strategy} />}
       <TerminalPanel id="execution-price" title="Execution price" description="Persisted price provenance and execution freshness"><dl className="detail-list"><div><dt>Price</dt><dd className="mono">{formatNumber(strategy.current_price?.value)}</dd></div><div><dt>Provider</dt><dd><StatusBadge status={strategy.current_price?.provider || 'UNKNOWN'} /></dd></div><div><dt>Data kind</dt><dd><StatusBadge status={strategy.current_price?.data_kind || 'UNKNOWN'} /></dd></div><div><dt>Source</dt><dd>{strategy.current_price?.source || 'Unknown'}</dd></div><div><dt>Timestamp</dt><dd>{formatDateTime(strategy.current_price?.timestamp)}</dd></div><div><dt>Fresh for execution</dt><dd><StatusBadge status={strategy.current_price?.fresh_for_execution ? 'FRESH' : 'NOT FRESH'} /></dd></div></dl></TerminalPanel>
       <TerminalPanel id="readiness" title="Readiness" description="Contract, subscription, and persisted streaming progress"><dl className="detail-list"><div><dt>Enabled</dt><dd><StatusBadge status={strategy.enabled ? 'ENABLED' : 'DISABLED'} /></dd></div><div><dt>Activation</dt><dd><StatusBadge status={strategy.activation_status} /></dd></div><div><dt>Data path</dt><dd><StatusBadge status={strategy.streaming?.status || 'UNKNOWN'} /></dd></div><div><dt>Contract</dt><dd>{strategy.conid ? <><StatusBadge status="QUALIFIED" /><code>{strategy.conid}</code></> : <StatusBadge status="PENDING" />}</dd></div><div><dt>Subscription</dt><dd><StatusBadge status={strategy.streaming?.subscription_state || 'MISSING'} /></dd></div><div><dt>Active provider</dt><dd><StatusBadge status={strategy.streaming?.active_provider || 'NONE'} /></dd></div><div><dt>Warm-up</dt><dd>{!strategy.enabled && strategy.state === 'DISABLED' ? <StatusBadge status="DISABLED" /> : <div className="wide-progress"><span>{strategy.warmup_progress} / {strategy.warmup_required} bars</span><div><i style={{width: `${warmup * 100}%`}} /></div></div>}</dd></div><div><dt>Last raw event</dt><dd>{formatDateTime(strategy.streaming?.last_raw_event)}</dd></div><div><dt>Last canonical event</dt><dd>{formatDateTime(strategy.streaming?.last_canonical_event)}</dd></div><div><dt>Last final bar</dt><dd>{formatDateTime(strategy.last_final_bar)}</dd></div><div><dt>Last indicator</dt><dd>{formatDateTime(strategy.streaming?.last_indicator)}</dd></div><div><dt>Last strategy run</dt><dd>{formatDateTime(strategy.streaming?.last_strategy_run)}</dd></div><div><dt>State</dt><dd><StatusBadge status={strategy.state} /></dd></div><div><dt>Mode</dt><dd><StatusBadge status={strategy.execution_mode} /></dd></div>{strategy.block_reason && <div><dt>Block reason</dt><dd>{strategy.block_reason}</dd></div>}{strategy.streaming?.last_error && <div><dt>Last error</dt><dd>{strategy.streaming.last_error}</dd></div>}</dl></TerminalPanel>
       <TerminalPanel id="latest-indicators" title="Latest indicators" description="Values used by the strategy’s current input bindings">{Object.entries(strategy.latest_indicators).length ? <dl className="indicator-list">{Object.entries(strategy.latest_indicators).map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd className="mono">{formatNumber(value)}</dd></div>)}</dl> : <EmptyState title="Indicators are warming up" description="Persisted final indicator values will appear after the required inputs arrive." />}</TerminalPanel>
@@ -105,6 +106,29 @@ function OverviewTab({strategy, timeline, timelineLoading, chart}: {strategy: St
       <TerminalPanel id="execution-timeline" title="Execution timeline" description={`One trace across activation, market data, strategy, target, rebalance, intent, order, broker command, and fill: ${strategy.execution_workflow?.trace_id || 'pending'}`} className="detail-wide">{timelineLoading ? <Skeleton lines={4} /> : <ActivityTimeline items={timeline.map(timelineItem)} />}</TerminalPanel>
     </div>
   </div>
+}
+
+export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
+  const option = strategy.option_execution!
+  const scoreScale = option.entry_score_scale || 100
+  const score = option.entry_score == null ? '—' : `${formatNumber(option.entry_score)} / ${formatNumber(scoreScale)}`
+  const scoreWeights = Object.entries(option.entry_score_weights || {})
+    .map(([name, weight]) => `${name.replaceAll('_', ' ')} ${formatNumber(weight)}%`)
+    .join(' · ')
+  return <TerminalPanel id="option-execution" title="Automatic option execution" description="Audited Dhan ATR/OI selection; exact contracts and execution remain on IBKR" className="detail-wide">
+    <dl className="detail-list columns">
+      <div><dt>Status</dt><dd><StatusBadge status={option.status} />{option.readiness_reason && <small>{option.readiness_reason}</small>}</dd></div>
+      <div><dt>Selected structure</dt><dd><strong>{option.selected_strategy?.replaceAll('_', ' ') || 'Waiting for entry'}</strong></dd></div>
+      <div><dt>Entry score</dt><dd className="mono">{score}</dd></div>
+      <div><dt>Score weights</dt><dd>{scoreWeights || 'ATR range 50% · OI structure 50%'}</dd></div>
+      <div><dt>Expiry</dt><dd className="mono">{option.expiration || 'Not selected'}</dd></div>
+      <div><dt>Frozen ATR range</dt><dd className="mono">{formatNumber(option.atr_support)} – {formatNumber(option.atr_resistance)}</dd></div>
+      <div><dt>Top-five OI walls</dt><dd className="mono">{formatNumber(option.oi_support)} – {formatNumber(option.oi_resistance)}</dd></div>
+      <div><dt>Boundary</dt><dd>Prior weekly close ± 0.75 × Wilder ATR(14)</dd></div>
+      <div><dt>Observed</dt><dd>{formatDateTime(option.observed_at)}</dd></div>
+    </dl>
+    {option.legs.length ? <div className="option-leg-grid" aria-label="Selected option legs">{option.legs.map((leg) => <div key={`${leg.instrument_id}:${leg.role || leg.symbol}`}><span><StatusBadge status={leg.side || (Number(leg.quantity) < 0 ? 'SELL' : 'BUY')} /><strong>{leg.role?.replaceAll('_', ' ') || leg.symbol || `Instrument ${leg.instrument_id}`}</strong></span><code>{leg.expiration} · {leg.strike} {leg.right} · ×{leg.multiplier}</code><small>IBKR conId {leg.conid || '—'}{leg.dhan_oi !== undefined ? ` · Dhan OI ${leg.dhan_oi}` : ''}</small></div>)}</div> : <EmptyState title="No contracts selected yet" description="The engine will qualify exact IBKR legs only after the ATR and OI entry gate passes." />}
+  </TerminalPanel>
 }
 
 function ChartTab({query}: {query: UseQueryResult<StrategyChartData, Error>}) {

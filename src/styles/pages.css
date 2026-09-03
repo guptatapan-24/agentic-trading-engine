@@ -32,6 +32,10 @@
 .indicator-list > div, .configuration-list > div { padding: .72rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-subtle); }
 .indicator-list dt, .configuration-list dt { color: var(--text-muted); font-size: .66rem; text-transform: capitalize; }
 .indicator-list dd, .configuration-list dd { margin: .35rem 0 0; color: var(--text); font-weight: 700; }
+.option-leg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-top: 1rem; }
+.option-leg-grid > div { display: grid; gap: .42rem; padding: .8rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.option-leg-grid span { display: flex; align-items: center; gap: .5rem; text-transform: capitalize; }
+.option-leg-grid small { color: var(--text-muted); }
 .chart-legend { display: flex; flex-wrap: wrap; gap: .8rem; margin-bottom: .65rem; color: var(--text-muted); font-size: .66rem; }
 .chart-legend span { display: flex; align-items: center; gap: .35rem; }
 .chart-legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

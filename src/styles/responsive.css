@@ -65,7 +65,7 @@
   .session-start-form, .replacement-credentials { grid-template-columns: 1fr; }
   .context-selectors label { grid-template-columns: 100px; }
   .context-selectors .icon-button { display: none; }
-  .metric-grid, .metric-grid.compact, .form-grid.two-columns, .form-grid.three-columns, .form-grid.four-columns, .review-grid, .indicator-list, .configuration-list, .manual-order-context { grid-template-columns: 1fr; }
+  .metric-grid, .metric-grid.compact, .form-grid.two-columns, .form-grid.three-columns, .form-grid.four-columns, .review-grid, .indicator-list, .configuration-list, .manual-order-context, .option-leg-grid { grid-template-columns: 1fr; }
   .metric-card { padding: .85rem; }
   .wizard-content { min-height: 0; }
   .wizard-footer { flex-wrap: wrap; }

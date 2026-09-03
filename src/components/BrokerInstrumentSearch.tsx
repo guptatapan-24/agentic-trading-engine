@@ -11,7 +11,7 @@ import {ErrorState, StatusBadge} from './ui'
 const MINIMUM_QUERY_LENGTH = 2
 const SEARCH_DEBOUNCE_MS = 400
 
-export function BrokerInstrumentSearch({value, onValueChange, onContractSelected, onResolved, suggestions = [], autoFocus = false, searchLabel = 'Ticker', portfolioId, gatewaySessionId, allowOptions = false}: {
+export function BrokerInstrumentSearch({value, onValueChange, onContractSelected, onResolved, suggestions = [], autoFocus = false, searchLabel = 'Ticker', portfolioId, gatewaySessionId, allowOptions = false, includeIndices = false}: {
   value: string
   onValueChange: (value: string) => void
   onContractSelected?: (contract: InstrumentSearchResult) => void
@@ -22,6 +22,7 @@ export function BrokerInstrumentSearch({value, onValueChange, onContractSelected
   portfolioId?: number | null
   gatewaySessionId?: string | null
   allowOptions?: boolean
+  includeIndices?: boolean
 }) {
   const [assetClass, setAssetClass] = useState<'STK' | 'OPT'>('STK')
   const [selected, setSelected] = useState<InstrumentSearchResult | null>(null)
@@ -66,7 +67,7 @@ export function BrokerInstrumentSearch({value, onValueChange, onContractSelected
         query: searchQuery,
         session_id: sessionId,
         portfolio_id: portfolioId,
-        asset_classes: assetClass === 'OPT' ? 'STK,IND' : 'STK',
+        asset_classes: assetClass === 'OPT' || includeIndices ? 'STK,IND' : 'STK',
       }),
       {signal},
     ),

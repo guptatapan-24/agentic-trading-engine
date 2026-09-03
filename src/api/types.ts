@@ -430,6 +430,47 @@ export interface StrategyDefinition {
   supported_timeframes: string[]
   version: number
   enabled: boolean
+  strategy_kind: 'DIRECTIONAL' | 'OPTIONS' | string
+  execution_model: 'SINGLE_INSTRUMENT_WEIGHT' | 'MULTI_LEG_QUANTITY' | string
+}
+
+export interface OptionExecutionLeg {
+  instrument_id: number
+  symbol?: string
+  conid?: number
+  role?: string
+  side?: string
+  quantity?: DecimalValue
+  target_quantity?: DecimalValue
+  right: 'C' | 'P'
+  strike: DecimalValue
+  expiration: string
+  multiplier: DecimalValue
+  dhan_oi?: number
+  dhan_volume?: number
+  dhan_price?: DecimalValue
+}
+
+export interface OptionExecutionState {
+  model_version: string | null
+  status: string
+  readiness_reason?: string | null
+  selected_strategy: string | null
+  entry_score: DecimalValue | null
+  entry_score_scale: DecimalValue
+  entry_score_weights: Record<string, DecimalValue>
+  observed_at: string | null
+  expiration: string | null
+  atr_reference: DecimalValue | null
+  atr_value: DecimalValue | null
+  atr_multiplier: DecimalValue
+  atr_support: DecimalValue | null
+  atr_resistance: DecimalValue | null
+  oi_support: DecimalValue | null
+  oi_resistance: DecimalValue | null
+  spot: DecimalValue | null
+  candidate_rankings: JsonRecord[]
+  legs: OptionExecutionLeg[]
 }
 
 export interface StrategyVersion {
@@ -530,6 +571,7 @@ export interface StrategyInstance {
   versions?: StrategyVersion[]
   requirements?: InputRequirement[]
   qualification_command?: JsonRecord | null
+  option_execution?: OptionExecutionState
 }
 
 export interface StrategyTimelineItem {
