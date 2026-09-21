@@ -506,6 +506,7 @@ def execute_strategy_evaluation_job(job_id):
         if plugin.requires_option_context:
             from apps.broker_gateway.client import GatewayError
             from apps.market_data.dhan_options import DhanOptionsError
+            from apps.market_data.ibkr_options import IBKROptionDataUnavailable
             from apps.strategies.option_execution import prepare_option_context
             try:
                 payload["option_context"] = prepare_option_context(
@@ -522,6 +523,8 @@ def execute_strategy_evaluation_job(job_id):
                             "instrument_ids": sorted({int(leg["instrument_id"]) for leg in legs}),
                         },
                     )
+            except IBKROptionDataUnavailable as exc:
+                raise RetryableInfrastructureError(str(exc), details={"provider": "IBKR"}) from exc
             except DhanOptionsError as exc:
                 error_class = RetryableInfrastructureError if exc.retryable else InvalidConfigurationError
                 raise error_class(str(exc), details={"provider": "DHAN"}) from exc

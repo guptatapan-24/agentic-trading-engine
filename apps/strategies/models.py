@@ -261,13 +261,17 @@ class OptionSelectionSnapshot(models.Model):
     market_bar_version = models.PositiveIntegerField(default=1)
     observed_at = models.DateTimeField()
     provider = models.CharField(max_length=32, default="DHAN")
-    model_version = models.CharField(max_length=64, default="rps-atr075-oi-v1")
+    model_version = models.CharField(max_length=64, default="rps-v2-framework-2026-09-normalized100")
     atr_reference = models.DecimalField(max_digits=24, decimal_places=8)
     atr_value = models.DecimalField(max_digits=24, decimal_places=8)
     atr_support = models.DecimalField(max_digits=24, decimal_places=8)
     atr_resistance = models.DecimalField(max_digits=24, decimal_places=8)
-    oi_support = models.DecimalField(max_digits=24, decimal_places=8)
-    oi_resistance = models.DecimalField(max_digits=24, decimal_places=8)
+    # Null when the top-five OI walls did not form a valid range at the decision
+    # timestamp. That excludes the `oi_structure` factor from RPS and
+    # renormalises the remaining frozen weights; it is not an entry failure, so
+    # it must be recordable rather than unrepresentable.
+    oi_support = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    oi_resistance = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
     spot = models.DecimalField(max_digits=24, decimal_places=8)
     entry_score = models.DecimalField(max_digits=8, decimal_places=4)
     selected_strategy = models.CharField(max_length=64)

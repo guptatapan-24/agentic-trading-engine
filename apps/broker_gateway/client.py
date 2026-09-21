@@ -411,6 +411,14 @@ class GatewayClient:
         )
         return result
 
+    def option_quotes(self, contracts):
+        from uuid import uuid4
+        self._require_session_purpose("command")
+        return self._execute_retryable_command(
+            "options/quotes/", {"contracts": contracts, "mode": self.gateway_session.mode},
+            f"option-quotes:{uuid4().hex}", "OPTION_QUOTES",
+        )
+
     def events(self, after=0):
         return self.request("GET", f"events/?after={int(after)}")
 

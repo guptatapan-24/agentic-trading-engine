@@ -21,9 +21,9 @@ from apps.risk.models import CapitalReservation
 from apps.risk.services import evaluate_intent
 from apps.strategies.framework import create_instance, evaluate_instance
 from apps.strategies.models import OptionSelectionSnapshot, StrategyAttributedPosition, StrategyDefinition
+from apps.strategies.option_analytics import rps as rps_engine
 from apps.strategies.option_execution import (
-    RPS_SCORE_SCALE, RPS_SCORE_WEIGHTS, entry_score, prepare_option_context,
-    select_template_legs, weighted_oi_wall,
+    prepare_option_context, select_template_legs, strike_ladder,
 )
 from apps.strategies.option_templates import OPTION_TEMPLATES
 from apps.strategies.plugins import get_plugin
@@ -113,31 +113,139 @@ def test_completed_weekly_boundary_excludes_the_current_partial_week():
     assert weekly_atr is not None and weekly_atr > 0
 
 
-def test_atr_and_top_five_oi_gate_selects_exact_condor_legs():
-    assert sum(RPS_SCORE_WEIGHTS.values()) == RPS_SCORE_SCALE == D(100)
-    expiration = date(2026, 9, 24)
-    rows = []
-    for strike in range(21000, 23100, 100):
-        for right in ("C", "P"):
-            rows.append({
-                "strike": D(strike), "right": right, "price": D("100"),
-                "bid": D("99"), "ask": D("101"), "oi": 5000 - abs(22000 - strike),
-                "volume": 100, "delta": D("0.2") if right == "C" else D("-0.2"),
-                "expiration": expiration,
-            })
-    support = weighted_oi_wall(rows, "P", D(22000))
-    resistance = weighted_oi_wall(rows, "C", D(22000))
-    score = entry_score(D(22000), D(21000), D(23000), support, resistance)
-    legs = select_template_legs(
-        "IRON_CONDOR",
-        {"main": {"rows": rows, "expiration": expiration}},
-        {"minimum_open_interest": 100, "minimum_volume": 1},
-        spot=D(22000), oi_support=support, oi_resistance=resistance,
+def test_rps_weights_match_the_source_and_missing_factors_renormalize():
+    assert sum(rps_engine.WEIGHTS.values()) == pytest.approx(100.0)
+    assert rps_engine.WEIGHT_UNITS == {
+        "distance_sr": 18, "oi_structure": 17, "expected_move": 15, "volume_pressure": 10,
+        "atr_realized_vol": 10, "trend_adx": 7, "bollinger_compression": 4, "mean_reversion": 4,
+    }
+    assert rps_engine.ATR_MULTIPLIER == 0.75 and rps_engine.OI_TOP_K == 5
+
+    features = rps_engine.daily_features(_range_bound_daily_bars(120))
+    session = features.index[-1].date() + timedelta(days=1)
+    spot = float(features["close"].iloc[-1])
+    rows = _flat_chain(spot, date(2026, 9, 24))
+    observation = rps_engine.build_observation(
+        features=features, session_date=session, spot=spot, chain_rows=rows, parameters={},
     )
-    assert score is not None and score >= 60
-    assert [leg["role"] for leg in legs] == ["long_put", "short_put", "short_call", "long_call"]
-    assert legs[0]["strike"] < legs[1]["strike"] <= D(22000)
-    assert D(22000) <= legs[2]["strike"] < legs[3]["strike"]
+    # The ATR envelope is the prior completed *daily* session's Wilder ATR14,
+    # never a weekly bar, and the OI walls are an independent factor that must
+    # not have moved it.
+    reference = float(features["close"].iloc[-1])
+    atr = float(features["atr14"].iloc[-1])
+    assert observation["atr_support"] == pytest.approx(reference - 0.75 * atr, rel=1e-9)
+    assert observation["atr_resistance"] == pytest.approx(reference + 0.75 * atr, rel=1e-9)
+    # Every factor this fixture can measure is present, and the score is the
+    # frozen weights renormalised over exactly those.
+    available = {
+        name: value for name, value in observation["component_scores"].items() if value is not None
+    }
+    expected_weight = sum(rps_engine.WEIGHTS[name] for name in available)
+    assert observation["available_weight"] == pytest.approx(expected_weight)
+    assert observation["rps_base"] == pytest.approx(
+        sum(rps_engine.WEIGHTS[name] * value for name, value in available.items()) / expected_weight
+    )
+    # A chain with no open interest leaves `oi_structure` unmeasured; the score
+    # renormalises over the rest instead of scoring a fabricated neutral.
+    blank = rps_engine.build_observation(
+        features=features, session_date=session, spot=spot,
+        chain_rows=[{**row, "oi": 0} for row in rows], parameters={},
+    )
+    assert blank["oi_support"] is None and blank["component_scores"]["oi_structure"] is None
+    assert "OI_FACTOR_UNAVAILABLE" in blank["flags"]
+    assert blank["available_weight"] == pytest.approx(
+        expected_weight - rps_engine.WEIGHTS["oi_structure"]
+    )
+
+
+def test_open_interest_never_moves_a_strike_and_offsets_match_the_source():
+    """Strikes come from the ATM ladder, not from where the OI wall sits."""
+    expiration = date(2026, 9, 24)
+    spot = D(22000)
+    heavy = _flat_chain(float(spot), expiration, oi_peak_strike=21500)
+    light = _flat_chain(float(spot), expiration, oi_peak_strike=22500)
+    parameters = {"minimum_open_interest": 100, "minimum_volume": 1, "target_delta": D("-0.20"), "strike_width": D(100)}
+
+    def condor(rows):
+        return select_template_legs(
+            "IRON_CONDOR", {"main": {"rows": rows, "expiration": expiration}},
+            parameters, spot=spot,
+        )
+
+    heavy_legs, light_legs = condor(heavy), condor(light)
+    assert [leg["role"] for leg in heavy_legs] == ["long_put", "short_put", "short_call", "long_call"]
+    # Moving the entire open-interest mass 1000 points must not move one strike.
+    assert [leg["strike"] for leg in heavy_legs] == [leg["strike"] for leg in light_legs]
+    ladder, atm = strike_ladder(heavy, "P", spot)
+    assert ladder[atm]["strike"] == spot
+    # The source's offsets: shorts +/-2 from ATM, wings one strike beyond.
+    assert [leg["strike"] for leg in heavy_legs] == [
+        spot - 300, spot - 200, spot + 200, spot + 300,
+    ]
+    butterfly = select_template_legs(
+        "IRON_BUTTERFLY", {"main": {"rows": heavy, "expiration": expiration}},
+        parameters, spot=spot,
+    )
+    # Both shorts on the ATM strike, wings at +/-2 -- what makes it a butterfly.
+    assert [leg["strike"] for leg in butterfly] == [spot - 200, spot, spot, spot + 200]
+    spread = select_template_legs(
+        "PUT_CREDIT_SPREAD", {"main": {"rows": heavy, "expiration": expiration}},
+        parameters, spot=spot,
+    )
+    assert [leg["strike"] for leg in spread] == [spot - 200, spot - 100]
+
+
+def _range_bound_daily_bars(count, *, start=datetime(2026, 1, 5, tzinfo=datetime_timezone.utc)):
+    bars, price = [], 22000.0
+    for index in range(count):
+        price += 40.0 if index % 2 else -35.0
+        bars.append({
+            "window_end": start + timedelta(days=index), "open": price - 10,
+            "high": price + 30, "low": price - 30, "close": price, "volume": 1_000_000,
+        })
+    return bars
+
+
+def _flat_chain(spot, expiration, *, oi_peak_strike=None, step=100, iv=0.18, dte=21):
+    """A chain priced on the same forward the engines assume.
+
+    Black prices off `F = S*exp((r-q)T)` with no discounting, because
+    `calculate_pop` compares undiscounted settlement payoffs against that same
+    forward. A chain priced on spot instead would hand every structure a
+    drift-sized P&L that has nothing to do with the volatility it sells.
+    """
+    import math
+
+    years = dte / 365.25
+    forward = float(spot) * math.exp((0.068 - 0.012) * years)
+    normal = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+    def black(right, strike):
+        d1 = (math.log(forward / strike) + 0.5 * iv * iv * years) / (iv * math.sqrt(years))
+        d2 = d1 - iv * math.sqrt(years)
+        value = (
+            forward * normal(d1) - strike * normal(d2) if right == "C"
+            else strike * normal(-d2) - forward * normal(-d1)
+        )
+        return max(value, 0.05), (normal(d1) if right == "C" else normal(d1) - 1)
+
+    atm = round(float(spot) / step) * step
+    peak = oi_peak_strike if oi_peak_strike is not None else atm
+    rows = []
+    for index in range(-8, 9):
+        strike = D(str(atm + index * step))
+        for right in ("C", "P"):
+            price, delta = black(right, float(strike))
+            price = D(str(round(price, 2)))
+            rows.append({
+                "strike": strike, "right": right, "price": price,
+                "bid": price - D("0.50"), "ask": price + D("0.50"),
+                "oi": 5000 - int(abs(D(str(peak)) - strike)), "volume": 500,
+                "delta": D(str(round(delta, 4))),
+                "iv": D(str(iv)), "expiration": expiration, "lot_size": "1",
+                "chain_definition": {"multiplier": "50"},
+            })
+    return rows
 
 
 def test_dhan_option_client_retries_rate_limit_payload_and_transport_errors(settings):
@@ -229,104 +337,141 @@ def test_dhan_option_client_parses_nested_chain_and_normalizes_iv(settings):
     assert chain["rows"][0]["iv"] == D("0.2")
 
 
-def test_prepare_option_context_persists_exact_dhan_to_ibkr_selection(monkeypatch, client):
+def test_the_legacy_dhan_provider_cannot_authorize_an_approved_entry(monkeypatch):
+    """Dhan quotes cannot run the approved engines, so they must not enter at all.
+
+    The approved entry gate needs per-contract IV, executable bid/ask and Greeks
+    observed at one timestamp, plus the contract multiplier and exchange lot
+    size that size the payoff. Dhan supplies neither of the last two. Entering
+    on a different, weaker rule instead is precisely the divergence this port
+    exists to remove, so the legacy provider is refused and says why.
+    """
     portfolio, underlying = _portfolio(), _underlying()
     expiration = date(2026, 9, 24)
     instance, _ = create_instance(
-        name="NIFTY prepared spread", definition_key="PUT_CREDIT_SPREAD",
+        name="NIFTY legacy provider", definition_key="PUT_CREDIT_SPREAD",
         portfolio=portfolio, instrument_id=underlying.pk, timeframe="1d",
         parameters={"lots": 1}, target_configuration={"target_weight": 0},
         execution_mode="PAPER", qualify=False,
     )
     version = instance.versions.get(version=instance.version)
+    rows = [
+        {"security_id": str(index), "strike": row["strike"], "right": row["right"],
+         "price": row["price"], "bid": row["bid"], "ask": row["ask"], "oi": row["oi"],
+         "volume": row["volume"], "delta": row["delta"], "iv": row["iv"],
+         "expiration": expiration}
+        for index, row in enumerate(_flat_chain(22000, expiration))
+    ]
 
     class Dhan:
         def expiries(self, instrument, parameters):
-            assert instrument == underlying
             return [expiration]
 
         def chain(self, instrument, parameters, requested_expiration):
-            assert instrument == underlying and requested_expiration == expiration
-            return {
-                "spot": D(22000), "expiration": expiration,
-                "observed_at": timezone.now(),
-                "rows": [
-                    {"security_id": "1", "strike": D(21300), "right": "P", "price": D(75), "bid": D(74), "ask": D(76), "oi": 1000, "volume": 100, "delta": D("-0.10")},
-                    {"security_id": "2", "strike": D(21400), "right": "P", "price": D(100), "bid": D(99), "ask": D(101), "oi": 5000, "volume": 500, "delta": D("-0.20")},
-                    {"security_id": "3", "strike": D(22600), "right": "C", "price": D(100), "bid": D(99), "ask": D(101), "oi": 5000, "volume": 500, "delta": D("0.20")},
-                    {"security_id": "4", "strike": D(22700), "right": "C", "price": D(75), "bid": D(74), "ask": D(76), "oi": 1000, "volume": 100, "delta": D("0.10")},
-                ],
-            }
+            return {"spot": D(22000), "expiration": expiration,
+                    "observed_at": timezone.now(), "rows": rows}
 
-    class Gateway:
-        def __init__(self):
-            self.qualified = []
-
-        def option_chain(self, payload):
-            assert payload["underlying_conid"] == 910000
-            return {"chains": [{
-                "exchange": "NFO", "trading_class": "NIFTY", "multiplier": "50",
-                "expirations": [expiration.isoformat()], "strikes": [21300, 21400],
-            }]}
-
-        def qualify_contract_exact(self, payload, key):
-            self.qualified.append((payload, key))
-            return {
-                **payload, "conid": 930000 + len(self.qualified),
-                "local_symbol": f"NIFTY-{payload['expiration']}-{payload['strike']}-{payload['right']}",
-                "primary_exchange": "NSE",
-            }
-
-    leased = []
-    monkeypatch.setattr(
-        "apps.strategies.option_execution._ensure_option_leases",
-        lambda selected_instance, legs: leased.append((selected_instance.pk, legs)),
-    )
-    gateway = Gateway()
-    bar = {"bar_id": "prepare-spread", "version": 1, "window_end": "2026-09-01T10:00:00+00:00"}
+    _daily_bars(underlying, datetime(2026, 9, 1, 10, tzinfo=datetime_timezone.utc))
     context = prepare_option_context(
-        instance, version, bar,
-        {"weekly_atr": "1000", "weekly_close": "22000"},
-        dhan_client=Dhan(), gateway=gateway,
+        instance, version, {"bar_id": "legacy-dhan", "version": 1,
+                            "window_end": "2026-09-01T10:00:00+00:00"},
+        {}, dhan_client=Dhan(), gateway=None,
+    )
+    assert context["status"] == "UNSUPPORTED_PROVIDER"
+    assert "IBKR" in context["reason"]
+    assert not OptionSelectionSnapshot.objects.filter(strategy_instance=instance).exists()
+
+
+def _daily_bars(underlying, now, sessions=140):
+    from apps.market_streams.models import MarketBar
+    price = 22000.0
+    for index in range(sessions, 0, -1):
+        end = now - timedelta(days=index)
+        price += 30.0 if index % 2 else -30.0
+        MarketBar.objects.create(
+            instrument=underlying, interval="1d", bar_id=f"rps-daily-{index}",
+            window_start=end - timedelta(days=1), window_end=end, produced_at=end,
+            open=price - 5, high=price + 25, low=price - 25, close=price,
+            volume=1_000_000, is_final=True, provider="IBKR",
+        )
+
+
+def test_prepare_option_context_runs_the_full_approved_entry_and_persists_its_evidence(monkeypatch, settings):
+    settings.OPTION_CHAIN_PROVIDER = "IBKR"
+    portfolio, underlying = _portfolio(), _underlying()
+    portfolio.account.net_liquidation = 1000000
+    portfolio.account.save()
+    now = datetime(2026, 9, 1, 10, tzinfo=datetime_timezone.utc)
+    expiration = (now + timedelta(days=21)).date()
+    _daily_bars(underlying, now)
+    instance, _ = create_instance(
+        name="NIFTY approved entry", definition_key="RPS_OPTIONS_AUTO_SELECTOR",
+        portfolio=portfolio, instrument_id=underlying.pk, timeframe="1d",
+        parameters={"lots": 1, "rps_threshold": 10}, target_configuration={"target_weight": 0},
+        execution_mode="PAPER", qualify=False,
+    )
+    version = instance.versions.get(version=instance.version)
+    rows = _flat_chain(22000, expiration, step=100)
+    for row in rows:
+        row["chain_definition"] = {
+            "exchange": "NSE", "trading_class": "NIFTY", "multiplier": "50",
+            "expirations": [expiration.isoformat()],
+            "strikes": [str(item["strike"]) for item in rows],
+        }
+
+    class Chain:
+        provider = "IBKR"
+        definitions = {"chains": [rows[0]["chain_definition"]]}
+
+        def expiries(self, instrument, parameters):
+            return [expiration]
+
+        def chain(self, instrument, parameters, requested):
+            return {"provider": "IBKR", "spot": D(22000), "expiration": expiration,
+                    "observed_at": now, "rows": rows}
+
+    qualified = []
+
+    def qualify_option_contract(**payload):
+        qualified.append(payload)
+        item = _option(underlying, expiration, int(D(payload["strike"])), payload["right"], len(qualified))
+        return item, item.broker_contract, item.option_contract
+
+    monkeypatch.setattr("apps.strategies.option_execution.IBKROptionChainClient",
+                        lambda session, gateway=None: Chain())
+    monkeypatch.setattr("apps.strategies.option_execution.qualify_option_contract", qualify_option_contract)
+    monkeypatch.setattr("apps.strategies.option_execution._ensure_option_leases", lambda *args: None)
+
+    context = prepare_option_context(
+        instance, version,
+        {"bar_id": "approved-entry", "version": 1, "window_end": now.isoformat()}, {},
     )
     snapshot = OptionSelectionSnapshot.objects.get(strategy_instance=instance)
-    assert context["status"] == "WAITING_FOR_OPTION_QUOTES"
-    assert snapshot.atr_support == D(21250) and snapshot.atr_resistance == D(22750)
-    assert snapshot.selected_strategy == "PUT_CREDIT_SPREAD"
-    assert len(snapshot.selected_legs) == 2 and len(gateway.qualified) == 2
-    assert {leg["role"] for leg in snapshot.selected_legs} == {"long_put", "short_put"}
-    assert all(leg["conid"] >= 930001 for leg in snapshot.selected_legs)
-    assert leased and leased[-1][0] == instance.pk
-
-    for leg in snapshot.selected_legs:
-        InstrumentMarketState.objects.create(
-            instrument_id=leg["instrument_id"], status="FRESH", reference_price=100,
-            latest_event_at=timezone.now(), stale_after_seconds=3600,
-            reference_price_provider="IBKR", reference_price_source="ibkr_realtime",
-            market_data_type="LIVE",
-        )
-    ready = prepare_option_context(
-        instance, version, bar,
-        {"weekly_atr": "1000", "weekly_close": "22000"},
-        dhan_client=Dhan(), gateway=gateway,
-    )
-    assert ready["status"] == "READY"
-    assert ready["selection_snapshot_id"] == snapshot.pk
-    assert OptionSelectionSnapshot.objects.filter(strategy_instance=instance).count() == 1
-    assert len(gateway.qualified) == 2
-    payload = client.get(f"/api/v1/strategy-instances/{instance.pk}/").json()["data"]
-    assert payload["option_execution"]["selected_strategy"] == "PUT_CREDIT_SPREAD"
-    assert payload["option_execution"]["atr_multiplier"] == "0.75"
-    assert D(payload["option_execution"]["entry_score_scale"]) == D(100)
-    assert sum(map(D, payload["option_execution"]["entry_score_weights"].values())) == D(100)
-    assert len(payload["option_execution"]["legs"]) == 2
-    assert all(leg["conid"] for leg in payload["option_execution"]["legs"])
-    definition = client.get("/api/v1/strategy-definitions/PUT_CREDIT_SPREAD/").json()["data"]
-    assert definition["strategy_kind"] == "OPTIONS"
-    assert definition["execution_model"] == "MULTI_LEG_QUANTITY"
-    snapshot.entry_score = 0
-    with pytest.raises(ValidationError, match="immutable"):
-        snapshot.save()
+    assert context["status"] in {"READY", "WAITING_FOR_OPTION_QUOTES"}
+    observation = snapshot.source_snapshot["rps_observation"]
+    # The boundary is the prior completed daily session's 0.75x Wilder ATR14,
+    # and every RPS factor is recorded with the weights it was scored against.
+    assert snapshot.model_version.startswith("rps-v2-framework")
+    assert "daily-atr075-oi-top5" in snapshot.model_version
+    assert snapshot.source_snapshot["atr_multiplier"] == "0.75"
+    assert set(observation["component_scores"]) == set(rps_engine.WEIGHTS)
+    assert snapshot.source_snapshot["decision_order"][0] == "RPS_FLOOR"
+    assert snapshot.source_snapshot["decision_order"][1] == "APPROVED_RANGE_IV_BREACH_ENTRY"
+    # The winner carries the approved selector's own verdict, and the entry
+    # signal it was gated on is stored next to it.
+    evidence = snapshot.source_snapshot["selection_evidence"]
+    assert evidence["model"] == "aryan-options-selection-v2"
+    assert evidence["entry_signal"]["entry_allowed"] is True
+    assert evidence["entry_signal"]["breach_probability_method"].startswith("DETERMINISTIC_GBM_TERMINAL")
+    assert snapshot.selected_strategy in {
+        "PUT_CREDIT_SPREAD", "CALL_CREDIT_SPREAD", "IRON_CONDOR", "IRON_BUTTERFLY",
+    }
+    # The soft-exit baseline is fixed at entry and handed to the plugin.
+    baseline = snapshot.source_snapshot["exit_baseline"]
+    assert baseline["original_low"] == observation["atr_support"]
+    assert baseline["original_high"] == observation["atr_resistance"]
+    assert baseline["peak_pnl"] == 0.0
+    assert context["state_data"]["exit_baseline"] == baseline
 
 
 def test_option_plugin_emits_multi_leg_entry_and_only_strategy_or_expiry_exit():
@@ -386,6 +531,148 @@ def test_option_plugin_emits_multi_leg_entry_and_only_strategy_or_expiry_exit():
     )
     assert expiry_exit.targets.count() == 4
     assert set(expiry_exit.targets.values_list("target_quantity", flat=True)) == {D(0)}
+
+
+def _open_condor(spot, expiration, *, entry_premiums):
+    """One short iron condor, as the exit policy sees it."""
+    roles = (("P", spot - 300, 1), ("P", spot - 200, -1), ("C", spot + 200, -1), ("C", spot + 300, 1))
+    return [
+        {"instrument_id": index, "right": right, "strike": D(str(strike)),
+         "quantity": D(sign), "multiplier": D(50), "average_cost": D(str(entry_premiums[index]))}
+        for index, (right, strike, sign) in enumerate(roles)
+    ]
+
+
+def test_price_leaving_the_range_never_closes_a_position_but_banking_profit_does():
+    """Hold-to-expiry is the premise. The three surviving soft exits bank an
+    edge that already exists; none of them watches the range, and the removed
+    HARD_RANGE_BREACH must not come back by another name."""
+    from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
+
+    spot, expiration = 22000, date(2026, 10, 29)
+    session = date(2026, 10, 8)
+    premiums = {0: 40, 1: 90, 2: 90, 3: 40}
+    positions = _open_condor(spot, expiration, entry_premiums=premiums)
+    observation = {"atr_support": 21800.0, "atr_resistance": 22200.0}
+    baseline = entry_baseline(
+        [{"volume": 500, "iv": 0.18} for _ in positions], observation=observation, spot=float(spot),
+    )
+    assert baseline["original_low"] == 21800.0 and baseline["original_high"] == 22200.0
+    controller = DynamicExitController({})
+
+    def evaluate(*, marks, spot_now, iv, volume, obs=None, state=None):
+        return controller.evaluate(
+            positions=positions,
+            quotes={index: {"close": D(str(marks[index])), "iv": iv, "volume": volume}
+                    for index in range(4)},
+            baseline=dict(state or baseline), observation=obs or observation,
+            spot=spot_now, session_date=session, expiry=expiration,
+        )
+
+    # Spot has broken far below the range and the structure is deep underwater.
+    # The old hard rule closed here; the approved policy holds.
+    breached = evaluate(
+        marks={0: 120, 1: 420, 2: 1, 3: 1}, spot_now=21300, iv=0.20, volume=500,
+        obs={"atr_support": 21200.0, "atr_resistance": 21600.0},
+    )
+    assert breached["decision"] == "HOLD"
+    assert breached["reason_codes"] == ["NO_EXIT_TRIGGER"]
+    # The range move is still reported -- it just does not close anything.
+    assert breached["metrics"]["max_boundary_shift_pct"] > 0
+    assert breached["metrics"]["current_range"] == [21200.0, 21600.0]
+
+    # Most of the credit has decayed away: profit is captured, little is left to
+    # earn, and holding no longer pays for the risk.
+    banked = evaluate(marks={0: 1, 1: 6, 2: 6, 3: 1}, spot_now=22010, iv=0.10, volume=500)
+    assert banked["decision"] == "SOFT_EXIT"
+    assert "SOFT_PROFIT_CAPTURE_RISK_REWARD" in banked["reason_codes"]
+    assert banked["metrics"]["profit_capture_pct"] >= 0.70
+
+    # Volume and IV expanded together -- a regime change, not a price move.
+    regime = evaluate(marks={0: 30, 1: 80, 2: 80, 3: 30}, spot_now=22010, iv=0.30, volume=900)
+    assert regime["decision"] == "SOFT_EXIT"
+    assert "SOFT_VOLUME_IV_EXPANSION" in regime["reason_codes"]
+    # Either one alone is not enough while both are required.
+    assert evaluate(marks={0: 30, 1: 80, 2: 80, 3: 30}, spot_now=22010, iv=0.30, volume=500)["decision"] == "HOLD"
+    assert evaluate(marks={0: 30, 1: 80, 2: 80, 3: 30}, spot_now=22010, iv=0.18, volume=900)["decision"] == "HOLD"
+
+    # The running peak is what the giveback rules measure against, so it is
+    # carried forward rather than recomputed from the current mark.
+    rich = evaluate(marks={0: 1, 1: 10, 2: 10, 3: 1}, spot_now=22010, iv=0.12, volume=500)
+    assert rich["baseline"]["peak_pnl"] > 0
+    assert DynamicExitController({"dynamic_exit_enabled": False}).evaluate(
+        positions=positions, quotes={}, baseline=baseline, observation=observation,
+        spot=22010, session_date=session, expiry=expiration,
+    ) is None
+
+
+def test_the_plugin_flattens_on_a_soft_exit_and_holds_otherwise():
+    portfolio, underlying = _portfolio(), _underlying()
+    expiration = date(2026, 10, 29)
+    instruments = [
+        _option(underlying, expiration, 21800, "P", 11),
+        _option(underlying, expiration, 21900, "P", 12),
+    ]
+    instance, _ = create_instance(
+        name="NIFTY soft exit", definition_key="PUT_CREDIT_SPREAD",
+        portfolio=portfolio, instrument_id=underlying.pk, timeframe="1d",
+        parameters={"lots": 1}, target_configuration={"target_weight": 0},
+        execution_mode="PAPER", qualify=False,
+    )
+    instance.enabled, instance.state = True, "FLAT"
+    legs = [
+        {"instrument_id": item.pk, "role": role, "side": side, "ratio": 1,
+         "right": item.option_contract.right, "strike": str(item.option_contract.strike),
+         "expiration": expiration.isoformat(), "multiplier": "50",
+         "target_quantity": str(D(1) if side == "BUY" else D(-1))}
+        for item, role, side in zip(instruments, ("long_put", "short_put"), ("BUY", "SELL"))
+    ]
+    instance.state_data = {
+        "selected_strategy": "PUT_CREDIT_SPREAD", "opened_at": "2026-10-01",
+        "expiration": expiration.isoformat(), "legs": legs,
+        "exit_baseline": {"original_low": 21800.0, "original_high": 22200.0,
+                          "baseline_volume": 1000.0, "baseline_iv": 0.18, "peak_pnl": 0.0},
+    }
+    instance.save()
+    for item, leg in zip(instruments, legs):
+        StrategyAttributedPosition.objects.create(
+            strategy_instance=instance, portfolio=portfolio, instrument=item,
+            quantity=D(leg["target_quantity"]), average_cost=100,
+        )
+
+    holding = evaluate_instance(
+        instance,
+        bar={"bar_id": "soft-hold", "window_end": "2026-10-08T10:00:00+00:00", "is_final": True,
+             "option_context": {"status": "HOLDING", "reason": "No soft-exit trigger fired",
+                                "exit_decision": {"decision": "HOLD", "reason_codes": ["NO_EXIT_TRIGGER"],
+                                                  "metrics": {"profit_capture_pct": 0.1}},
+                                "exit_baseline": {**instance.state_data["exit_baseline"], "peak_pnl": 250.0}}},
+        indicators={}, event_id="soft-hold",
+    )
+    assert holding.signal.signal_type == "HOLD_OPTIONS"
+    assert set(holding.targets.values_list("target_quantity", flat=True)) == {D(1), D(-1)}
+    instance.refresh_from_db()
+    # The refreshed peak is kept even though nothing fired.
+    assert instance.state_data["exit_baseline"]["peak_pnl"] == 250.0
+
+    exiting = evaluate_instance(
+        instance,
+        bar={"bar_id": "soft-exit", "window_end": "2026-10-09T10:00:00+00:00", "is_final": True,
+             "option_context": {"status": "SOFT_EXIT",
+                                "reason": "Most profit is captured",
+                                "exit_decision": {
+                                    "decision": "SOFT_EXIT",
+                                    "reason_codes": ["SOFT_PROFIT_CAPTURE_RISK_REWARD"],
+                                    "metrics": {"profit_capture_pct": 0.82}},
+                                "exit_baseline": instance.state_data["exit_baseline"]}},
+        indicators={}, event_id="soft-exit",
+    )
+    assert exiting.signal.signal_type == "EXIT_OPTIONS"
+    assert set(exiting.targets.values_list("target_quantity", flat=True)) == {D(0)}
+    instance.refresh_from_db()
+    assert instance.state_data["exit_reason_codes"] == ["SOFT_PROFIT_CAPTURE_RISK_REWARD"]
+    assert instance.state_data["exit_metrics"]["profit_capture_pct"] == 0.82
+    assert "SOFT_PROFIT_CAPTURE_RISK_REWARD" in instance.state_data["exit_reason"]
 
 
 def test_option_fills_apply_contract_multiplier_to_cash_pnl_and_position_value(client):

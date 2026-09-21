@@ -432,3 +432,23 @@ CELERY_TASK_ROUTES = {
     **REBALANCING_TASK_ROUTES,
     **EXECUTION_TASK_ROUTES,
 }
+
+OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
+# The remote per-session feature database (the source's `RemoteDBProvider`).
+# It supplies the daily RPS features and the precomputed IV rank/percentile;
+# IBKR remains the only quote and execution path. Unset means the runtime falls
+# back to daily bars persisted by the strategy's own subscription, which ties
+# the RPS score to the execution timeframe and leaves IV rank unmeasured.
+REMOTE_FEATURE_DB_URL = os.getenv("REMOTE_FEATURE_DB_URL", "")
+REMOTE_FEATURE_CONNECT_TIMEOUT = int(os.getenv("REMOTE_FEATURE_CONNECT_TIMEOUT", "10"))
+# IBKR qualifies the NSE index as NIFTY50; the remote feed keys it as NIFTY.
+REMOTE_FEATURE_SYMBOLS = {"NIFTY50": "NIFTY"}
+REMOTE_FEATURE_SESSIONS = int(os.getenv("REMOTE_FEATURE_SESSIONS", "500"))
+OPTION_QUOTE_MAX_AGE_SECONDS = 30
+# A paper session reads IBKR's delayed feed, which stamps a tick roughly fifteen
+# minutes behind the book, so the real-time window would reject every row. The
+# allowance is that delay plus the live window, and it bounds staleness rather
+# than waiving it.
+OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS = 900 + OPTION_QUOTE_MAX_AGE_SECONDS
+GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS = 45
+GATEWAY_COMMAND_TIMEOUT_OPTION_CHAIN_SECONDS = 45

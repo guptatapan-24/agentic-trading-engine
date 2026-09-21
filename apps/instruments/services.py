@@ -367,6 +367,22 @@ def record_qualified_contract(instrument, result):
     primary_exchange=result.get("primary_exchange", "") or instrument.primary_exchange
     calendar=trading_calendar_for(instrument.exchange,primary_exchange,instrument.currency)
     updates=[]
+    if instrument.asset_class == "OPT":
+        from decimal import ROUND_CEILING
+        minimum = result.get("min_size")
+        increment = result.get("size_increment")
+        if minimum is not None and increment is not None:
+            minimum, increment = Decimal(str(minimum)), Decimal(str(increment))
+            if not minimum.is_finite() or not increment.is_finite() or minimum <= 0 or increment <= 0:
+                raise ValueError("IBKR option minimum size and size increment must be positive")
+            instrument.lot_size = (minimum / increment).to_integral_value(rounding=ROUND_CEILING) * increment
+            updates.append("lot_size")
+        if result.get("min_tick") is not None:
+            tick = Decimal(str(result["min_tick"]))
+            if not tick.is_finite() or tick <= 0:
+                raise ValueError("IBKR option minimum tick must be positive")
+            instrument.min_tick = tick
+            updates.append("min_tick")
     if primary_exchange and instrument.primary_exchange != primary_exchange:
         instrument.primary_exchange=primary_exchange;updates.append("primary_exchange")
     if instrument.trading_calendar != calendar:

@@ -53,7 +53,7 @@ def current_version(instance):
 
 def create_instance(*, name, definition_key, portfolio, timeframe, parameters, target_configuration,
                     instrument_id=None, ticker=None, risk_policy=None, order_policy=None, execution_mode=None,
-                    exchange="SMART", currency="USD", primary_exchange=None, qualify=True, gateway=None):
+                    exchange="SMART", currency="USD", primary_exchange=None, qualify=True, gateway=None, asset_class="STK"):
     definition = StrategyDefinition.objects.get(key=definition_key.upper(), enabled=True)
     plugin = get_plugin(definition)
     if timeframe not in definition.supported_timeframes:
@@ -63,9 +63,19 @@ def create_instance(*, name, definition_key, portfolio, timeframe, parameters, t
         from apps.broker_gateway.client import GatewayClient
         gateway=GatewayClient.for_portfolio(portfolio,require_commands=True)
     instrument, contract, qualification = resolve_instrument(instrument_id=instrument_id, ticker=ticker, exchange=exchange,
-        currency=currency, primary_exchange=primary_exchange, qualify=qualify, gateway=gateway)
+        currency=currency, primary_exchange=primary_exchange, qualify=qualify, gateway=gateway, asset_class=asset_class)
     if instrument.asset_class not in definition.supported_asset_types:
         raise ValueError(f"Unsupported asset type {instrument.asset_class}")
+    if plugin.requires_option_context and qualify and contract is None:
+        # resolve_instrument queues qualification; option create-and-activate
+        # must wait for it before the activation preflight checks the identity.
+        from apps.instruments.services import record_qualified_contract
+        result = gateway.wait_for_command(qualification, operation="QUALIFY")
+        if (result.get("asset_class") != instrument.asset_class
+                or result.get("symbol") != instrument.symbol
+                or result.get("currency") != instrument.currency):
+            raise ValueError("IBKR qualified a different underlying than requested")
+        contract = record_qualified_contract(instrument, result)
     mode = require_portfolio_execution_mode(
         portfolio,
         execution_mode,
@@ -279,7 +289,9 @@ def _validate_activation(instance):
         raise StrategyActivationError("Strategy definition is disabled")
     plugin=get_plugin(instance.definition)
     plugin.validate_configuration(instance.parameters,instance.target_configuration)
-    if plugin.requires_option_context:
+    if plugin.requires_option_context and settings.OPTION_CHAIN_PROVIDER not in {"IBKR", "DHAN"}:
+        raise StrategyActivationError("OPTION_CHAIN_PROVIDER must be IBKR or DHAN")
+    if plugin.requires_option_context and settings.OPTION_CHAIN_PROVIDER == "DHAN":
         if not getattr(settings,"DHAN_OPTIONS_ENABLED",False):
             raise StrategyActivationError("Dhan automatic option data is disabled")
         if not getattr(settings,"DHAN_CLIENT_ID","") or not getattr(settings,"DHAN_ACCESS_TOKEN",""):

@@ -22,6 +22,8 @@ api_patterns = [
     path("risk/", views.risk), path("audit/", views.audit),
 ]
 new_api = [
+    path("options/strategy-instances/", strategy_views.instances, {"options_only": True}),
+    path("options/strategy-instances/<int:instance_id>/", strategy_views.instances, {"options_only": True}),
     path("broker-sessions/",broker_session_views.sessions),
     path("broker-sessions/<uuid:session_id>/",broker_session_views.sessions),
     path("broker-sessions/<uuid:session_id>/reconnect/",broker_session_views.sessions,{"action":"reconnect"}),

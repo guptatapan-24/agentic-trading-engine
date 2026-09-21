@@ -12,7 +12,9 @@ def seed_option_strategy_definitions(Definition):
         "input_requirements": [],
         "supported_asset_types": ["STK", "IND"],
         "supported_directions": ["MULTI_LEG"],
-        "supported_timeframes": ["1d"],
+        # The source replays 1m, 5m and 15m as readily as daily; RPS is scored
+        # per session and is timeframe-independent by construction.
+        "supported_timeframes": ["1m", "5m", "15m", "1h", "1d"],
         "enabled": True,
     }
     for key, template in OPTION_TEMPLATES.items():

@@ -13,7 +13,14 @@ from .base import D, EvaluationContext, StrategyDecision, StrategyLegTarget, Str
 
 
 class OptionStrategyPlugin(StrategyPlugin):
-    """Runtime adapter for the seeded ATR/OI option templates."""
+    """Runtime adapter for the seeded RPS option templates.
+
+    Entry is decided upstream in `option_execution`; this plugin turns the
+    approved selection into leg targets and applies the lifecycle.  Positions
+    are held to expiry: the only discretionary close is one of the three
+    profit/regime soft exits, which `option_execution.prepare_exit_context`
+    evaluates and reports as `SOFT_EXIT`.
+    """
 
     key = "OPTION_TEMPLATE"
     name = "Option strategy"
@@ -22,9 +29,14 @@ class OptionStrategyPlugin(StrategyPlugin):
     requires_option_context = True
     supported_asset_types = ("STK", "IND")
     supported_directions = ("MULTI_LEG",)
-    # The source strategy freezes completed weekly inputs. Daily bars make that
-    # causal boundary explicit and avoid fabricating weeks from a short buffer.
-    supported_timeframes = ("1d",)
+    # The source's RPS is deliberately timeframe-independent: every derived
+    # feature is cut strictly before the decision session and the session is
+    # scored against its opening print, so a 1m, 5m or 15m replay produces the
+    # same `rps_base` as a daily one (`trading/rps.py`,
+    # `build_rps_observations`). The execution timeframe only decides how often
+    # the entry window is sampled and at what price a fill happens, so the
+    # strategy accepts the same timeframes the source can replay.
+    supported_timeframes = ("1m", "5m", "15m", "1h", "1d")
     default_parameters = COMMON_DEFAULTS
     parameter_schema = option_parameter_schema()
 
@@ -34,7 +46,11 @@ class OptionStrategyPlugin(StrategyPlugin):
         plugin.key = definition.key
         plugin.name = definition.name
         plugin.description = definition.description
-        plugin.parameter_schema = definition.parameter_schema or option_parameter_schema()
+        current_schema = option_parameter_schema()
+        stored_schema = definition.parameter_schema or {}
+        plugin.parameter_schema = {**current_schema, **stored_schema, "properties": {
+            **current_schema["properties"], **stored_schema.get("properties", {}),
+        }}
         plugin.default_parameters = {
             **COMMON_DEFAULTS,
             **{
@@ -55,18 +71,25 @@ class OptionStrategyPlugin(StrategyPlugin):
     def required_stream_inputs(self, parameters):
         period = int(parameters["atr_period"])
         warmup = max(75, period * 5 + 5)
-        return [
-            StreamInput("BAR", "OHLCV", warmup_bars=warmup),
-            StreamInput("INDICATOR", "weekly_atr", {"window": period}, warmup_bars=warmup),
-            StreamInput("INDICATOR", "weekly_close", {"window": period}, warmup_bars=warmup),
-        ]
+        # The RPS features are derived in `option_analytics.rps` from completed
+        # daily bars, never from this stream, so the only stream input the
+        # decision needs is the bar series that paces evaluation.
+        #
+        # `weekly_atr` and `weekly_close` used to be declared here. They have no
+        # counterpart in the source and already decided nothing, but a declared
+        # INDICATOR must carry a non-null value on a warm-up bar before
+        # `_warmup_inputs_ready` releases the strategy. Both are null on every
+        # intraday bar -- a 14-period weekly figure needs about fourteen weeks
+        # of history, which exceeds IBKR's ninety-day intraday cap -- so
+        # declaring them made every timeframe below 1d impossible to activate.
+        return [StreamInput("BAR", "OHLCV", warmup_bars=warmup)]
 
     def evaluate(self, context: EvaluationContext):
         option_context = context.bar.get("option_context") or {}
         prior_state = dict(context.state_data or {})
         held = tuple(context.attributed_positions or ())
         if held:
-            return self._evaluate_exit(context, held, prior_state)
+            return self._evaluate_exit(context, held, prior_state, option_context)
 
         if prior_state.get("exit_requested"):
             if context.active_orders:
@@ -90,7 +113,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             next_data = {**prior_state, **(option_context.get("state_data") or {})}
             return StrategyDecision(
                 "NO_ACTION", None, "FLAT",
-                option_context.get("reason") or "ATR/OI option entry context is not ready",
+                option_context.get("reason") or "RPS option entry context is not ready",
                 "FLAT", state_data=next_data,
             )
 
@@ -110,7 +133,7 @@ class OptionStrategyPlugin(StrategyPlugin):
         state_legs = []
         for leg in option_context["legs"]:
             instrument = Instrument.objects.select_related("option_contract").get(pk=leg["instrument_id"])
-            quantity = lots * D(leg.get("ratio", 1)) * (Decimal(1) if leg["side"] == "BUY" else Decimal(-1))
+            quantity = lots * D(instrument.lot_size) * D(leg.get("ratio", 1)) * (Decimal(1) if leg["side"] == "BUY" else Decimal(-1))
             legs.append(StrategyLegTarget(
                 instrument=instrument,
                 quantity=quantity,
@@ -137,6 +160,9 @@ class OptionStrategyPlugin(StrategyPlugin):
             "legs": state_legs,
             "entry_score": option_context.get("entry_score"),
             "selection_snapshot_id": option_context.get("selection_snapshot_id"),
+            # The range, volume and IV the three soft exits are measured
+            # against, fixed at entry and carried for the position's life.
+            "exit_baseline": option_context.get("exit_baseline"),
             "entered_expiries": sorted(entered_expiries | selected_expiries),
             "exit_requested": False,
         }
@@ -146,7 +172,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             state_data=next_data, targets=tuple(legs),
         )
 
-    def _evaluate_exit(self, context, held, state_data):
+    def _evaluate_exit(self, context, held, state_data, option_context):
         expiries = [
             item.instrument.option_contract.expiration
             for item in held
@@ -161,7 +187,13 @@ class OptionStrategyPlugin(StrategyPlugin):
         nearest_expiry = min(expiries)
         expiry_exit = (nearest_expiry - event_date).days <= exit_dte
         strategy_exit = hold_days > 0 and (event_date - opened).days >= hold_days
-        if not (expiry_exit or strategy_exit):
+        decision = option_context.get("exit_decision") or {}
+        soft_exit = option_context.get("status") == "SOFT_EXIT"
+        # The running peak P&L the giveback rules measure against moves every
+        # bar, so the refreshed baseline is kept whether or not anything fired.
+        if option_context.get("exit_baseline"):
+            state_data = {**state_data, "exit_baseline": option_context["exit_baseline"]}
+        if not (expiry_exit or strategy_exit or soft_exit):
             if context.active_orders and state_data.get("legs"):
                 targets = self._targets_from_state(state_data)
             else:
@@ -182,7 +214,12 @@ class OptionStrategyPlugin(StrategyPlugin):
                 "HOLD_OPTIONS", None, "MULTI_LEG", "Selected option strategy remains inside its lifecycle",
                 "LONG", state_data=state_data, targets=targets,
             )
-        reason = "Contract expiry exit" if expiry_exit else "Strategy hold-period exit"
+        if expiry_exit:
+            reason = "Contract expiry exit"
+        elif strategy_exit:
+            reason = "Strategy hold-period exit"
+        else:
+            reason = "Approved soft exit: " + "; ".join(decision.get("reason_codes") or [])
         targets = tuple(
             StrategyLegTarget(
                 instrument=item.instrument,
@@ -200,7 +237,11 @@ class OptionStrategyPlugin(StrategyPlugin):
         )
         return StrategyDecision(
             "EXIT_OPTIONS", None, "FLAT", reason, "EXIT_PENDING",
-            state_data={**state_data, "exit_requested": True, "exit_reason": reason},
+            state_data={
+                **state_data, "exit_requested": True, "exit_reason": reason,
+                "exit_reason_codes": decision.get("reason_codes") if soft_exit else None,
+                "exit_metrics": decision.get("metrics") if soft_exit else None,
+            },
             targets=targets,
         )
 

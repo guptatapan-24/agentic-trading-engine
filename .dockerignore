@@ -5,3 +5,9 @@ __pycache__/
 db.sqlite3*
 tests/
 config/test_settings.py
+
+.venv/
+.git/
+gateway/
+.env.*
+!.env.example

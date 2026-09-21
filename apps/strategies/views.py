@@ -40,7 +40,8 @@ from .framework import (
 from .models import (OrderPolicy, StrategyAction, StrategyAttributedPosition, StrategyDefinition,
     StrategyInputBinding, StrategyInstance, StrategyRiskPolicy, StrategyRun)
 from .models import StrategyVersion
-from .option_execution import RPS_SCORE_SCALE, RPS_SCORE_WEIGHTS
+from .option_analytics import rps as rps_engine
+from .option_templates import OPTION_TEMPLATES, AUTO_OPTION_STRATEGY_KEY
 from .plugins import get_plugin
 from .workflow import execution_workflow
 
@@ -404,6 +405,8 @@ def _instance(item, detail=False):
             row["attributed_quantity"]=sum((abs(position.quantity) for position in positions),0)
             row["option_execution"]={
                 "model_version":selection.model_version if selection else None,
+                "selection_provider":selection.provider if selection else settings.OPTION_CHAIN_PROVIDER,
+                "selection_evidence":selection.source_snapshot.get("selection_evidence", {}) if selection else item.state_data.get("selection_evidence", {}),
                 "status":"WAITING_FOR_OPTION_QUOTES" if quote_job else item.state,
                 "readiness_reason":(
                     (quote_job.error_details or {}).get("message") if quote_job else None
@@ -412,13 +415,22 @@ def _instance(item, detail=False):
                     selection.selected_strategy if selection else item.state_data.get("selected_strategy")
                 ),
                 "entry_score":selection.entry_score if selection else item.state_data.get("entry_score"),
-                "entry_score_scale":RPS_SCORE_SCALE,
-                "entry_score_weights":RPS_SCORE_WEIGHTS,
+                "entry_score_scale":rps_engine.WEIGHT_SCALE,
+                "entry_score_weights":rps_engine.WEIGHTS,
+                "entry_score_components":(
+                    (selection.source_snapshot.get("rps_observation") or {}).get("component_scores")
+                    if selection else None
+                ),
+                "entry_signal":(
+                    (selection.source_snapshot.get("selection_evidence") or {}).get("entry_signal")
+                    if selection else None
+                ),
+                "exit_evaluation":item.state_data.get("exit_evaluation"),
                 "observed_at":selection.observed_at if selection else None,
                 "expiration":selection.expiration if selection else item.state_data.get("expiration"),
                 "atr_reference":selection.atr_reference if selection else None,
                 "atr_value":selection.atr_value if selection else None,
-                "atr_multiplier":"0.75",
+                "atr_multiplier":str(rps_engine.ATR_MULTIPLIER),
                 "atr_support":selection.atr_support if selection else None,
                 "atr_resistance":selection.atr_resistance if selection else None,
                 "oi_support":selection.oi_support if selection else None,
@@ -452,11 +464,15 @@ def _request_actor(request):
 
 
 @csrf_exempt
-def instances(request, instance_id=None):
+def instances(request, instance_id=None, options_only=False):
     try:
+        if options_only and instance_id and get_plugin(_get(instance_id).definition).strategy_kind != "OPTIONS":
+            raise StrategyInstance.DoesNotExist("Option strategy instance not found")
         if request.method == "GET":
             if instance_id:return response(_instance(_get(instance_id),True))
             query=_strategy_queryset()
+            if options_only:
+                query=query.filter(definition__key__in=[*OPTION_TEMPLATES, AUTO_OPTION_STRATEGY_KEY])
             for field,param in [("portfolio_id","portfolio"),("instrument__symbol","ticker"),("definition__key","strategy_type"),("state","state"),("execution_mode","execution_mode")]:
                 if request.GET.get(param):query=query.filter(**{field:request.GET[param]})
             return response([_instance(x) for x in query.order_by("name")])
@@ -473,7 +489,25 @@ def instances(request, instance_id=None):
             result=delete_strategy_instance(instance_id,payload.get("strategy_name"),
                 attempt_key=request.headers.get("Idempotency-Key"),actor=_request_actor(request))
             return response(result)
+        if options_only:
+            if not isinstance(payload, dict):
+                raise ValueError("Request body must be a JSON object")
+            if request.method == "POST":
+                payload.setdefault("definition_key", AUTO_OPTION_STRATEGY_KEY)
+                payload.setdefault("timeframe", "1d")
+                if str(payload.get("ticker", "")).upper() == "NIFTY":
+                    if payload.get("exchange", "NSE") == "NSE" and payload.get("currency", "INR") == "INR":
+                        payload["ticker"] = "NIFTY50"
+                    payload.setdefault("asset_class", "IND")
+                    payload.setdefault("exchange", "NSE")
+                    payload.setdefault("currency", "INR")
+            if payload.get("definition_key", AUTO_OPTION_STRATEGY_KEY).upper() not in {*OPTION_TEMPLATES, AUTO_OPTION_STRATEGY_KEY}:
+                raise ValueError("This endpoint accepts only option strategies")
+            if "execution_mode" in payload:
+                raise ValueError("Option execution mode is derived from the portfolio Gateway session; omit execution_mode")
         if request.method == "POST":
+            if not isinstance(payload.get("activate", False), bool):
+                raise ValueError("activate must be a boolean")
             portfolio=TradingPortfolio.objects.select_related("gateway_session").get(
                 pk=payload["portfolio_id"]
             )
@@ -483,10 +517,9 @@ def instances(request, instance_id=None):
                 timeframe=payload["timeframe"],parameters=payload.get("parameters",{}),target_configuration=payload.get("target_configuration",{}),
                 instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),risk_policy=risk,order_policy=order,
                 execution_mode=payload.get("execution_mode"),exchange=payload.get("exchange","SMART"),
-                currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True))
+                currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
+                asset_class=payload.get("asset_class","STK"))
             activate_requested=payload.get("activate",False)
-            if not isinstance(activate_requested,bool):
-                raise ValueError("activate must be a boolean")
             if activate_requested:
                 request_key=request.headers.get("Idempotency-Key") or str(uuid.uuid4())
                 activation_key=(
@@ -530,6 +563,8 @@ def instances(request, instance_id=None):
         return response(status=405,error={"code":"METHOD_NOT_ALLOWED","message":"Unsupported method","details":{}})
     except StrategyDeletionError as exc:
         return response(status=exc.status,error={"code":exc.code,"message":str(exc),"details":exc.details})
+    except GatewayError as exc:
+        return response(status=503 if exc.retryable else 400,error={"code":exc.code,"message":str(exc),"details":exc.details})
     except (KeyError,ValueError,IntegrityError,StrategyInstance.DoesNotExist,StrategyDefinition.DoesNotExist,
             TradingPortfolio.DoesNotExist,StrategyRiskPolicy.DoesNotExist,OrderPolicy.DoesNotExist,Instrument.DoesNotExist) as exc:
         status=404 if isinstance(exc,StrategyInstance.DoesNotExist) else 400
