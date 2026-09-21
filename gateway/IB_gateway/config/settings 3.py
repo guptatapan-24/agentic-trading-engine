@@ -1,0 +1,66 @@
+import os
+from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
+from gateway_service.modes import normalize_trading_mode, tws_port_for_mode
+from runtime_config import normalize_broker_adapter
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False)
+
+
+def required_environment(name):
+    value = os.getenv(name, "")
+    if not value.strip():
+        raise ImproperlyConfigured(f"{name} is required")
+    return value
+
+
+SECRET_KEY = required_environment("DJANGO_SECRET_KEY")
+DEBUG = False
+ALLOWED_HOSTS = ["*"]
+USE_X_FORWARDED_HOST = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+INSTALLED_APPS = ["django.contrib.contenttypes", "gateway_service"]
+MIDDLEWARE = ["django.middleware.security.SecurityMiddleware", "django.middleware.common.CommonMiddleware"]
+ROOT_URLCONF = "config.urls"
+TEMPLATES = []
+WSGI_APPLICATION = "config.wsgi.application"
+DATABASES = {"default":{
+    "ENGINE":"django.db.backends.sqlite3",
+    "NAME":os.getenv("GATEWAY_DB_PATH", str(BASE_DIR / "gateway.sqlite3")),
+    "CONN_MAX_AGE":60,
+    "OPTIONS":{"timeout":20},
+}}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+GATEWAY_SERVICE_TOKEN = required_environment("GATEWAY_SERVICE_TOKEN")
+IBC_TRADING_MODE = normalize_trading_mode(os.getenv("IBC_TRADING_MODE", "paper"))
+IBKR_CLIENT_ID = int(os.getenv("IBKR_CLIENT_ID", "17"))
+BROKER_ADAPTER = normalize_broker_adapter(os.getenv("BROKER_ADAPTER", "ib_async"))
+TWS_PORT = tws_port_for_mode(IBC_TRADING_MODE)
+IBKR_MARKET_DATA_TYPE = os.getenv(
+    "IBKR_MARKET_DATA_TYPE",
+    "DELAYED" if IBC_TRADING_MODE == "paper" else "LIVE",
+).strip().upper()
+if IBKR_MARKET_DATA_TYPE not in {"LIVE", "DELAYED"}:
+    raise ImproperlyConfigured("IBKR_MARKET_DATA_TYPE must be exactly LIVE or DELAYED")
+if IBC_TRADING_MODE != "paper" and IBKR_MARKET_DATA_TYPE == "DELAYED":
+    raise ImproperlyConfigured("Delayed IBKR market data is allowed only in paper mode")
+BROKER_REFRESH_SECONDS = max(2, int(os.getenv("BROKER_REFRESH_SECONDS", "5")))
+GATEWAY_EVENT_RETENTION_DAYS = int(os.getenv("GATEWAY_EVENT_RETENTION_DAYS", "7"))
+GATEWAY_HEALTH_RETENTION_DAYS = int(os.getenv("GATEWAY_HEALTH_RETENTION_DAYS", "7"))
+GATEWAY_COMPACTION_SECONDS = max(300, int(os.getenv("GATEWAY_COMPACTION_SECONDS", "3600")))
+GATEWAY_COMPACTION_BATCH_SIZE = int(os.getenv("GATEWAY_COMPACTION_BATCH_SIZE", "1000"))
+GATEWAY_CONTRACT_SEARCH_MAX_RESULTS = max(
+    1, min(50, int(os.getenv("GATEWAY_CONTRACT_SEARCH_MAX_RESULTS", "12")))
+)
+GATEWAY_IBKR_REQUEST_TIMEOUT_SEARCH_CONTRACTS_SECONDS = max(
+    1, int(os.getenv("GATEWAY_IBKR_REQUEST_TIMEOUT_SEARCH_CONTRACTS_SECONDS", "12"))
+)
+GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS = max(
+    1, int(os.getenv("GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS", "15"))
+)
+GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS = max(
+    1, int(os.getenv("GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS", "30"))
+)
