@@ -28,6 +28,10 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    # `instrument.registry.v1` is compacted and the Flink normalizer resolves
+    # every conId against it. Without a durable volume a recreated broker loses
+    # it and the whole market data path dead-letters.
+    volumes: ["options_kafka:/var/lib/kafka/data"]
   flink-jobmanager:
     image: flink:1.20.1-scala_2.12-java17
     platform: linux/amd64
@@ -53,7 +57,13 @@ services:
         # 3072m did not leave room for a 512m metaspace plus the network and
         # off-heap buffers five PyFlink jobs need; the TaskManager then died with
         # "Cannot reserve ... direct buffer memory".
-        taskmanager.memory.process.size: 4608m
+        taskmanager.memory.process.size: 6144m
+        # Five PyFlink jobs each hold Beam gRPC data/state channels in direct
+        # memory. The size Flink derives from the process size alone is not
+        # enough for that many, so both off-heap pools are set explicitly
+        # rather than left to the default fractions.
+        taskmanager.memory.task.off-heap.size: 512m
+        taskmanager.memory.framework.off-heap.size: 512m
         parallelism.default: 1
   paper-ibkr-gateway:
     # Built from gateway/IB_gateway; the published options-20260919 tag predates
@@ -72,6 +82,15 @@ services:
       IB_USERNAME: ${username:?Set username in .env}
       IB_PASSWORD: ${password:?Set password in .env}
       IBKR_CLIENT_ID: 91
+      # The gateway's SQLite file is the only writer contention point in this
+      # stack, and a validation run generates tens of thousands of snapshot
+      # events a day. Seven days of them grew the file past 160MB, at which
+      # point concurrent writes exceeded the 20s busy timeout and surfaced as
+      # "database is locked". One day of acknowledged history is plenty here.
+      GATEWAY_EVENT_RETENTION_DAYS: 1
+      GATEWAY_HEALTH_RETENTION_DAYS: 1
+      GATEWAY_COMPACTION_SECONDS: 300
+      GATEWAY_COMPACTION_BATCH_SIZE: 20000
     ports: ["127.0.0.1:18082:8080"]
     volumes: ["options_gateway:/data"]
   backend:
@@ -118,5 +137,6 @@ services:
       paper-ibkr-gateway: {condition: service_started}
     ports: ["127.0.0.1:18000:8000"]
 volumes:
+  options_kafka:
   options_postgres:
   options_gateway:

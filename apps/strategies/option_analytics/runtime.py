@@ -482,9 +482,23 @@ def _sorted(evaluations):
 
 
 def _unavailable(observation):
-    names = ["iv_rank", "iv_percentile", "event_risk"]
-    if observation.get("term_structure_slope") is None:
-        names.append("term_structure")
+    """The inputs this decision could not measure.
+
+    Reported from the observation rather than assumed: with a remote feature
+    source configured, IV rank, IV percentile and term structure are real
+    readings, and listing them as unavailable would misreport what the score
+    rests on. Event risk has no feed on either side of the port.
+    """
+    names = []
+    for name, key in (
+        ("iv_rank", "iv_rank_252"),
+        ("iv_percentile", "iv_percentile_252"),
+        ("term_structure", "term_structure_slope"),
+    ):
+        if observation.get(key) is None:
+            names.append(name)
+    if not observation.get("event_risk_data_available"):
+        names.append("event_risk")
     return names
 
 

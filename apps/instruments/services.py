@@ -265,14 +265,35 @@ def qualify_option_contract(*, underlying_instrument, expiration, strike, right,
     return instrument, contract, option
 
 
-def publish_instrument_registry(contract):
+def publish_instrument_registry(contract, *, force=False):
+    """Queue this contract's registry row for `instrument.registry.v1`.
+
+    `force` re-queues a row that was already published. The registry topic is
+    compacted and the Flink normalizer resolves every conId against it, so a
+    topic that is recreated -- a broker restart without a durable volume, a
+    cluster rebuild -- leaves the normalizer unable to map any conId and every
+    market event dead-letters as UNKNOWN_CONID_TIMEOUT. Without `force` the
+    idempotency key makes that unrecoverable: the row exists, so nothing is
+    ever published again.
+    """
     instrument=contract.instrument
-    event,_=OutboxEvent.objects.get_or_create(idempotency_key=f"instrument-registry:{contract.conid}",defaults={
-        "topic":"instrument.registry.v1","event_type":"instrument.registry.updated","aggregate_type":"instrument",
-        "aggregate_id":str(instrument.pk),"partition_key":str(contract.conid),"payload":{"instrument_id":instrument.pk,
+    payload={"instrument_id":instrument.pk,
         "conid":contract.conid,"symbol":instrument.symbol,"local_symbol":contract.local_symbol,
         "asset_class":instrument.asset_class,"exchange":instrument.exchange,"primary_exchange":contract.primary_exchange,
-        "currency":instrument.currency,"active":instrument.active and instrument.tradable}})
+        "currency":instrument.currency,"active":instrument.active and instrument.tradable}
+    event,created=OutboxEvent.objects.get_or_create(idempotency_key=f"instrument-registry:{contract.conid}",defaults={
+        "topic":"instrument.registry.v1","event_type":"instrument.registry.updated","aggregate_type":"instrument",
+        "aggregate_id":str(instrument.pk),"partition_key":str(contract.conid),"payload":payload})
+    if not created and force:
+        event.payload=payload
+        event.status="PENDING"
+        event.published_at=None
+        event.attempt_count=0
+        event.last_error=""
+        event.available_at=timezone.now()
+        event.save(update_fields=[
+            "payload","status","published_at","attempt_count","last_error","available_at",
+        ])
     return event
 
 

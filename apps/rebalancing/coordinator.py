@@ -22,7 +22,6 @@ from apps.risk.models import PreTradeRiskPolicy
 from apps.strategies.models import (
     StrategyAllocation,
     StrategyAttributedPosition,
-    StrategyRun,
     StrategyTarget,
 )
 
@@ -71,14 +70,8 @@ def _latest_targets(allocations):
         if allocation.strategy_instance.definition.plugin_path
         == "apps.strategies.plugins.options.OptionStrategyPlugin"
     }
-    latest_option_runs = {}
-    for run in StrategyRun.objects.filter(
-        strategy_instance_id__in=option_instance_ids,
-        status="COMPLETED",
-    ).order_by("strategy_instance_id", "-completed_at", "-pk"):
-        latest_option_runs.setdefault(run.strategy_instance_id, run.pk)
     selected = {}
-    targets = (
+    targets = list(
         StrategyTarget.objects.filter(
             strategy_instance_id__in=instance_ids,
             run__status="COMPLETED",
@@ -87,6 +80,25 @@ def _latest_targets(allocations):
         .select_related("run", "strategy_version", "instrument")
         .order_by("strategy_instance_id", "pk")
     )
+    # An option structure is all-or-nothing, so only the newest selection may be
+    # acted on -- but "newest" means the newest run that actually produced
+    # targets, not the newest run. Pinning to the latest run overall orphaned a
+    # live selection as soon as any later evaluation completed without
+    # producing targets, which is what every HOLD does: at a one-minute
+    # timeframe the entry targets went stale about sixty seconds after they were
+    # written, before the coordinator could ever turn them into orders.
+    latest_option_runs = {}
+    for target in targets:
+        if target.strategy_instance_id not in option_instance_ids:
+            continue
+        instance_id = target.strategy_instance_id
+        key = (_target_time(target), target.created_at, target.pk)
+        best = latest_option_runs.get(instance_id)
+        if best is None or key > best[1]:
+            latest_option_runs[instance_id] = (target.run_id, key)
+    latest_option_runs = {
+        instance_id: run_id for instance_id, (run_id, _) in latest_option_runs.items()
+    }
     for target in targets:
         if (
             target.strategy_instance_id in option_instance_ids

@@ -26,6 +26,17 @@ EVALUATION_READY_STATES = {
 }
 
 
+class StrategyNotReadyError(ValueError):
+    """The instance left an evaluable state before this evaluation ran.
+
+    A distinct type because it is a lifecycle race, not a plugin defect: a
+    queued job is claimed while the instance is evaluable and the subscription
+    then flaps it to BLOCKED before the locked re-read. Callers classify it as
+    stale input so the job fails without driving the instance into the terminal
+    ERROR state, which nothing retries.
+    """
+
+
 class StrategyActivationError(ValueError):
     def __init__(self, message, *, retryable=False):
         super().__init__(message)
@@ -232,6 +243,21 @@ def _activation_failure(instance_id, reason):
     return instance
 
 
+def _own_market_data_staleness(blocker, instance):
+    """Whether this blocker is only the activating strategy's own stale data.
+
+    A strategy that is not running has no subscription delivering data, so it
+    is always reported stale -- and requiring fresh data to start it makes
+    activation from cold impossible: enable needs readiness, readiness needs
+    data, and only enable produces data. Every other strategy's staleness, and
+    every other blocker, still blocks.
+    """
+    if blocker.get("code") != "MARKET_DATA_STALE":
+        return False
+    stale = (blocker.get("details") or {}).get("strategies") or []
+    return bool(stale) and all(row.get("strategy_id") == instance.pk for row in stale)
+
+
 def _validate_activation(instance):
     mode=require_portfolio_execution_mode(instance.portfolio,instance.execution_mode)
     require_live_trading_allowed(mode)
@@ -241,8 +267,12 @@ def _validate_activation(instance):
     if preflight_enabled:
         from apps.execution.readiness import collect_execution_readiness
         readiness=collect_execution_readiness()
-        if not readiness["ready"]:
-            codes=",".join(sorted({item["code"] for item in readiness["blockers"]}))
+        blockers=[
+            item for item in readiness["blockers"]
+            if not _own_market_data_staleness(item, instance)
+        ]
+        if blockers:
+            codes=",".join(sorted({item["code"] for item in blockers}))
             raise StrategyActivationError(
                 f"Execution readiness preflight failed: {codes}",
                 retryable=True,
@@ -523,7 +553,7 @@ def evaluate_instance(instance, *, bar, indicators, previous_indicators=None, ev
         state_ready=instance.state in EVALUATION_READY_STATES
         retrying_error=instance.state=="ERROR" and retry_failed
         if not instance.enabled or not (state_ready or retrying_error):
-            raise ValueError("Strategy instance is not ready for evaluation")
+            raise StrategyNotReadyError("Strategy instance is not ready for evaluation")
     if not bar.get("is_final",True):
         raise ValueError("Strategies evaluate final bars only")
     if str(bar.get("processing_mode","LIVE")).upper()!="LIVE":

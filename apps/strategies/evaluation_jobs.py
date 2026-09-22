@@ -10,7 +10,7 @@ from apps.market_streams.models import (
     InstrumentMarketState,
     StrategyEvaluationJob,
 )
-from apps.strategies.framework import evaluate_instance
+from apps.strategies.framework import StrategyNotReadyError, evaluate_instance
 from apps.strategies.input_identity import indicator_output_name
 from apps.strategies.models import StrategyInputBinding, StrategyInstance
 from apps.strategies.plugins import get_plugin
@@ -546,6 +546,16 @@ def execute_strategy_evaluation_job(job_id):
             )
         except (OperationalError, InterfaceError, ConnectionError, TimeoutError):
             raise
+        except StrategyNotReadyError as exc:
+            # The same condition the claim-time check above reports as stale
+            # input. Reaching it here means the state changed underneath the
+            # job, so it must be classified identically -- as PLUGIN_LOGIC_ERROR
+            # it would drive the instance into the terminal ERROR state and
+            # stop every later bar from being evaluated.
+            raise StaleInputError(
+                str(exc),
+                details={"enabled": instance.enabled, "state": instance.state, "race": True},
+            ) from exc
         if run.status == "ERROR":
             raise PluginLogicError(
                 run.error or "Strategy plugin evaluation failed",
