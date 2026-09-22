@@ -120,6 +120,11 @@ services:
       CLEANUP_DATABASE_ON_START: "false"
       ALLOW_LIVE_TRADING: "false"
       OPTION_CHAIN_PROVIDER: IBKR
+      # Risk evaluation is off for option orders in this validation stack. The
+      # available-position check rejects every short leg of a credit structure,
+      # which left the hedges filled and the shorts refused -- an iron condor
+      # entered as a long strangle. Kill switches still apply.
+      OPTION_PRETRADE_RISK_ENABLED: "false"
       # The source's remote feature database. Supplies the daily RPS features
       # and the precomputed IV rank/percentile; IBKR stays the only quote and
       # execution path. Unset leaves RPS on subscription-persisted daily bars.

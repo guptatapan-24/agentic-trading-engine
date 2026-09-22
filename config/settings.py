@@ -434,6 +434,14 @@ CELERY_TASK_ROUTES = {
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
+# Pre-trade risk evaluation for option orders. False removes the risk engine
+# for options: no policy limits, no exposure or notional caps, no capital
+# reservation, and no available-position check -- the last of which rejects the
+# short legs of every credit structure, because selling an option the account
+# does not already hold is a short sale. Kill switches still apply.
+OPTION_PRETRADE_RISK_ENABLED = os.getenv(
+    "OPTION_PRETRADE_RISK_ENABLED", "true"
+).strip().lower() not in {"0", "false", "no", "off"}
 # The remote per-session feature database (the source's `RemoteDBProvider`).
 # It supplies the daily RPS features and the precomputed IV rank/percentile;
 # IBKR remains the only quote and execution path. Unset means the runtime falls

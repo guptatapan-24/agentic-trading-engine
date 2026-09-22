@@ -264,6 +264,25 @@ def _automatic_option_short_coverage(intent):
 
 
 @transaction.atomic
+def option_risk_bypassed(intent):
+    """Whether pre-trade risk evaluation is switched off for this order.
+
+    `OPTION_PRETRADE_RISK_ENABLED=false` removes the pre-trade risk engine for
+    option orders entirely: no policy limits, no notional or exposure caps, no
+    capital reservation, and no `available_position` check -- which is the one
+    that rejects the short legs of a credit structure, because selling an
+    option you do not already hold is a short sale and short selling is off.
+
+    Kill switches are deliberately still honoured. They are an operator's stop,
+    not a risk measurement, and an order that ignores an explicit stop is a
+    different thing from an order that skips a limit check.
+    """
+    return (
+        intent.instrument.asset_class == "OPT"
+        and not getattr(settings, "OPTION_PRETRADE_RISK_ENABLED", True)
+    )
+
+
 def evaluate_intent(intent, gateway_state=None):
     from apps.accounts.models import BrokerAccount
     from apps.oms.models import OrderIntent
@@ -318,6 +337,32 @@ def evaluate_intent(intent, gateway_state=None):
     if model_killed or matched_switches:
         add("kill_switch", "REJECTED", "A matching kill switch is active", 0, {"matches": matched_switches})
         return "REJECTED", Decimal(0), checks
+    if option_risk_bypassed(intent):
+        # Still refuse to send into a disconnected gateway: that is an
+        # execution precondition, not a risk limit, and an order placed blind
+        # leaves the account in an uncertain state.
+        if not gateway_state.get("connected", False):
+            add("gateway", "HELD", "Gateway is disconnected", 0)
+            return "HELD", Decimal(0), checks
+        # The approved path marks the intent RISK_APPROVED before returning and
+        # the dispatcher only picks up intents in that state, so the bypass has
+        # to do the same or the order is silently never sent. No capital
+        # reservation is written, which is the point: `settle_order_reservation`
+        # releases by filter and is a no-op when there is nothing reserved.
+        intent.operation_status = "RISK_APPROVED"
+        intent.save(update_fields=["operation_status"])
+        add(
+            "option_risk_bypass",
+            "APPROVED",
+            "Pre-trade risk evaluation is disabled for option orders",
+            requested,
+            {
+                "asset_class": intent.instrument.asset_class,
+                "side": intent.side,
+                "setting": "OPTION_PRETRADE_RISK_ENABLED=false",
+            },
+        )
+        return "APPROVED", requested, checks
     if not policy.enabled:
         add("risk_policy", "REJECTED", "Pre-trade risk policy is disabled", 0)
         return "REJECTED", Decimal(0), checks
