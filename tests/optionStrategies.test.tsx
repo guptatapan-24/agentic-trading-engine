@@ -8,12 +8,14 @@ import {OptionExecutionPanel} from '../src/features/strategies/StrategyDetailPag
 test('renders the audited automatic option structure and exact IBKR legs', () => {
   const strategy = {
     option_execution: {
-      model_version: 'weekly-atr075-oi-top5-v1',
+      model_version: 'rps-v2-daily-atr075',
+      selection_provider: 'IBKR',
       status: 'ENTRY_PENDING',
       selected_strategy: 'IRON_CONDOR',
       entry_score: '78.25',
       entry_score_scale: '100',
-      entry_score_weights: {atr_range: '50', oi_structure: '50'},
+      entry_score_weights: {distance_sr: '18', oi_structure: '17'},
+      entry_score_components: {distance_sr: '100', oi_structure: null},
       observed_at: '2026-09-01T09:30:00Z',
       expiration: '2026-09-24',
       atr_reference: '22000',
@@ -46,10 +48,56 @@ test('renders the audited automatic option structure and exact IBKR legs', () =>
   expect(screen.getByText('Automatic option execution')).toBeInTheDocument()
   expect(screen.getByText('IRON CONDOR')).toBeInTheDocument()
   expect(screen.getByText('78.25 / 100')).toBeInTheDocument()
-  expect(screen.getByText('atr range 50% · oi structure 50%')).toBeInTheDocument()
-  expect(screen.getByText('Prior weekly close ± 0.75 × Wilder ATR(14)')).toBeInTheDocument()
-  expect(screen.getByText(/IBKR conId 930001/)).toHaveTextContent('Dhan OI 5000')
+  // The boundary is the prior completed *daily* close, not a weekly one, and
+  // the multiplier is read from the payload rather than written into the copy.
+  expect(screen.getByText('Prior completed daily close ± 0.75 × Wilder ATR(14)')).toBeInTheDocument()
+  expect(screen.getByText(/IBKR conId 930001/)).toHaveTextContent('OI 5000')
   expect(screen.getByLabelText('Selected option legs')).toHaveTextContent('long put')
+  // A factor with no reading is reported as unmeasurable; scoring it zero
+  // would quietly dock every candidate the same amount.
+  expect(screen.getByText('RPS factors')).toBeInTheDocument()
+  expect(screen.getByText('not measurable')).toBeInTheDocument()
+})
+
+
+test('shows which gate refused the entry and on what number', () => {
+  const strategy = {
+    option_execution: {
+      model_version: 'rps-v2-daily-atr075',
+      status: 'FLAT',
+      selected_strategy: null,
+      entry_score: '66.36',
+      entry_score_scale: '100',
+      entry_score_weights: {distance_sr: '18'},
+      entry_signal: {
+        entry_allowed: false,
+        score: '40.99',
+        iv_rank: '10.26',
+        iv_percentile: '21.43',
+        iv_rank_source: 'RPS_WARMUP',
+        reasons: ['IV score 40.99 below 60.00'],
+      },
+      selection_evidence: {
+        reason: 'No structure passed the approved range/IV/breach entry gate',
+        unavailable_inputs: ['event_risk'],
+        rankings: [
+          {strategy_key: 'IRON_CONDOR', eligible: false, rejection_reason: 'IV score 40.99 below 60.00', pop: '0.72'},
+          {strategy_key: 'PUT_CREDIT_SPREAD', eligible: false, rejection_reason: 'IV score 40.99 below 60.00'},
+        ],
+      },
+      atr_multiplier: '0.75',
+      candidate_rankings: [],
+      legs: [],
+    },
+  } as unknown as StrategyInstance
+
+  render(<MemoryRouter><OptionExecutionPanel strategy={strategy} /></MemoryRouter>)
+
+  expect(screen.getByText('Entry gate')).toBeInTheDocument()
+  expect(screen.getAllByText('IV score 40.99 below 60.00').length).toBeGreaterThan(0)
+  expect(screen.getByText('Candidate structures')).toBeInTheDocument()
+  expect(screen.getByText('IRON CONDOR')).toBeInTheDocument()
+  expect(screen.getByText(/event_risk/)).toBeInTheDocument()
 })
 
 

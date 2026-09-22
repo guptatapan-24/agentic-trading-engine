@@ -8,6 +8,7 @@ import type {StrategyChartData, StrategyInstance, StrategyTimelineItem} from '..
 import {ActivityTimeline} from '../../components/ActivityTimeline'
 import {TerminalChart, type ChartLine, type ChartMarker} from '../../components/charts/TerminalChart'
 import {ConfirmActionDialog, DataTable, DeleteStrategyDialog, EmptyState, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatCompact, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
+import {EditStrategyPanel} from './EditStrategyPanel'
 import {canEnable, canFlatten, canPause, refreshAfterStrategyDeletion} from './strategyActions'
 
 const tabs = ['Overview', 'Chart', 'Activity', 'Configuration', 'Advanced'] as const
@@ -115,20 +116,70 @@ export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
   const scoreWeights = Object.entries(option.entry_score_weights || {})
     .map(([name, weight]) => `${name.replaceAll('_', ' ')} ${formatNumber(weight)}%`)
     .join(' · ')
-  return <TerminalPanel id="option-execution" title="Automatic option execution" description="Audited Dhan ATR/OI selection; exact contracts and execution remain on IBKR" className="detail-wide">
+  const provider = option.selection_provider || 'IBKR'
+  return <TerminalPanel id="option-execution" title="Automatic option execution" description={`RPS entry, TQS structure selection and hold-to-expiry exits; chain, quotes and execution on ${provider}`} className="detail-wide">
     <dl className="detail-list columns">
       <div><dt>Status</dt><dd><StatusBadge status={option.status} />{option.readiness_reason && <small>{option.readiness_reason}</small>}</dd></div>
       <div><dt>Selected structure</dt><dd><strong>{option.selected_strategy?.replaceAll('_', ' ') || 'Waiting for entry'}</strong></dd></div>
-      <div><dt>Entry score</dt><dd className="mono">{score}</dd></div>
-      <div><dt>Score weights</dt><dd>{scoreWeights || 'ATR range 50% · OI structure 50%'}</dd></div>
+      <div><dt>RPS score</dt><dd className="mono">{score}</dd></div>
       <div><dt>Expiry</dt><dd className="mono">{option.expiration || 'Not selected'}</dd></div>
-      <div><dt>Frozen ATR range</dt><dd className="mono">{formatNumber(option.atr_support)} – {formatNumber(option.atr_resistance)}</dd></div>
-      <div><dt>Top-five OI walls</dt><dd className="mono">{formatNumber(option.oi_support)} – {formatNumber(option.oi_resistance)}</dd></div>
-      <div><dt>Boundary</dt><dd>Prior weekly close ± 0.75 × Wilder ATR(14)</dd></div>
+      <div><dt>ATR range</dt><dd className="mono">{formatNumber(option.atr_support)} – {formatNumber(option.atr_resistance)}</dd></div>
+      <div><dt>OI walls</dt><dd className="mono">{formatNumber(option.oi_support)} – {formatNumber(option.oi_resistance)}</dd></div>
+      <div><dt>Boundary</dt><dd>Prior completed daily close ± {formatNumber(option.atr_multiplier)} × Wilder ATR(14)</dd></div>
       <div><dt>Observed</dt><dd>{formatDateTime(option.observed_at)}</dd></div>
     </dl>
-    {option.legs.length ? <div className="option-leg-grid" aria-label="Selected option legs">{option.legs.map((leg) => <div key={`${leg.instrument_id}:${leg.role || leg.symbol}`}><span><StatusBadge status={leg.side || (Number(leg.quantity) < 0 ? 'SELL' : 'BUY')} /><strong>{leg.role?.replaceAll('_', ' ') || leg.symbol || `Instrument ${leg.instrument_id}`}</strong></span><code>{leg.expiration} · {leg.strike} {leg.right} · ×{leg.multiplier}</code><small>IBKR conId {leg.conid || '—'}{leg.dhan_oi !== undefined ? ` · Dhan OI ${leg.dhan_oi}` : ''}</small></div>)}</div> : <EmptyState title="No contracts selected yet" description="The engine will qualify exact IBKR legs only after the ATR and OI entry gate passes." />}
+    <OptionDecisionBreakdown option={option} scoreWeights={scoreWeights} />
+    {option.legs.length ? <div className="option-leg-grid" aria-label="Selected option legs">{option.legs.map((leg) => <div key={`${leg.instrument_id}:${leg.role || leg.symbol}`}><span><StatusBadge status={leg.side || (Number(leg.quantity) < 0 ? 'SELL' : 'BUY')} /><strong>{leg.role?.replaceAll('_', ' ') || leg.symbol || `Instrument ${leg.instrument_id}`}</strong></span><code>{leg.expiration} · {leg.strike} {leg.right} · ×{leg.multiplier}</code><small>IBKR conId {leg.conid || '—'}{leg.dhan_oi !== undefined ? ` · OI ${leg.dhan_oi}` : ''}</small></div>)}</div> : <EmptyState title="No contracts selected yet" description="Exact IBKR legs are qualified only once RPS, the IV and breach gate, and the POP and EV filters have all passed." />}
   </TerminalPanel>
+}
+
+/** Why this evaluation did or did not enter.
+ *
+ * Every stage can refuse, and a refusal is the normal outcome most of the time,
+ * so the operator question is always "which gate, and on what number". The
+ * candidate table answers it per structure. */
+export function OptionDecisionBreakdown({option, scoreWeights}: {option: NonNullable<StrategyInstance['option_execution']>; scoreWeights: string}) {
+  const components = Object.entries(option.entry_score_components || {})
+  const signal = option.entry_signal
+  const evidence = option.selection_evidence
+  const rankings = evidence?.rankings || []
+  const unavailable = evidence?.unavailable_inputs || []
+  if (!components.length && !signal && !rankings.length) return null
+
+  return <div className="option-decision">
+    {components.length > 0 && <div className="option-decision-block">
+      <h4>RPS factors</h4>
+      <p className="field-help">{scoreWeights}</p>
+      <dl className="detail-list columns">{components.map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd className="mono">{value == null ? <span className="field-help">not measurable</span> : formatNumber(value)}</dd></div>)}</dl>
+    </div>}
+    {signal && <div className="option-decision-block">
+      <h4>Entry gate</h4>
+      <dl className="detail-list columns">
+        <div><dt>Allowed</dt><dd><StatusBadge status={signal.entry_allowed ? 'ALLOWED' : 'BLOCKED'} /></dd></div>
+        <div><dt>IV score</dt><dd className="mono">{formatNumber(signal.score)}</dd></div>
+        <div><dt>IV rank</dt><dd className="mono">{formatNumber(signal.iv_rank)}{signal.iv_rank_source ? <small>{signal.iv_rank_source}</small> : null}</dd></div>
+        <div><dt>IV percentile</dt><dd className="mono">{formatNumber(signal.iv_percentile)}</dd></div>
+        <div><dt>Breach probability</dt><dd className="mono">upper {formatNumber(signal.upper_breach_probability)} · lower {formatNumber(signal.lower_breach_probability)}</dd></div>
+      </dl>
+      {signal.reasons?.length ? <ul className="option-decision-reasons">{signal.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
+    </div>}
+    {rankings.length > 0 && <div className="option-decision-block">
+      <h4>Candidate structures</h4>
+      <DataTable
+        rows={rankings}
+        getRowKey={(row) => row.strategy_key || JSON.stringify(row)}
+        emptyTitle="No candidates were graded"
+        columns={[
+          {id: 'strategy', header: 'Structure', cell: (row) => <strong>{row.strategy_key?.replaceAll('_', ' ') || '—'}</strong>},
+          {id: 'eligible', header: 'Outcome', cell: (row) => <StatusBadge status={row.eligible ? 'ELIGIBLE' : 'REFUSED'} />},
+          {id: 'pop', header: 'POP', align: 'right' as const, cell: (row) => row.pop == null ? '—' : formatNumber(row.pop)},
+          {id: 'pnl', header: 'Expected P&L', align: 'right' as const, cell: (row) => row.expected_pnl == null ? '—' : formatNumber(row.expected_pnl)},
+          {id: 'reason', header: 'Reason', cell: (row) => <small>{row.rejection_reason || '—'}</small>},
+        ]}
+      />
+    </div>}
+    {unavailable.length > 0 && <p className="field-help">Unmeasured inputs, whose weight is renormalised away rather than scored zero: {unavailable.join(', ')}.</p>}
+  </div>
 }
 
 function ChartTab({query}: {query: UseQueryResult<StrategyChartData, Error>}) {
@@ -173,7 +224,7 @@ function timelineItem(item: StrategyTimelineItem) {
 }
 
 function ConfigurationTab({strategy}: {strategy: StrategyInstance}) {
-  return <div className="detail-grid"><TerminalPanel id="parameters" title="Parameters" description="Immutable version configuration"><dl className="configuration-list">{Object.entries(strategy.parameters).map(([key, value]) => <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><code>{formatCompact(value)}</code></dd></div>)}</dl></TerminalPanel><TerminalPanel id="target-configuration" title="Target configuration"><dl className="configuration-list">{Object.entries(strategy.target_configuration).map(([key, value]) => <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><code>{formatCompact(value)}</code></dd></div>)}</dl></TerminalPanel><TerminalPanel id="binding" title="Binding" className="detail-wide"><dl className="detail-list columns"><div><dt>Portfolio</dt><dd>{strategy.portfolio}</dd></div><div><dt>Instrument</dt><dd className="mono">{strategy.symbol} · {strategy.exchange}</dd></div><div><dt>Definition</dt><dd>{strategy.definition_name}</dd></div><div><dt>Timeframe</dt><dd className="mono">{strategy.timeframe}</dd></div><div><dt>Risk policy</dt><dd>{strategy.risk_policy_id || 'Platform default'}</dd></div><div><dt>Order policy</dt><dd>{strategy.order_policy_id || 'Platform default'}</dd></div></dl></TerminalPanel></div>
+  return <div className="detail-grid"><EditStrategyPanel strategy={strategy} /><TerminalPanel id="parameters" title="Parameters" description="Immutable version configuration"><dl className="configuration-list">{Object.entries(strategy.parameters).map(([key, value]) => <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><code>{formatCompact(value)}</code></dd></div>)}</dl></TerminalPanel><TerminalPanel id="target-configuration" title="Target configuration"><dl className="configuration-list">{Object.entries(strategy.target_configuration).map(([key, value]) => <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><code>{formatCompact(value)}</code></dd></div>)}</dl></TerminalPanel><TerminalPanel id="binding" title="Binding" className="detail-wide"><dl className="detail-list columns"><div><dt>Portfolio</dt><dd>{strategy.portfolio}</dd></div><div><dt>Instrument</dt><dd className="mono">{strategy.symbol} · {strategy.exchange}</dd></div><div><dt>Definition</dt><dd>{strategy.definition_name}</dd></div><div><dt>Timeframe</dt><dd className="mono">{strategy.timeframe}</dd></div><div><dt>Risk policy</dt><dd>{strategy.risk_policy_id || 'Platform default'}</dd></div><div><dt>Order policy</dt><dd>{strategy.order_policy_id || 'Platform default'}</dd></div></dl></TerminalPanel></div>
 }
 
 function AdvancedTab({strategy}: {strategy: StrategyInstance}) {

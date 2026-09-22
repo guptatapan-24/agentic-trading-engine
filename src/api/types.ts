@@ -451,6 +451,42 @@ export interface OptionExecutionLeg {
   dhan_price?: DecimalValue
 }
 
+/** One candidate structure the selector graded, with the reason it was refused. */
+export interface OptionSelectionCandidate {
+  strategy_key?: string
+  eligible?: boolean
+  rejection_reason?: string | null
+  pop?: DecimalValue | null
+  max_loss?: DecimalValue | null
+  expected_pnl?: DecimalValue | null
+  tqs?: DecimalValue | null
+}
+
+export interface OptionSelectionEvidence {
+  reason?: string | null
+  /** Inputs the decision could not measure; their TQS weight is dropped rather
+   * than scored zero, so this is what the score actually rests on. */
+  unavailable_inputs?: string[]
+  rankings?: OptionSelectionCandidate[]
+  implied_volatility?: DecimalValue | null
+  realized_volatility?: DecimalValue | null
+  model?: string | null
+}
+
+export interface OptionEntrySignal {
+  entry_allowed?: boolean
+  reasons?: string[]
+  score?: DecimalValue | null
+  favourable?: boolean
+  iv_rank?: DecimalValue | null
+  iv_percentile?: DecimalValue | null
+  iv_rank_source?: string | null
+  current_iv?: DecimalValue | null
+  realized_volatility?: DecimalValue | null
+  upper_breach_probability?: DecimalValue | null
+  lower_breach_probability?: DecimalValue | null
+}
+
 export interface OptionExecutionState {
   model_version: string | null
   status: string
@@ -459,6 +495,13 @@ export interface OptionExecutionState {
   entry_score: DecimalValue | null
   entry_score_scale: DecimalValue
   entry_score_weights: Record<string, DecimalValue>
+  /** Per-factor RPS scores. A null factor could not be measured and its weight
+   * is renormalised away rather than scored zero. */
+  entry_score_components?: Record<string, DecimalValue | null> | null
+  entry_signal?: OptionEntrySignal | null
+  selection_evidence?: OptionSelectionEvidence | null
+  exit_evaluation?: JsonRecord | null
+  selection_provider?: string | null
   observed_at: string | null
   expiration: string | null
   atr_reference: DecimalValue | null
