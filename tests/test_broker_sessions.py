@@ -19,7 +19,7 @@ from apps.broker_gateway.models import (
     BrokerSessionAccount,
     BrokerSyncCursor,
 )
-from apps.broker_gateway.qch import QCHBrokerClient, QCHConflict, QCHContainer, QCHError
+from apps.broker_gateway.qch import QCHBrokerClient, QCHConflict, QCHContainer, QCHError, QCHNotFound
 from apps.broker_gateway.services import (
     container_name_for,
     delete_session,
@@ -857,3 +857,79 @@ def test_novnc_proxy_terminates_vnc_auth_without_returning_password_or_challenge
     assert upstream.sent[:2] == [b"RFB 003.008\n", b"\x02"]
     assert len(upstream.sent[2]) == 16 and upstream.sent[2] != challenge
     assert b"vnc-pass" not in b"".join(browser_bytes)
+
+
+def test_a_flapping_qch_listing_does_not_downgrade_a_live_session(monkeypatch):
+    """A failed observation is not evidence about the session it observes.
+
+    QCH was seen returning HTTP 404 for the container collection every few
+    syncs while the child was running and healthy. That flipped the session to
+    ERROR and back to WAITING_FOR_LOGIN on a five-second cycle, disabling
+    commands and remounting the frontend's noVNC view each time.
+    """
+    session = make_session("Flapping", status=BrokerGatewaySession.Status.CONNECTED)
+    monkeypatch.setattr(
+        "apps.broker_gateway.tasks.inspect_gateway_session",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            QCHError("QCH container listing returned HTTP 404", status_code=404, retryable=True)
+        ),
+    )
+
+    result = monitor_broker_sessions()
+
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.CONNECTED
+    assert session.commands_enabled is True
+    assert session.last_error == ""
+    assert result[str(session.pk)] == "CONNECTED+CHECK_DEFERRED"
+
+
+def test_a_non_retryable_qch_failure_still_marks_the_session_errored(monkeypatch):
+    session = make_session("Broken", status=BrokerGatewaySession.Status.CONNECTED)
+    monkeypatch.setattr(
+        "apps.broker_gateway.tasks.inspect_gateway_session",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            QCHError("QCH rejected the request", status_code=403, retryable=False)
+        ),
+    )
+
+    result = monitor_broker_sessions()
+
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.ERROR
+    assert session.commands_enabled is False
+    assert result[str(session.pk)] == BrokerGatewaySession.Status.ERROR
+
+
+def test_only_a_successful_listing_may_conclude_the_child_is_missing(monkeypatch):
+    session = make_session("Absent", status=BrokerGatewaySession.Status.CONNECTED)
+    qch = FakeQCH(existing=None)
+
+    locked = inspect_gateway_session(session, qch_client=qch)
+
+    assert locked.status == BrokerGatewaySession.Status.ERROR
+    assert locked.commands_enabled is False
+    assert session.child_container_name in locked.last_error
+
+
+def test_a_collection_404_is_retryable_while_a_container_404_is_not():
+    class Response:
+        status_code = 404
+
+        def json(self):
+            return {}
+
+    class Http:
+        def request(self, method, url, **kwargs):
+            return Response()
+
+    client = QCHBrokerClient(http_session=Http())
+
+    with pytest.raises(QCHError) as listing:
+        client.list_containers()
+    assert not isinstance(listing.value, QCHNotFound)
+    assert listing.value.retryable is True
+    assert "QCH_APP_ID" in str(listing.value)
+
+    # A 404 on one container really does mean that container is absent.
+    assert client.delete_container("trading-engine-ibkr-abc") is False

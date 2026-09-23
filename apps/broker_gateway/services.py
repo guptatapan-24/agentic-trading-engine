@@ -74,6 +74,38 @@ def _container_state(container):
     return {"id": container.id, "name": container.name, "status": container.status}
 
 
+def _log_child_diagnostics(session, client):
+    """Explain a child that is up but not connected, from its own diagnostics.
+
+    `health()` reports only connected/reconciled, so a child whose IB Gateway
+    process never started, or whose TWS API port never opened, is
+    indistinguishable from one legitimately waiting at the login dialog --
+    both sit in WAITING_FOR_LOGIN forever. The child's diagnostics separate
+    them and are sanitized by contract: process, port and broker state only,
+    never configuration or secret values.
+    """
+    try:
+        data = client.diagnostics() or {}
+    except Exception as exc:
+        logger.warning(
+            "broker_gateway stage=child_diagnostics_unavailable session_id=%s error=%s",
+            session.pk, exc.__class__.__name__,
+        )
+        return
+    latest = data.get("latest_broker_error")
+    logger.info(
+        "broker_gateway stage=child_diagnostics session_id=%s ib_gateway_running=%s "
+        "tws_port=%s tws_port_listening=%s broker_state=%s internal_ports=%s last_broker_error=%s",
+        session.pk,
+        data.get("ib_gateway_process_running"),
+        data.get("expected_tws_api_port"),
+        data.get("tws_api_port_listening"),
+        data.get("broker_connection_state"),
+        data.get("internal_ports"),
+        (latest or {}).get("message", "-") if isinstance(latest, dict) else "-",
+    )
+
+
 def _safe_provision_error(exc):
     if isinstance(exc, QCHError):
         return str(exc)[:4000]
@@ -384,6 +416,8 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
                 ])
                 return locked
         connected = bool(state.get("connected"))
+        if not connected:
+            _log_child_diagnostics(session, client)
         status = session.Status.CONNECTED if connected else (
             session.Status.WAITING_FOR_2FA if session.mode == session.Mode.LIVE else session.Status.WAITING_FOR_LOGIN
         )

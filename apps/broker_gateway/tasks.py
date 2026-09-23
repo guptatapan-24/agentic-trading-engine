@@ -88,6 +88,27 @@ def monitor_broker_sessions():
     for session in sessions.order_by("created_at"):
         try:
             results[str(session.pk)] = inspect_gateway_session(session).status
+        except QCHError as exc:
+            if exc.retryable:
+                # The observation failed, not the session. Overwriting a live
+                # status with ERROR here is what made the frontend flap and
+                # remount noVNC on every sync.
+                logger.warning(
+                    "broker_gateway stage=session_check_deferred session_id=%s container=%s status=%s reason=%s",
+                    session.pk, session.child_container_name, session.status, exc,
+                )
+                results[str(session.pk)] = f"{session.status}+CHECK_DEFERRED"
+                continue
+            logger.exception(
+                "broker_gateway stage=session_inspect_failed session_id=%s container=%s",
+                session.pk, session.child_container_name,
+            )
+            BrokerGatewaySession.objects.filter(pk=session.pk).update(
+                status=BrokerGatewaySession.Status.ERROR,
+                commands_enabled=False,
+                last_error=str(exc)[:4000],
+            )
+            results[str(session.pk)] = BrokerGatewaySession.Status.ERROR
         except Exception as exc:
             logger.exception(
                 "broker_gateway stage=session_inspect_failed session_id=%s container=%s",

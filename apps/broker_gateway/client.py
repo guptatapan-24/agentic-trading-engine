@@ -270,6 +270,11 @@ class GatewayClient:
     def health(self):
         return self.request("GET", "health/")
 
+    def diagnostics(self):
+        # Observability only, on the five-second sync path: one attempt, so a
+        # blip costs a log line rather than the retry ladder's backoff.
+        return self.request("GET", "diagnostics/", retries=0)
+
     def session_state(self):
         return self.request("GET", "session/")
 

@@ -102,15 +102,21 @@ class QCHBrokerClient:
             )
         if response.status_code == 404:
             if operation == "list":
-                # A 404 on the collection is an addressing failure, not a
-                # verdict about any child container -- the child may be up.
-                message = (
+                # A 404 on the collection says nothing about any individual
+                # child: it is an addressing or availability failure, and this
+                # one is observed to flap against a healthy container. Raising
+                # QCHNotFound here made callers conclude "the child is gone",
+                # which flipped a working session to ERROR every few seconds.
+                # Only a SUCCESSFUL listing may conclude that a child is absent.
+                raise QCHError(
                     f"QCH container listing returned HTTP 404 for {url}; "
-                    "verify QCH_APP_ID and the sub-container API path"
+                    "verify QCH_APP_ID and the sub-container API path",
+                    status_code=404,
+                    retryable=True,
                 )
-            else:
-                message = f"QCH child container was not found ({operation})"
-            raise QCHNotFound(message, status_code=404)
+            raise QCHNotFound(
+                f"QCH child container was not found ({operation})", status_code=404
+            )
         if response.status_code == 409:
             raise QCHConflict("QCH child container name already exists", status_code=409)
         if response.status_code >= 400:
