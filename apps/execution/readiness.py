@@ -25,13 +25,10 @@ from apps.strategies.models import StrategyInstance
 from .models import BrokerCommand
 
 
-DEFAULT_REQUIRED_FLINK_JOBS = (
-    "market-normalization-v2",
-    "bar-aggregation-v2",
-    "indicator-computation-v2",
-    "stale-price-detection-v1",
-    "stream-health-v1",
-)
+# The five market-data stages run inside one Flink job. Keep this in step with
+# scripts/ensure_flink_jobs.DEFAULT_REQUIRED_JOBS -- readiness reports the
+# streaming path as down if it waits for job names nothing submits any more.
+DEFAULT_REQUIRED_FLINK_JOBS = ("market-pipeline-v1",)
 REQUIRED_WORKER_ROLES = (
     "strategy_evaluation",
     "target_coordination",

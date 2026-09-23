@@ -1,13 +1,12 @@
 from datetime import timedelta
 from decimal import Decimal
 
-import numpy as np
 from django.db import transaction
 from django.utils import timezone
-from scipy.optimize import minimize
 
 from apps.audit.models import AuditEvent, OperationAttempt, OutboxEvent
 from apps.core.idempotency import canonical_request_hash, require_matching_request
+from apps.core.lazy_imports import lazy_module
 from apps.execution.modes import (
     RunType,
     execution_mode_for_portfolio,
@@ -25,6 +24,12 @@ from .models import (
     PortfolioUniverse,
 )
 
+
+# Deferred: every Celery worker imports this module transitively via
+# portfolio_construction.tasks, but only the optimizer actually runs the math.
+# See apps/core/lazy_imports.py for the measured cost.
+np = lazy_module("numpy")
+_scipy_optimize = lazy_module("scipy.optimize")
 
 D = Decimal
 TRADING_DAYS = 252
@@ -124,7 +129,7 @@ def solve_markowitz(*, expected_returns, covariance, current_weights, method, ca
     minimum_reachable = turnover(start)
     if max_turnover + 1e-8 < minimum_reachable:
         # Find the nearest feasible allocation before declaring the policy infeasible.
-        nearest = minimize(
+        nearest = _scipy_optimize.minimize(
             lambda weights: float(np.abs(weights - current).sum()),
             start,
             method="SLSQP",
@@ -153,7 +158,7 @@ def solve_markowitz(*, expected_returns, covariance, current_weights, method, ca
     constraints = [{"type": "eq", "fun": lambda weights: float(weights.sum()) - stock_total}]
     if max_turnover < 10:
         constraints.append({"type": "ineq", "fun": lambda weights: max_turnover - turnover(weights)})
-    result = minimize(
+    result = _scipy_optimize.minimize(
         objective,
         start,
         method="SLSQP",

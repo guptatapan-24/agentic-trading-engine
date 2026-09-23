@@ -8,6 +8,8 @@ from dataclasses import replace
 import pytest
 
 from scripts.ensure_flink_jobs import (
+    DEFAULT_REQUIRED_JOBS,
+    SUPERSEDED_JOBS,
     BootstrapConfig,
     BootstrapError,
     CompletedCheckpoint,
@@ -788,3 +790,104 @@ def test_streaming_cleanup_is_skipped_when_flink_bootstrap_is_disabled(tmp_path)
     config = replace(config_for(tmp_path), enabled=False)
 
     assert cancel_required_flink_jobs(config) == []
+
+
+# --- market-pipeline-v1 supersedes the five per-stage jobs ------------------
+
+
+class _RetirementClient:
+    """A cluster that still has the pre-merge per-stage jobs running."""
+
+    def __init__(self, jobs):
+        self.jobs = list(jobs)
+        self.cancellations = []
+
+    def list_jobs(self):
+        return list(self.jobs)
+
+    def cancel_job(self, job_id):
+        self.cancellations.append(job_id)
+        self.jobs = [
+            Job(item.job_id, item.name, "CANCELED") if item.job_id == job_id else item
+            for item in self.jobs
+        ]
+
+    def get_job(self, job_id):
+        for item in self.jobs:
+            if item.job_id == job_id:
+                return item
+        return None
+
+    def root_exception(self, job_id):
+        return None
+
+
+@contextmanager
+def _noop_lock(_config):
+    yield
+
+
+def test_default_required_jobs_is_the_single_merged_pipeline():
+    # The five stages share one job so they share one Beam Python harness.
+    assert DEFAULT_REQUIRED_JOBS == ("market-pipeline-v1",)
+    assert len(SUPERSEDED_JOBS) == 5
+    assert "market-pipeline-v1" not in SUPERSEDED_JOBS
+
+
+def test_bootstrap_cancels_per_stage_jobs_the_merged_pipeline_replaced(tmp_path):
+    # An in-place upgrade leaves all five old jobs RUNNING. They hold the same
+    # consumer groups and sink topics as the merged job, so they must go.
+    config = config_for(tmp_path, required_jobs=("market-pipeline-v1",))
+    (config.files_root / "market_pipeline.py").write_text("pass\n", encoding="utf-8")
+    legacy = [
+        Job(str(index) * 32, name, "RUNNING")
+        for index, name in enumerate(SUPERSEDED_JOBS, start=1)
+    ]
+    merged = Job("f" * 32, "market-pipeline-v1", "RUNNING")
+    client = _RetirementClient(legacy + [merged])
+
+    ensure_required_flink_jobs(
+        config, client=client, lock=_noop_lock, sleep=lambda _: None
+    )
+
+    assert sorted(client.cancellations) == sorted(job.job_id for job in legacy)
+    # The merged job was already healthy and must not be disturbed.
+    assert merged.job_id not in client.cancellations
+
+
+def test_bootstrap_keeps_a_per_stage_job_that_is_explicitly_required(tmp_path):
+    # EXECUTION_REQUIRED_FLINK_JOBS pointing at one stage is how a single stage is
+    # debugged in isolation; retirement must not fight that.
+    config = config_for(tmp_path, required_jobs=("market-normalization-v2",))
+    running = Job("1" * 32, "market-normalization-v2", "RUNNING")
+    other = Job("2" * 32, "bar-aggregation-v2", "RUNNING")
+    client = _RetirementClient([running, other])
+
+    ensure_required_flink_jobs(
+        config, client=client, lock=_noop_lock, sleep=lambda _: None
+    )
+
+    assert running.job_id not in client.cancellations
+    assert client.cancellations == [other.job_id]
+
+
+def test_streaming_cleanup_also_cancels_superseded_jobs(tmp_path):
+    # A destructive reset flushes the topics; a surviving per-stage job would
+    # immediately repopulate them from its own committed offsets.
+    config = config_for(tmp_path, required_jobs=("market-pipeline-v1",))
+    (config.files_root / "market_pipeline.py").write_text("pass\n", encoding="utf-8")
+    legacy = Job("1" * 32, "stale-price-detection-v1", "RUNNING")
+    merged = Job("2" * 32, "market-pipeline-v1", "RUNNING")
+    unrelated = Job("3" * 32, "unrelated-job", "RUNNING")
+    client = _RetirementClient([legacy, merged, unrelated])
+
+    canceled = cancel_required_flink_jobs(
+        config, client=client, lock=_noop_lock, sleep=lambda _: None
+    )
+
+    assert sorted(client.cancellations) == sorted([legacy.job_id, merged.job_id])
+    assert unrelated.job_id not in client.cancellations
+    assert {job.name for job in canceled} == {
+        "stale-price-detection-v1",
+        "market-pipeline-v1",
+    }

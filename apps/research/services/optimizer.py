@@ -1,5 +1,9 @@
-import numpy as np
-from scipy.optimize import minimize
+from apps.core.lazy_imports import lazy_module
+
+# Deferred: reached from config.urls via portfolio_construction.views ->
+# research.services.recommendations. See apps/core/lazy_imports.py.
+np = lazy_module("numpy")
+_scipy_optimize = lazy_module("scipy.optimize")
 
 
 class RecommendationOptimizationError(ValueError):
@@ -100,7 +104,7 @@ def optimize_sleeves(candidates, *, constraints, current_weights=None, covarianc
         total = np.sum(start)
         if total > 0:
             start *= investable / total
-    result = minimize(
+    result = _scipy_optimize.minimize(
         objective, start, method="SLSQP", bounds=bounds, constraints=scipy_constraints,
         options={"maxiter": 1000, "ftol": 1e-12},
     )

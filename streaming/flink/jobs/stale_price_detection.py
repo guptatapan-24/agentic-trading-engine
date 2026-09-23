@@ -49,11 +49,21 @@ class StaleTimer(KeyedProcessFunction):
             market_quality_event_key(stored["source"]["event_id"],"STALE"),stored["source"],tick["event_time"]),separators=(",",":"))
 
 
-def main():
-    env=environment("stale-price-detection-v1")
+JOB_NAME = "stale-price-detection-v1"
+
+
+def build(env):
+    """Attach this stage to ``env``. No environment(), no execute() -- so the
+    stage can share one job graph with the rest of the market pipeline."""
     quality=source(env,"market.canonical.v1","stale-price-detection-v1").key_by(
         lambda value:json.loads(value)["payload"]["instrument_id"]).process(StaleTimer(),output_type=Types.STRING()).uid("stale-price-timers-v1")
-    sink(quality,"market.quality.v1","stale-quality-sink-v1");env.execute("stale-price-detection-v1")
+    sink(quality,"market.quality.v1","stale-quality-sink-v1")
+
+
+def main():
+    env = environment(JOB_NAME)
+    build(env)
+    env.execute(JOB_NAME)
 
 
 if __name__=="__main__":main()

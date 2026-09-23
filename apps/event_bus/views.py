@@ -148,11 +148,14 @@ def prometheus_metrics(request):
 def topics(request):
     invalid=method_guard(request,"GET")
     if invalid:return invalid
-    from pathlib import Path
-    import json
-    path = Path(settings.BASE_DIR).parent / "streaming" / "kafka" / "topics.yml"
-    data = json.loads(path.read_text()) if path.exists() else {"topics":[]}
-    return response(data.get("topics", []))
+    # This used to read streaming/kafka/topics.yml, resolved from
+    # `Path(settings.BASE_DIR).parent` -- one level above the project, so "/"
+    # in a container. Neither that file nor a streaming/kafka directory has
+    # ever existed here, so the endpoint always answered with an empty list.
+    # The topic set is configuration, and EXECUTION_REQUIRED_KAFKA_TOPICS is
+    # the same list scripts/ensure_kafka_topics.py creates and execution
+    # readiness checks for, so this reports what the stack actually runs on.
+    return response([{"name": topic} for topic in settings.EXECUTION_REQUIRED_KAFKA_TOPICS])
 
 
 def consumer_lag(request):

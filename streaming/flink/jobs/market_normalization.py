@@ -195,8 +195,12 @@ class Deduplicate(KeyedProcessFunction):
             yield value
 
 
-def main():
-    env = environment("market-normalization-v2")
+JOB_NAME = "market-normalization-v2"
+
+
+def build(env):
+    """Attach this stage to ``env``. No environment(), no execute() -- so the
+    stage can share one job graph with the rest of the market pipeline."""
     raw = source(env, "market.raw.v1", "market-normalization-v2").key_by(
         lambda value: str(payload_of(json.loads(value)).get("conid"))
     )
@@ -222,7 +226,12 @@ def main():
         "dead-letter.v1",
         "market-normalization-dlq-sink-v2",
     )
-    env.execute("market-normalization-v2")
+
+
+def main():
+    env = environment(JOB_NAME)
+    build(env)
+    env.execute(JOB_NAME)
 
 
 if __name__ == "__main__":

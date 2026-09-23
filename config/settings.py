@@ -154,8 +154,9 @@ EXECUTION_REQUIRED_FLINK_JOBS = tuple(
     value.strip()
     for value in os.getenv(
         "EXECUTION_REQUIRED_FLINK_JOBS",
-        "market-normalization-v2,bar-aggregation-v2,indicator-computation-v2,"
-        "stale-price-detection-v1,stream-health-v1",
+        # One job holds all five market-data stages; see
+        # streaming/flink/jobs/market_pipeline.py.
+        "market-pipeline-v1",
     ).split(",")
     if value.strip()
 )

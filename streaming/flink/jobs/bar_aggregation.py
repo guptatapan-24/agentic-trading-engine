@@ -108,8 +108,12 @@ class RegistryBars(KeyedBroadcastProcessFunction):
         self.buckets.update(json.dumps(stored,separators=(",",":")))
 
 
-def main():
-    env=environment("bar-aggregation-v2")
+JOB_NAME = "bar-aggregation-v2"
+
+
+def build(env):
+    """Attach this stage to ``env``. No environment(), no execute() -- so the
+    stage can share one job graph with the rest of the market pipeline."""
     lateness_seconds=int(os.getenv("ALLOWED_LATENESS_SECONDS","30"))
     idle_seconds=int(os.getenv("SOURCE_IDLE_TIMEOUT_SECONDS","15"))
     ticks=source(env,"market.canonical.v1","bar-aggregation-v2").assign_timestamps_and_watermarks(
@@ -123,7 +127,13 @@ def main():
     registry=source(env,"strategy.inputs.v1","bar-registry-v1",starting_offsets="earliest").assign_timestamps_and_watermarks(
         WatermarkStrategy.no_watermarks().with_idleness(Duration.of_seconds(idle_seconds))).broadcast(REQUIREMENTS)
     bars=ticks.connect(registry).process(RegistryBars(),output_type=Types.STRING()).uid("registry-bars-v2")
-    sink(bars,"market.bars.v1","bar-sink-v2");env.execute("bar-aggregation-v2")
+    sink(bars,"market.bars.v1","bar-sink-v2")
+
+
+def main():
+    env = environment(JOB_NAME)
+    build(env)
+    env.execute(JOB_NAME)
 
 
 if __name__=="__main__":main()

@@ -30,6 +30,21 @@ unset novnc_password
 unset NOVNC_PASSWORD
 chown -R ibgateway:ibgateway /home/ibgateway/.vnc
 
+# The noVNC viewer pair (x11vnc + websockify) exists so a human can watch the
+# IB Gateway window in a browser. It measured ~64MB resident and is pure
+# debugging overhead in an unattended run, so it stays off unless asked for.
+#
+# Xvfb and fluxbox are NOT gated: IB Gateway is a Java Swing application that
+# needs a display, and IBC drives its login dialog through the window manager.
+# Normalized here because supervisord's autostart needs a literal boolean and
+# fails to start at all if the variable is unset.
+case "$(printf '%s' "${GATEWAY_REMOTE_DESKTOP_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) GATEWAY_REMOTE_DESKTOP=true ;;
+  *) GATEWAY_REMOTE_DESKTOP=false ;;
+esac
+export GATEWAY_REMOTE_DESKTOP
+echo "Remote desktop (x11vnc + noVNC): ${GATEWAY_REMOTE_DESKTOP}"
+
 envsubst '${PORT}' < /app/nginx.conf.template > /etc/nginx/nginx.conf
 su -s /bin/sh ibgateway -c 'cd /app && python manage.py migrate --noinput'
 

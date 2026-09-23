@@ -28,6 +28,10 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      # Single broker, one partition per topic, validation-scale throughput.
+      # The image default is -Xmx1G -Xms1G, which pre-commits a gigabyte of
+      # heap against a measured 335MiB working set.
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
     # `instrument.registry.v1` is compacted and the Flink normalizer resolves
     # every conId against it. Without a durable volume a recreated broker loses
     # it and the whole market data path dead-letters.
@@ -41,6 +45,10 @@ services:
         jobmanager.rpc.address: flink-jobmanager
         parallelism.default: 1
         execution.checkpointing.interval: 10s
+        # The JobManager only coordinates checkpoints and failover for a single
+        # parallelism-1 job. The image default of 1600m reserves a pre-touched
+        # 1g heap (-Xms1G -Xms1G) and measured 1.20GiB resident for that work.
+        jobmanager.memory.process.size: 1024m
     ports: ["127.0.0.1:18081:8081"]
   flink-taskmanager:
     image: flink:1.20.1-scala_2.12-java17
@@ -49,21 +57,24 @@ services:
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
-        taskmanager.numberOfTaskSlots: 8
-        # Five PyFlink jobs each load their own user classloader. The 256m
-        # default metaspace is exhausted after repeated job re-submissions and
-        # the TaskManager dies with OutOfMemoryError: Metaspace.
-        taskmanager.memory.jvm-metaspace.size: 512m
-        # 3072m did not leave room for a 512m metaspace plus the network and
-        # off-heap buffers five PyFlink jobs need; the TaskManager then died with
-        # "Cannot reserve ... direct buffer memory".
-        taskmanager.memory.process.size: 6144m
-        # Five PyFlink jobs each hold Beam gRPC data/state channels in direct
-        # memory. The size Flink derives from the process size alone is not
-        # enough for that many, so both off-heap pools are set explicitly
-        # rather than left to the default fractions.
-        taskmanager.memory.task.off-heap.size: 512m
-        taskmanager.memory.framework.off-heap.size: 512m
+        # The five market-data stages now share one job, so one slot holds the
+        # whole pipeline. The spare slots are headroom for a stage submitted on
+        # its own via EXECUTION_REQUIRED_FLINK_JOBS while debugging.
+        taskmanager.numberOfTaskSlots: 2
+        # Was 512m for five user classloaders. One job loads one, but repeated
+        # re-submission still churns metaspace, so this keeps headroom over the
+        # 256m image default rather than dropping all the way back.
+        taskmanager.memory.jvm-metaspace.size: 384m
+        # Was 6144m. That figure had to cover five classloaders and five Beam
+        # Python harnesses; one job needs one of each. The five harnesses
+        # measured 1.26GB resident on their own.
+        taskmanager.memory.process.size: 3072m
+        # Was 512m each, sized for five sets of Beam gRPC data/state channels.
+        # One harness needs far less, but these stay explicit rather than left
+        # to the derived fractions -- that is what previously under-provisioned
+        # direct memory and killed the TaskManager.
+        taskmanager.memory.task.off-heap.size: 256m
+        taskmanager.memory.framework.off-heap.size: 256m
         parallelism.default: 1
   paper-ibkr-gateway:
     # Built from gateway/IB_gateway; the published options-20260919 tag predates
@@ -91,6 +102,11 @@ services:
       GATEWAY_HEALTH_RETENTION_DAYS: 1
       GATEWAY_COMPACTION_SECONDS: 300
       GATEWAY_COMPACTION_BATCH_SIZE: 20000
+      # x11vnc + noVNC, ~64MB, only useful when a human is watching the IB
+      # Gateway window at http://127.0.0.1:18082/novnc/. Xvfb and the window
+      # manager always run -- IB Gateway needs a display and IBC drives its
+      # login dialog. Set to "true" to watch a login problem live.
+      GATEWAY_REMOTE_DESKTOP_ENABLED: "false"
     ports: ["127.0.0.1:18082:8080"]
     volumes: ["options_gateway:/data"]
   backend:

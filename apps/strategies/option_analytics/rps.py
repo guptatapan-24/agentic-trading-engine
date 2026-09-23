@@ -13,8 +13,14 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable
 
-import numpy as np
-import pandas as pd
+from apps.core.lazy_imports import lazy_module
+
+# Deferred: config/urls.py imports strategies.views, which imports this module,
+# so every process that touches the URLconf paid for pandas at import time --
+# 81MB, in workers that never score an RPS candidate. The annotations below are
+# strings (`from __future__ import annotations`), so they never force the load.
+np = lazy_module("numpy")
+pd = lazy_module("pandas")
 
 MODEL_VERSION = "rps-v2-framework-2026-09-normalized100"
 FEATURE_VERSION = "rps-features-v1"

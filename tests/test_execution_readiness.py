@@ -271,25 +271,43 @@ def test_execution_readiness_endpoint_reports_all_healthy_signals(
     assert result["signals"]["gateway"]["status"] == "NOT_REQUIRED"
 
 
-def test_missing_required_flink_job_and_checkpoint_are_blocking(settings):
+# The market-data stages share a single Flink job, so "a required job is
+# missing" and "a running job's checkpoint is stale" can no longer be staged in
+# one scenario: removing the only required job leaves nothing to checkpoint.
+# They are asserted separately instead.
+
+
+def test_missing_required_flink_job_is_blocking(settings):
     healthy_runtime(settings)
     now = timezone.now()
     result = collect_execution_readiness(
         http_get=healthy_flink(
             now,
-            missing={"indicator-computation-v2"},
-            checkpoint_age=300,
+            # Named by the constant so this stays honest if the job is renamed.
+            missing={DEFAULT_REQUIRED_FLINK_JOBS[0]},
         ),
         now=now,
     )
 
-    codes = blocker_codes(result)
     assert result["ready"] is False
-    assert "REQUIRED_FLINK_JOBS_MISSING" in codes
-    assert "FLINK_CHECKPOINT_STALE" in codes
+    assert "REQUIRED_FLINK_JOBS_MISSING" in blocker_codes(result)
     assert result["signals"]["flink"]["missing_jobs"] == [
-        "indicator-computation-v2"
+        DEFAULT_REQUIRED_FLINK_JOBS[0]
     ]
+
+
+def test_stale_checkpoint_on_a_running_flink_job_is_blocking(settings):
+    healthy_runtime(settings)
+    now = timezone.now()
+    result = collect_execution_readiness(
+        http_get=healthy_flink(now, checkpoint_age=300),
+        now=now,
+    )
+
+    assert result["ready"] is False
+    assert "FLINK_CHECKPOINT_STALE" in blocker_codes(result)
+    # The job is present and RUNNING -- only its checkpoint is stale.
+    assert result["signals"]["flink"]["missing_jobs"] == []
 
 
 def test_running_flink_job_is_selected_over_older_canceled_job(settings):
@@ -518,3 +536,16 @@ def test_stale_market_unreconciled_gateway_and_uncertain_order_block_portfolio(
     assert result["signals"]["broker_reconciliation"][
         "unresolved_material_breaks"
     ] == 1
+
+
+def test_readiness_waits_for_exactly_the_jobs_bootstrap_submits():
+    """Readiness and bootstrap must name the same Flink jobs.
+
+    They are separate constants in separate modules. If bootstrap submits
+    `market-pipeline-v1` while readiness still waits for the five per-stage
+    names it replaced, every readiness check reports the streaming path as down
+    and nothing will trade.
+    """
+    from scripts.ensure_flink_jobs import DEFAULT_REQUIRED_JOBS
+
+    assert tuple(DEFAULT_REQUIRED_FLINK_JOBS) == tuple(DEFAULT_REQUIRED_JOBS)

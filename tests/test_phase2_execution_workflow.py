@@ -259,9 +259,14 @@ def test_price_provenance_and_portfolio_gateway_resolution_are_authoritative(
     other_session = bind_gateway_mode(other_portfolio)
     captured = {}
 
-    def fake_search(query, *, gateway_session):
+    # Mirrors apps.instruments.services.search_broker_instruments. The view
+    # passes asset_classes/country/currency, which this stub used to reject;
+    # the resulting TypeError was swallowed by the view's broad `except
+    # Exception` and surfaced as an opaque 503 rather than a signature error.
+    def fake_search(query, *, gateway_session, asset_classes=None, country=None, currency=None):
         captured["query"] = query
         captured["session"] = gateway_session
+        captured["asset_classes"] = asset_classes
         return []
 
     monkeypatch.setattr(

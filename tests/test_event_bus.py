@@ -5,6 +5,7 @@ from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 import pytest
+from confluent_kafka import KafkaError
 from django.core.management import call_command
 from django.db import OperationalError
 from django.test import override_settings
@@ -124,7 +125,10 @@ def test_market_consumer_does_not_commit_transient_database_failure(monkeypatch)
     monkeypatch.setitem(
         sys.modules,
         "confluent_kafka",
-        SimpleNamespace(Consumer=lambda _configuration:fake),
+        # The command imports `Consumer, KafkaError` and tests error codes
+        # against KafkaError._PARTITION_EOF, so the stub carries the real class
+        # rather than a placeholder that would silently compare unequal.
+        SimpleNamespace(Consumer=lambda _configuration:fake, KafkaError=KafkaError),
     )
     monkeypatch.setattr(
         "apps.market_streams.management.commands.consume_market_streams.consume_market_event",
@@ -147,7 +151,10 @@ def test_market_consumer_commits_deterministic_invalid_only_after_dlq(monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "confluent_kafka",
-        SimpleNamespace(Consumer=lambda _configuration:fake),
+        # The command imports `Consumer, KafkaError` and tests error codes
+        # against KafkaError._PARTITION_EOF, so the stub carries the real class
+        # rather than a placeholder that would silently compare unequal.
+        SimpleNamespace(Consumer=lambda _configuration:fake, KafkaError=KafkaError),
     )
     monkeypatch.setattr(
         "apps.market_streams.management.commands.consume_market_streams.consume_market_event",

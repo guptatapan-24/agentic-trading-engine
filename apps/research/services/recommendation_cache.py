@@ -6,11 +6,11 @@ from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
-import numpy as np
 from django.conf import settings
 from django.db.models import Max
 from django.utils import timezone
 
+from apps.core.lazy_imports import lazy_module
 from apps.portfolio_construction.rules import MAXIMUM_RISK, resolved_goal_rules
 
 from ..engines.base import ResearchProtocolContext
@@ -31,6 +31,11 @@ from ..models import (
 from .classification import hierarchy
 from .strategy_registry import registry_entry
 from .universe_pipeline import active_recommendation_universe
+
+
+# Deferred: reached from config.urls via portfolio_construction.views ->
+# research.services.recommendation_batch. See apps/core/lazy_imports.py.
+np = lazy_module("numpy")
 
 
 def _hash(value):

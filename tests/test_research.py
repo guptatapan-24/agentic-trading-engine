@@ -41,7 +41,12 @@ from apps.strategies.models import StrategyDefinition, StrategyInstance
 
 pytestmark = pytest.mark.django_db
 D = Decimal
-BUNDLE = Path(__file__).resolve().parents[2] / "Trading_Engine_Stock_Strategy_Universe_JSON"
+# The research bundle is vendored into the repository as research_bundle/.
+# This used to point at parents[2], a sibling of the repository checkout,
+# so it resolved to a path that only existed on the machine the bundle was
+# authored on -- and to "/Trading_Engine_Stock_Strategy_Universe_JSON" in a
+# container, where parents[2] is the filesystem root.
+BUNDLE = Path(__file__).resolve().parents[1] / "research_bundle"
 
 
 def test_bundle_validation_checks_manifest_hashes_schemas_counts_and_taxonomy():

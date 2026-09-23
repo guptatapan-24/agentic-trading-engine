@@ -37,7 +37,16 @@ from streaming.flink.jobs.python_worker import (  # noqa: E402
 
 LOGGER = logging.getLogger("flink-job-bootstrap")
 
-DEFAULT_REQUIRED_JOBS = (
+# The five market-data stages are submitted as one job. Five separate jobs cost
+# five TaskManager slots, five user classloaders and -- because every stage runs
+# PyFlink UDFs -- five Beam Python harness processes (~1.26GB measured resident).
+# See streaming/flink/jobs/market_pipeline.py.
+DEFAULT_REQUIRED_JOBS = ("market-pipeline-v1",)
+
+# The per-stage names this job replaced. A cluster upgraded in place still has
+# them RUNNING, and leaving them would double-consume every topic, so bootstrap
+# cancels them before submitting the combined job.
+SUPERSEDED_JOBS = (
     "market-normalization-v2",
     "bar-aggregation-v2",
     "indicator-computation-v2",
@@ -45,7 +54,11 @@ DEFAULT_REQUIRED_JOBS = (
     "stream-health-v1",
 )
 
+# The individual stages stay submittable by name -- set
+# EXECUTION_REQUIRED_FLINK_JOBS to one of them to run a single stage in
+# isolation when debugging.
 JOB_FILES = {
+    "market-pipeline-v1": "market_pipeline.py",
     "market-normalization-v2": "market_normalization.py",
     "bar-aggregation-v2": "bar_aggregation.py",
     "indicator-computation-v2": "indicator_computation.py",
@@ -1187,6 +1200,8 @@ def ensure_required_flink_jobs(
 
     with lock(config):
         initial_jobs = client.list_jobs()
+        if cancel_superseded_jobs(client, config, initial_jobs, sleep=sleep):
+            initial_jobs = client.list_jobs()
         missing_jobs = [
             name
             for name in config.required_jobs
@@ -1243,6 +1258,53 @@ def ensure_required_flink_jobs(
         return running
 
 
+def cancel_superseded_jobs(
+    client: FlinkRestClient,
+    config: BootstrapConfig,
+    jobs: Sequence[Job],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[Job]:
+    """Cancel per-stage jobs that ``market-pipeline-v1`` replaced.
+
+    An in-place upgrade leaves the old per-stage jobs RUNNING. They share the
+    combined job's consumer groups and sink topics, so leaving them would both
+    double-write every downstream topic and split each group's partitions. Only
+    jobs that are genuinely superseded are touched: if the operator has pointed
+    EXECUTION_REQUIRED_FLINK_JOBS back at the individual stages, a required
+    name is never cancelled.
+    """
+    retired = [
+        job
+        for job in jobs
+        if job.name in SUPERSEDED_JOBS
+        and job.name not in config.required_jobs
+        and job.state not in TERMINAL_STATES
+    ]
+    if not retired:
+        return []
+    canceled = []
+    for job in retired:
+        LOGGER.warning(
+            "Canceling superseded Flink job '%s' (%s) in state %s; its stage now "
+            "runs inside 'market-pipeline-v1'",
+            job.name,
+            job.job_id,
+            job.state,
+        )
+        client.cancel_job(job.job_id)
+    for job in retired:
+        terminal = wait_for_terminal_state(client, job, config, sleep=sleep)
+        LOGGER.info(
+            "Superseded Flink job '%s' (%s) reached %s",
+            terminal.name,
+            terminal.job_id,
+            terminal.state,
+        )
+        canceled.append(terminal)
+    return canceled
+
+
 def cancel_required_flink_jobs(
     config: BootstrapConfig | None = None,
     *,
@@ -1262,10 +1324,14 @@ def cancel_required_flink_jobs(
     canceled = []
     with lock(config):
         jobs = client.list_jobs()
+        # Superseded per-stage jobs are cancelled here as well: a destructive
+        # reset flushes the topics, and any survivor would immediately start
+        # repopulating them from its own committed offsets.
+        cancellable = set(config.required_jobs) | set(SUPERSEDED_JOBS)
         active = [
             job
             for job in jobs
-            if job.name in config.required_jobs and job.state not in TERMINAL_STATES
+            if job.name in cancellable and job.state not in TERMINAL_STATES
         ]
         if not active:
             LOGGER.info("No active required Flink jobs need cancellation")
@@ -1291,7 +1357,7 @@ def cancel_required_flink_jobs(
         remaining = [
             job
             for job in client.list_jobs()
-            if job.name in config.required_jobs and job.state not in TERMINAL_STATES
+            if job.name in cancellable and job.state not in TERMINAL_STATES
         ]
         if remaining:
             raise BootstrapError(

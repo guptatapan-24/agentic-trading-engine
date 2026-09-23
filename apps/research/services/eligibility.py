@@ -1,14 +1,18 @@
 from datetime import timedelta
 from decimal import Decimal
 
-import numpy as np
 from django.utils import timezone
 
+from apps.core.lazy_imports import lazy_module
 from apps.instruments.models import BrokerContract, InstrumentProviderMapping
 
 from ..enums import MappingStatus
 from ..models import InstrumentEligibilitySnapshot, ResearchDailyBar
 
+
+# Deferred: reached from config.urls via portfolio_construction.views.
+# See apps/core/lazy_imports.py.
+np = lazy_module("numpy")
 
 D = Decimal
 

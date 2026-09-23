@@ -78,13 +78,23 @@ class RegistryIndicators(KeyedBroadcastProcessFunction):
                 source_key,source_event,bar["window_end"]),separators=(",",":"))
 
 
-def main():
-    env=environment("indicator-computation-v2")
+JOB_NAME = "indicator-computation-v2"
+
+
+def build(env):
+    """Attach this stage to ``env``. No environment(), no execute() -- so the
+    stage can share one job graph with the rest of the market pipeline."""
     bars=source(env,"market.bars.v1","indicator-computation-v2").key_by(
         lambda value:f"{json.loads(value)['payload']['instrument_id']}:{json.loads(value)['payload']['interval']}")
     registry=source(env,"strategy.inputs.v1","indicator-registry-v1",starting_offsets="earliest").broadcast(REQUIREMENTS)
     values=bars.connect(registry).process(RegistryIndicators(),output_type=Types.STRING()).uid("registry-indicators-v2")
-    sink(values,"market.indicators.v1","indicator-sink-v2");env.execute("indicator-computation-v2")
+    sink(values,"market.indicators.v1","indicator-sink-v2")
+
+
+def main():
+    env = environment(JOB_NAME)
+    build(env)
+    env.execute(JOB_NAME)
 
 
 if __name__=="__main__":main()
