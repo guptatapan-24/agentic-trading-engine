@@ -53,6 +53,22 @@ def normalize_broker_adapter(value: object) -> str:
     return adapter
 
 
+# The entrypoint gates x11vnc/websockify on GATEWAY_REMOTE_DESKTOP_ENABLED with
+# this exact truthy set and exports the normalized result as
+# GATEWAY_REMOTE_DESKTOP. Readiness has to agree with that decision, or it waits
+# forever on viewer ports nothing was ever going to open.
+REMOTE_DESKTOP_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def remote_desktop_enabled(environment: dict) -> bool:
+    """Resolve whether the noVNC viewer pair is supposed to be running."""
+    for name in ("GATEWAY_REMOTE_DESKTOP", "GATEWAY_REMOTE_DESKTOP_ENABLED"):
+        value = environment.get(name)
+        if value is not None and str(value).strip():
+            return str(value).strip().casefold() in REMOTE_DESKTOP_TRUTHY
+    return False
+
+
 def normalize_vnc_password(value: object) -> str:
     """Return the exact eight ASCII bytes used by classic VNC authentication."""
     password = "" if value is None else str(value)

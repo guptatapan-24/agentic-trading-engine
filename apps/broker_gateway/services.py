@@ -47,6 +47,14 @@ def gateway_environment(session, username, password, gateway_token, novnc_passwo
         "IBC_TRADING_MODE": session.mode,
         "GATEWAY_SERVICE_TOKEN": gateway_token,
         "NOVNC_PASSWORD": normalize_vnc_password(novnc_password),
+        # Managed sessions are exactly the ones a human logs into through the
+        # browser: the Backend proxies the child's noVNC at
+        # /api/v1/broker-sessions/<uuid>/novnc/ and a LIVE session parks in
+        # WAITING_FOR_2FA until someone completes the dialog there. The child
+        # entrypoint defaults this to false so unattended stacks skip the
+        # ~64MB x11vnc + websockify pair, which would leave that proxy with
+        # nothing to reach, so managed children must opt in explicitly.
+        "GATEWAY_REMOTE_DESKTOP_ENABLED": "true",
         "BROKER_ADAPTER": "ib_async",
         "PORT": "8080",
         "GATEWAY_CONTRACT_SEARCH_MAX_RESULTS": str(settings.GATEWAY_CONTRACT_SEARCH_MAX_RESULTS),
@@ -434,11 +442,18 @@ def provision_session(session_id, *, qch_client=None, sleep=time.sleep):
         # ownership of the expected child name.
         BrokerGatewaySessionSecret.objects.filter(session_id=session_id).delete()
         deadline = time.monotonic() + max(0, float(settings.BROKER_SESSION_START_TIMEOUT_SECONDS))
+        # `existing` is the create/lookup result and goes stale the moment the
+        # child starts moving. Reusing it for the whole wait hides a child that
+        # exits during startup behind STARTING until the timeout expires, so
+        # only the first pass trusts it and every later pass re-resolves the
+        # container from QCH and lets the EXITED branch fire.
+        container = existing
         while True:
-            session = inspect_gateway_session(session, qch_client=qch, container=existing, synchronize=False)
+            session = inspect_gateway_session(session, qch_client=qch, container=container, synchronize=False)
             if session.status not in {session.Status.STARTING} or time.monotonic() >= deadline:
                 return session.status
             sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            container = None
     except QCHError as exc:
         record_provision_failure(session_id, exc, final=not exc.retryable)
         if exc.retryable:

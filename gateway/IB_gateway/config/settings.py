@@ -3,7 +3,7 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 from gateway_service.modes import normalize_trading_mode, tws_port_for_mode
-from runtime_config import normalize_broker_adapter
+from runtime_config import normalize_broker_adapter, remote_desktop_enabled
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -38,6 +38,7 @@ GATEWAY_SERVICE_TOKEN = required_environment("GATEWAY_SERVICE_TOKEN")
 IBC_TRADING_MODE = normalize_trading_mode(os.getenv("IBC_TRADING_MODE", "paper"))
 IBKR_CLIENT_ID = int(os.getenv("IBKR_CLIENT_ID", "17"))
 BROKER_ADAPTER = normalize_broker_adapter(os.getenv("BROKER_ADAPTER", "ib_async"))
+GATEWAY_REMOTE_DESKTOP_ENABLED = remote_desktop_enabled(os.environ)
 TWS_PORT = tws_port_for_mode(IBC_TRADING_MODE)
 IBKR_MARKET_DATA_TYPE = os.getenv(
     "IBKR_MARKET_DATA_TYPE",

@@ -64,8 +64,56 @@ def validate_expected_major(installed_major: str, expected_major: str | None) ->
     return installed_major
 
 
-def configure_ibc_layout(install_root: Path, tws_root: Path, version_file: Path) -> str:
+def _is_java_home(candidate: Path) -> bool:
+    executable = candidate / "bin" / "java"
+    return executable.is_file() and os.access(executable, os.X_OK)
+
+
+def resolve_install4j_jre(install_dir: Path, shared_jre_root: Path) -> Path:
+    """Return a JRE the install4j launcher can actually execute.
+
+    The IB Gateway installer records the JRE it used in `.install4j/inst_jre.cfg`
+    as a path inside its own extraction directory (`/tmp/ibgateway.sh.<pid>.dir`),
+    which no longer exists once the installer has exited. Whether that matters
+    depends on the build the moving `stable` URL happens to serve: 1045 also
+    registered a shared JRE under /opt/i4j_jres and the launcher fell back to it,
+    while 1050 bundled its JRE into the installation directory and left nothing
+    to fall back to, so every launch died with "No java executable found".
+    """
+    configured = install_dir / ".install4j" / "inst_jre.cfg"
+    try:
+        recorded = Path(configured.read_text(encoding="utf-8").strip())
+    except OSError:
+        recorded = None
+    for candidate in (recorded, install_dir / "jre"):
+        if candidate is not None and _is_java_home(candidate):
+            return candidate
+    if shared_jre_root.is_dir():
+        for candidate in sorted(shared_jre_root.iterdir()):
+            if _is_java_home(candidate):
+                return candidate
+    raise GatewayVersionError(
+        f"no usable JRE was found for the IB Gateway installation at {install_dir}"
+    )
+
+
+def repair_install4j_jre(install_dir: Path, shared_jre_root: Path) -> Path:
+    """Point `inst_jre.cfg` at a JRE that exists, failing loudly when none does."""
+    jre = resolve_install4j_jre(install_dir, shared_jre_root)
+    configured = install_dir / ".install4j" / "inst_jre.cfg"
+    configured.parent.mkdir(parents=True, exist_ok=True)
+    configured.write_text(str(jre) + "\n", encoding="utf-8")
+    return jre
+
+
+def configure_ibc_layout(
+    install_root: Path,
+    tws_root: Path,
+    version_file: Path,
+    shared_jre_root: Path = Path("/opt/i4j_jres"),
+) -> str:
     installation = detect_installed_gateway(install_root)
+    repair_install4j_jre(installation.directory, shared_jre_root)
     target_parent = tws_root / "ibgateway"
     target_parent.mkdir(parents=True, exist_ok=True)
     target = target_parent / installation.major
@@ -92,8 +140,10 @@ def verify_ibc_layout(
     tws_root: Path,
     version_file: Path,
     expected_major: str | None = None,
+    shared_jre_root: Path = Path("/opt/i4j_jres"),
 ) -> str:
     installation = detect_installed_gateway(install_root)
+    resolve_install4j_jre(installation.directory, shared_jre_root)
     try:
         recorded = version_file.read_text(encoding="ascii").strip()
     except OSError as exc:

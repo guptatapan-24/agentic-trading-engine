@@ -77,8 +77,8 @@ services:
         taskmanager.memory.framework.off-heap.size: 256m
         parallelism.default: 1
   paper-ibkr-gateway:
-    # Built from gateway/IB_gateway; the published options-20260919 tag predates
-    # the mode-driven market-data change and needs republishing.
+    # Built from gateway/IB_gateway. The published options-20260923.3 tag matches
+    # this tree; override OPTIONS_GATEWAY_IMAGE to run it instead of a local build.
     image: ${OPTIONS_GATEWAY_IMAGE:-finflock-ib-gateway:options-local}
     platform: linux/amd64
     environment:
@@ -109,6 +109,18 @@ services:
       GATEWAY_REMOTE_DESKTOP_ENABLED: "false"
     ports: ["127.0.0.1:18082:8080"]
     volumes: ["options_gateway:/data"]
+    # The image's own HEALTHCHECK is /healthz, which is liveness: it stays green
+    # while IB Gateway is crash-looping or still waiting to log in, so gating the
+    # backend on it starts a stack that cannot trade. /readyz is the trading
+    # gate -- gunicorn and nginx up, IB Gateway running, the TWS API port
+    # listening, and the broker CONNECTED and reconciled. start_period covers
+    # IBC's login, during which failures do not count against the container.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 300s
   backend:
     image: finflock-trading-engine:options-local
     platform: linux/amd64
@@ -155,7 +167,7 @@ services:
       kafka: {condition: service_started}
       flink-jobmanager: {condition: service_started}
       flink-taskmanager: {condition: service_started}
-      paper-ibkr-gateway: {condition: service_started}
+      paper-ibkr-gateway: {condition: service_healthy}
     ports: ["127.0.0.1:18000:8000"]
 volumes:
   options_kafka:

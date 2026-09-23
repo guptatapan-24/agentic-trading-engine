@@ -2,6 +2,14 @@ FROM python:3.12-slim
 
 ARG TARGETARCH
 ARG IBC_VERSION=3.23.0
+# IBKR serves only a moving `stable` URL here, so the major this resolves to
+# changes under us: two builds of one commit picked up different majors, and
+# the newer one bundled its JRE somewhere the previous layout did not, leaving
+# the install4j launcher pointing into the installer's deleted temp directory.
+# The install step below normalizes whatever layout the build produces, and the
+# verify + `java -version` that follow fail the build rather than publish an
+# image whose launcher cannot find a JRE. Nothing here may name a major: that
+# is detected at build and launch time, and a test asserts its absence.
 ARG IB_GATEWAY_INSTALLER_URL=https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh
 ARG OCI_SOURCE=https://github.com/rachitm0897/trading-engine
 ARG OCI_VERSION=unspecified
@@ -40,6 +48,8 @@ RUN useradd -m -u 1000 ibgateway && mkdir -p /opt/ibc /opt/ibgateway /data /run/
     curl -fsSL "$IB_GATEWAY_INSTALLER_URL" -o /tmp/ibgateway.sh && chmod +x /tmp/ibgateway.sh && \
     /tmp/ibgateway.sh -q -dir /opt/ibgateway && rm /tmp/ibgateway.sh && \
     /usr/local/bin/ibgateway-version install && \
+    /usr/local/bin/ibgateway-version verify && \
+    "$(cat /opt/ibgateway/.install4j/inst_jre.cfg)/bin/java" -version && \
     chown -R ibgateway:ibgateway /home/ibgateway /opt/ibc /opt/ibgateway /data
 WORKDIR /app
 COPY requirements.txt .

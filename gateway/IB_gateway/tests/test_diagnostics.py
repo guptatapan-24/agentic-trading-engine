@@ -143,6 +143,41 @@ def test_live_2fa_wait_is_not_ready_but_liveness_stays_healthy(client, monkeypat
 
 def test_unavailable_internal_port_is_not_ready(client, monkeypatch):
     ports = diagnostic_snapshot()["internal_ports"]
+    ports["8001"] = False
+    monkeypatch.setattr(
+        views, "collect_gateway_diagnostics", lambda: diagnostic_snapshot(internal_ports=ports)
+    )
+
+    result = client.get("/readyz")
+
+    assert result.status_code == 503
+    assert result.json()["error"]["details"] == {
+        "status": "internal_services_unavailable",
+        "fatal": False,
+        "unavailable_ports": ["8001"],
+    }
+
+
+@override_settings(GATEWAY_REMOTE_DESKTOP_ENABLED=False)
+def test_stopped_novnc_viewer_does_not_block_readiness_when_it_is_disabled(client, monkeypatch):
+    """The unattended default: x11vnc and websockify are never started."""
+    ports = diagnostic_snapshot()["internal_ports"]
+    ports["5900"] = False
+    ports["6080"] = False
+    monkeypatch.setattr(
+        views, "collect_gateway_diagnostics", lambda: diagnostic_snapshot(internal_ports=ports)
+    )
+
+    result = client.get("/readyz")
+
+    assert result.status_code == 200
+    assert result.json()["data"]["status"] == "ready"
+
+
+@override_settings(GATEWAY_REMOTE_DESKTOP_ENABLED=True)
+def test_stopped_novnc_viewer_blocks_readiness_when_it_is_enabled(client, monkeypatch):
+    """A managed session proxies noVNC for login, so a dead viewer is not ready."""
+    ports = diagnostic_snapshot()["internal_ports"]
     ports["6080"] = False
     monkeypatch.setattr(
         views, "collect_gateway_diagnostics", lambda: diagnostic_snapshot(internal_ports=ports)
@@ -156,6 +191,25 @@ def test_unavailable_internal_port_is_not_ready(client, monkeypatch):
         "fatal": False,
         "unavailable_ports": ["6080"],
     }
+
+
+@override_settings(GATEWAY_REMOTE_DESKTOP_ENABLED=False)
+def test_readiness_still_requires_a_connected_reconciled_broker(client, monkeypatch):
+    """Readiness is the trading gate /healthz deliberately is not."""
+    monkeypatch.setattr(
+        views,
+        "collect_gateway_diagnostics",
+        lambda: diagnostic_snapshot(broker_connection_state="CONNECTING"),
+    )
+    assert client.get("/readyz").status_code == 503
+    assert client.get("/healthz").status_code == 200
+
+    monkeypatch.setattr(
+        views,
+        "collect_gateway_diagnostics",
+        lambda: diagnostic_snapshot(broker_reconciled=False),
+    )
+    assert client.get("/readyz").json()["error"]["details"]["status"] == "broker_reconciling"
 
 
 @override_settings(BROKER_ADAPTER="mock", IBC_TRADING_MODE="paper")

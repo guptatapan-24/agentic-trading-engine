@@ -280,10 +280,19 @@ Local backend: `http://127.0.0.1:18000`. Gateway/noVNC:
 The deployment Dockerfile retains `COPY .env.example .env`.
 
 The published gateway image is
-`docker.io/rachitm4555/trading-engine-ib-gateway:options-20260919`, pinned in
+`docker.io/rachitm4555/trading-engine-ib-gateway:options-20260923.3`, pinned in
 `.env.example` to
-`sha256:af262c202688a69e6d0d0e42d9229798ca9e4e40c3bc8edf8848cbfe564d3dbb`.
+`sha256:525529f92ec2accd919ab47906fa4612ca30a9c560009f053944329c4d3529c6`.
 Its build context and tests are in `gateway/IB_gateway`.
+
+Verify a republished digest by running it, not by trusting the build. IBKR
+serves only a moving `stable` installer URL, so two builds of the same commit
+picked up IB Gateway 1045 and 1050, and the 1050 build left the install4j
+launcher pointing at the installer's deleted temp directory. IB Gateway then
+crash-looped while `/healthz` — which only proves the Django process is up —
+still reported the container healthy. The build now runs `ibgateway-version
+verify` and executes `java -version` through the recorded path, so that failure
+stops the build instead of reaching a registry.
 
 ## Validation on 2026-09-19
 

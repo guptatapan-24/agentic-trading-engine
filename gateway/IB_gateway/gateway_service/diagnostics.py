@@ -14,7 +14,14 @@ from .models import GatewayEvent, GatewayHealthSnapshot, GatewaySession
 from .modes import tws_port_for_mode
 
 
-INTERNAL_PORTS = (5900, 6080, 8001, 8080)
+# 8001 is gunicorn and 8080 is the nginx front door: without them the gateway
+# serves nothing. 5900 (x11vnc) and 6080 (websockify) exist only so a human
+# can watch the IB Gateway window, and the entrypoint leaves them stopped
+# unless remote desktop is enabled, so requiring them unconditionally pinned
+# /readyz at 503 forever in exactly the unattended runs it is meant to gate.
+REQUIRED_INTERNAL_PORTS = (8001, 8080)
+REMOTE_DESKTOP_PORTS = (5900, 6080)
+INTERNAL_PORTS = tuple(sorted(REMOTE_DESKTOP_PORTS + REQUIRED_INTERNAL_PORTS))
 KNOWN_BROKER_STATES = {"CONNECTING", "CONNECTED", "DISCONNECTED"}
 SENSITIVE_ENVIRONMENT_NAME = re.compile(
     r"(?:PASSWORD|PASSWD|TOKEN|SECRET|CREDENTIAL|AUTH|COOKIE|SESSION|USERNAME|LOGIN)", re.I
@@ -137,11 +144,17 @@ def collect_gateway_diagnostics() -> dict[str, object]:
     }
 
 
-def readiness_state(diagnostics: dict[str, object], adapter: str, mode: str) -> tuple[bool, str, dict]:
+def readiness_state(
+    diagnostics: dict[str, object],
+    adapter: str,
+    mode: str,
+    remote_desktop_enabled: bool = False,
+) -> tuple[bool, str, dict]:
     if not diagnostics["database_available"]:
         return False, "database_unavailable", {}
     ports = diagnostics["internal_ports"]
-    unavailable = [port for port in map(str, INTERNAL_PORTS) if not ports.get(port, False)]
+    required = REQUIRED_INTERNAL_PORTS + (REMOTE_DESKTOP_PORTS if remote_desktop_enabled else ())
+    unavailable = [port for port in map(str, sorted(required)) if not ports.get(port, False)]
     if unavailable:
         return False, "internal_services_unavailable", {"unavailable_ports": unavailable}
 

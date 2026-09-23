@@ -346,10 +346,15 @@ def test_provision_consumes_secret_builds_required_environment_and_live_waits_fo
     assert set(environment) == {
         "DJANGO_SECRET_KEY", "IB_USERNAME", "IB_PASSWORD", "IBC_TRADING_MODE",
         "GATEWAY_SERVICE_TOKEN", "NOVNC_PASSWORD", "BROKER_ADAPTER", "PORT",
+        "GATEWAY_REMOTE_DESKTOP_ENABLED",
         "GATEWAY_CONTRACT_SEARCH_MAX_RESULTS",
         "GATEWAY_IBKR_REQUEST_TIMEOUT_SEARCH_CONTRACTS_SECONDS",
         "GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS",
     }
+    # This session parks in WAITING_FOR_2FA until a human completes the dialog
+    # over the Backend's noVNC proxy, and the child gates x11vnc/websockify on
+    # this variable, defaulting it to off. Managed children must opt in.
+    assert environment["GATEWAY_REMOTE_DESKTOP_ENABLED"] == "true"
     assert environment["GATEWAY_CONTRACT_SEARCH_MAX_RESULTS"] == "12"
     assert environment["GATEWAY_IBKR_REQUEST_TIMEOUT_SEARCH_CONTRACTS_SECONDS"] == "12"
     assert environment["GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS"] == "15"

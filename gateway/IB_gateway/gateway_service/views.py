@@ -30,7 +30,8 @@ def readyz(request):
     if invalid:return invalid
     diagnostics=collect_gateway_diagnostics()
     ready,state,details=readiness_state(
-        diagnostics,settings.BROKER_ADAPTER,settings.IBC_TRADING_MODE
+        diagnostics,settings.BROKER_ADAPTER,settings.IBC_TRADING_MODE,
+        settings.GATEWAY_REMOTE_DESKTOP_ENABLED,
     )
     if ready:return response({"status":"ready"})
     return response(status=503,error={
