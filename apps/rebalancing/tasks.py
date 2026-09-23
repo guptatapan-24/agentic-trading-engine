@@ -12,7 +12,7 @@ from .services import plan_rebalance, recover_incomplete
 def _run_with_heartbeat(callback):
     role = "target_coordination"
     worker = socket.gethostname()
-    record_worker_heartbeat(role, status="RUNNING", worker=worker)
+    # No RUNNING pre-write -- see apps.execution.tasks._run_with_heartbeat.
     try:
         result = callback()
     except Exception as exc:
@@ -21,6 +21,7 @@ def _run_with_heartbeat(callback):
             status="DEGRADED",
             worker=worker,
             details={"error": str(exc)[:255]},
+            force=True,
         )
         raise
     record_worker_heartbeat(

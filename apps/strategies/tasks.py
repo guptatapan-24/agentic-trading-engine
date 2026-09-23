@@ -14,7 +14,7 @@ from .framework import StrategyActivationError, activate_instance
 def _run_with_heartbeat(callback):
     role = "strategy_evaluation"
     worker = socket.gethostname()
-    record_worker_heartbeat(role, status="RUNNING", worker=worker)
+    # No RUNNING pre-write -- see apps.execution.tasks._run_with_heartbeat.
     try:
         result = callback()
     except Exception as exc:
@@ -23,6 +23,7 @@ def _run_with_heartbeat(callback):
             status="DEGRADED",
             worker=worker,
             details={"error": str(exc)[:255]},
+            force=True,
         )
         raise
     record_worker_heartbeat(

@@ -1,9 +1,13 @@
 from dataclasses import dataclass
+import logging
 import os
 from urllib.parse import quote
 
 import requests
 from django.conf import settings
+
+
+logger = logging.getLogger(__name__)
 
 
 class QCHError(RuntimeError):
@@ -77,14 +81,36 @@ class QCHBrokerClient:
             raw=dict(row),
         )
 
-    def _request(self, method, url, **kwargs):
+    def _request(self, method, url, *, operation="request", **kwargs):
+        # Never log `headers`: it carries the bearer service token. The URL is
+        # an app-scoped identifier and is safe, and it is the one value that
+        # tells a 404 from a wrong QCH_APP_ID apart from a genuinely absent
+        # child container.
         headers = {**self.headers, **kwargs.pop("headers", {})}
         try:
             response = self.http.request(method, url, headers=headers, timeout=self.timeout, **kwargs)
         except requests.RequestException as exc:
+            logger.warning(
+                "broker_gateway stage=qch_unreachable operation=%s method=%s url=%s error=%s",
+                operation, method, url, exc.__class__.__name__,
+            )
             raise QCHError("QCH sub-container broker is unavailable", retryable=True) from exc
+        if response.status_code >= 400:
+            logger.warning(
+                "broker_gateway stage=qch_http_error operation=%s method=%s url=%s http_status=%s",
+                operation, method, url, response.status_code,
+            )
         if response.status_code == 404:
-            raise QCHNotFound("QCH child container was not found", status_code=404)
+            if operation == "list":
+                # A 404 on the collection is an addressing failure, not a
+                # verdict about any child container -- the child may be up.
+                message = (
+                    f"QCH container listing returned HTTP 404 for {url}; "
+                    "verify QCH_APP_ID and the sub-container API path"
+                )
+            else:
+                message = f"QCH child container was not found ({operation})"
+            raise QCHNotFound(message, status_code=404)
         if response.status_code == 409:
             raise QCHConflict("QCH child container name already exists", status_code=409)
         if response.status_code >= 400:
@@ -96,17 +122,37 @@ class QCHBrokerClient:
         return self._body(response)
 
     def list_containers(self):
-        body = self._request("GET", self.collection_url)
+        body = self._request("GET", self.collection_url, operation="list")
         if isinstance(body, dict):
             rows = body.get("items", body.get("containers"))
             if rows is None and (body.get("name") or body.get("container_name")):
                 rows = [body]
         else:
             rows = body
-        return [self._container(row) for row in (rows or [])]
+        containers = [self._container(row) for row in (rows or [])]
+        # Names and statuses only. A container row can echo the child's `env`,
+        # which holds the IBKR password, the gateway token and the noVNC
+        # password, so `raw` must never reach a log.
+        logger.info(
+            "broker_gateway stage=qch_listing count=%d names=%s",
+            len(containers),
+            ",".join(sorted(item.name for item in containers)) or "-",
+        )
+        return containers
 
     def find_by_name(self, name):
-        return next((item for item in self.list_containers() if item.name == name), None)
+        containers = self.list_containers()
+        match = next((item for item in containers if item.name == name), None)
+        if match is None:
+            # QCH suffixes app container names on deploy. If it does the same
+            # to sub-containers, the exact match here can never succeed, and
+            # this line is what shows that.
+            logger.warning(
+                "broker_gateway stage=qch_name_miss expected=%s available=%s",
+                name,
+                ",".join(sorted(item.name for item in containers)) or "-",
+            )
+        return match
 
     def create_container(self, *, name, image, command=None, env=None, network=None):
         for field, value in (("name", name), ("image", image)):
@@ -129,7 +175,7 @@ class QCHBrokerClient:
         if network is not None:
             payload["network"] = network
         try:
-            body = self._request("POST", self.collection_url, json=payload)
+            body = self._request("POST", self.collection_url, json=payload, operation="create")
         except QCHConflict:
             existing = self.find_by_name(name)
             if existing is None:
@@ -142,7 +188,7 @@ class QCHBrokerClient:
     def delete_container(self, container_name):
         try:
             encoded_name = quote(str(container_name), safe="")
-            self._request("DELETE", f"{self.collection_url}/{encoded_name}")
+            self._request("DELETE", f"{self.collection_url}/{encoded_name}", operation="delete")
         except QCHNotFound:
             return False
         return True

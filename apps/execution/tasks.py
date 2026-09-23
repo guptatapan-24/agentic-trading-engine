@@ -17,8 +17,10 @@ logger = logging.getLogger(__name__)
 
 def _run_with_heartbeat(role, callback):
     worker = socket.gethostname()
-    logger.info("order_execution stage=worker_task_start role=%s worker=%s", role, worker)
-    record_worker_heartbeat(role, status="RUNNING", worker=worker)
+    logger.debug("order_execution stage=worker_task_start role=%s worker=%s", role, worker)
+    # No RUNNING pre-write: at a 1s cadence it was overwritten by the HEALTHY
+    # write below microseconds later, so nothing could ever observe it, and it
+    # doubled the row's write rate. A task that hangs still ages the row out.
     try:
         result = callback()
     except Exception as exc:
@@ -27,6 +29,7 @@ def _run_with_heartbeat(role, callback):
             status="DEGRADED",
             worker=worker,
             details={"error": str(exc)[:255]},
+            force=True,
         )
         logger.exception(
             "order_execution stage=worker_task_failed role=%s worker=%s error_type=%s",
@@ -38,7 +41,7 @@ def _run_with_heartbeat(role, callback):
         worker=worker,
         details={"last_result": result},
     )
-    logger.info(
+    logger.debug(
         "order_execution stage=worker_task_completed role=%s worker=%s result=%s",
         role, worker, result,
     )

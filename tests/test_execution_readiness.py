@@ -549,3 +549,95 @@ def test_readiness_waits_for_exactly_the_jobs_bootstrap_submits():
     from scripts.ensure_flink_jobs import DEFAULT_REQUIRED_JOBS
 
     assert tuple(DEFAULT_REQUIRED_FLINK_JOBS) == tuple(DEFAULT_REQUIRED_JOBS)
+
+
+@pytest.fixture
+def coalescing_heartbeats(settings):
+    """Enable heartbeat write coalescing with a clean per-process cache.
+
+    config.test_settings pins the interval to 0 so ordinary cases always write;
+    these cases are specifically about the throttle, so they turn it on and
+    clear the module-level cache that survives the per-test database rollback.
+    """
+    from apps.execution import readiness
+
+    settings.EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS = 300
+    readiness._LAST_HEARTBEAT_WRITE.clear()
+    yield
+    readiness._LAST_HEARTBEAT_WRITE.clear()
+
+
+def heartbeat_row(role):
+    return StreamHealthMetric.objects.get(component="execution-worker", metric=role)
+
+
+def test_idle_heartbeats_are_coalesced_into_one_write(coalescing_heartbeats):
+    """An idle order-path task runs once a second but need not write that often.
+
+    Readiness only asks whether the row is fresher than
+    EXECUTION_WORKER_HEARTBEAT_STALE_SECONDS, so repeating the identical
+    "nothing to do" result inside the write interval must not touch the row.
+    """
+    role = "intent_execution"
+    idle = {"last_result": {"claimed": 0, "commands_created": 0}}
+
+    assert record_worker_heartbeat(role, worker="w1", details=idle) is not None
+    observed_at = heartbeat_row(role).observed_at
+
+    for _ in range(30):
+        assert record_worker_heartbeat(role, worker="w1", details=idle) is None
+
+    assert StreamHealthMetric.objects.filter(
+        component="execution-worker", metric=role
+    ).count() == 1
+    assert heartbeat_row(role).observed_at == observed_at
+
+
+def test_a_run_that_did_work_writes_through_the_throttle(coalescing_heartbeats):
+    """The payload carries the task's return value, so real work changes it."""
+    role = "intent_execution"
+    idle = {"last_result": {"claimed": 0, "commands_created": 0}}
+    worked = {"last_result": {"claimed": 2, "commands_created": 2}}
+
+    record_worker_heartbeat(role, worker="w1", details=idle)
+    idle_observed_at = heartbeat_row(role).observed_at
+
+    assert record_worker_heartbeat(role, worker="w1", details=worked) is not None
+    assert heartbeat_row(role).observed_at > idle_observed_at
+    assert heartbeat_row(role).value["last_result"]["claimed"] == 2
+
+
+def test_degraded_and_recovery_both_bypass_the_throttle(coalescing_heartbeats):
+    """A failing worker must surface immediately, and so must its recovery."""
+    role = "broker_commands"
+    idle = {"last_result": {"claimed": 0}}
+
+    record_worker_heartbeat(role, worker="w1", details=idle)
+
+    record_worker_heartbeat(
+        role, status="DEGRADED", worker="w1", details={"error": "gateway down"}, force=True
+    )
+    assert heartbeat_row(role).status == "DEGRADED"
+
+    # Same idle payload as the first call, but the last write was DEGRADED, so
+    # this is a status transition rather than a repeat and must land.
+    assert record_worker_heartbeat(role, worker="w1", details=idle) is not None
+    assert heartbeat_row(role).status == "HEALTHY"
+
+
+def test_shipped_heartbeat_write_interval_stays_under_the_staleness_window():
+    """The shipped write interval must leave margin under the staleness window.
+
+    config.test_settings pins the interval to 0, so the `settings` fixture would
+    make this pass for the wrong reason. Read what config.settings itself
+    computes: if coalescing is ever configured to write less often than
+    readiness tolerates, an idle-but-healthy worker reads as absent and the
+    stack stops trading.
+    """
+    import config.settings as production_settings
+
+    assert 0 < production_settings.EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS
+    assert (
+        production_settings.EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS
+        < production_settings.EXECUTION_WORKER_HEARTBEAT_STALE_SECONDS
+    )

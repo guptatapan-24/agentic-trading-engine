@@ -1,3 +1,4 @@
+import logging
 import re
 import secrets
 import time
@@ -23,6 +24,8 @@ from .models import (
 from .qch import QCHBrokerClient, QCHError
 from .vnc import normalize_vnc_password
 
+
+logger = logging.getLogger(__name__)
 
 CONTAINER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,127}$")
 RUNNING_CONTAINER_STATES = {"RUNNING", "STARTED", "UP", "HEALTHY"}
@@ -107,7 +110,14 @@ def _adopt_container(session_id, container):
         if session.status in {session.Status.STOPPING, session.Status.DELETED}:
             return session
         if container.name != session.child_container_name:
-            raise QCHError("QCH returned a child container with an unexpected name")
+            logger.error(
+                "broker_gateway stage=qch_adopt_name_mismatch session_id=%s expected=%s returned=%s",
+                session.pk, session.child_container_name, container.name,
+            )
+            raise QCHError(
+                f"QCH returned a child container named {container.name!r} "
+                f"but {session.child_container_name!r} was requested"
+            )
         session.child_container_id = container.id or session.child_container_id or container.name
         session.internal_base_url = f"http://{session.child_container_name}:8080/api/v1"
         session.last_qch_state = _container_state(container)
@@ -289,10 +299,20 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
     if container is None:
         container = qch.find_by_name(session.child_container_name)
     if container is None:
+        logger.error(
+            "broker_gateway stage=qch_child_missing session_id=%s expected=%s",
+            session.pk, session.child_container_name,
+        )
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
             if locked.status not in {locked.Status.STOPPING, locked.Status.DELETED}:
-                locked.mark_checked(status=locked.Status.ERROR, error="QCH child container is missing")
+                locked.mark_checked(
+                    status=locked.Status.ERROR,
+                    error=(
+                        "QCH listed no child container named "
+                        f"{session.child_container_name!r}"
+                    ),
+                )
                 locked.commands_enabled = False
                 locked.lifecycle_version += 1
                 locked.save(update_fields=[
@@ -320,7 +340,15 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
             timeout=float(settings.BROKER_SESSION_HEALTH_TIMEOUT_SECONDS),
         )
         public_health.raise_for_status()
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        # The child exists in QCH but the Backend cannot reach it by container
+        # name. That is almost always a shared-network problem
+        # (QCH_SUBCONTAINER_NETWORK) rather than a slow start, and without this
+        # line it is indistinguishable from an ordinary STARTING poll.
+        logger.warning(
+            "broker_gateway stage=child_health_unreachable session_id=%s host=%s error=%s detail=%s",
+            session.pk, session.child_container_name, exc.__class__.__name__, exc,
+        )
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
             locked.mark_checked(status=locked.Status.STARTING, qch_state=_container_state(container))

@@ -92,6 +92,25 @@ LOGGING = {
             "level": "INFO",
             "propagate": False,
         },
+        # The managed-session path used to fail silently: a QCH addressing
+        # error, a name mismatch and a genuinely absent child all surfaced only
+        # as status=ERROR in a Celery result. These three carry the values that
+        # tell them apart.
+        "apps.broker_gateway.qch": {
+            "handlers": ["order_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "apps.broker_gateway.services": {
+            "handlers": ["order_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "apps.broker_gateway.tasks": {
+            "handlers": ["order_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
         "apps.broker_gateway.sync": {
             "handlers": ["order_console"],
             "level": "INFO",
@@ -107,6 +126,44 @@ LOGGING = {
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/1")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/2")
+
+# The beat schedule below fires roughly five tasks a second at idle, and with
+# CELERY_RESULT_BACKEND=django-db every one of them wrote a row into
+# django_celery_results_taskresult -- around 450k inserts a day, plus the daily
+# mass delete celery.backend_cleanup does to expire them. Nothing in this
+# codebase ever constructs an AsyncResult or reads a stored result, so that
+# table was pure write amplification on the same Postgres the trading path
+# uses. Ignoring results drops the inserts; storing errors anyway keeps the
+# failure rows, which are the only ones that were ever worth having.
+CELERY_TASK_IGNORE_RESULT = os.getenv("CELERY_TASK_IGNORE_RESULT", "true").lower() == "true"
+CELERY_TASK_STORE_ERRORS_EVEN_IF_IGNORED = True
+CELERY_RESULT_EXPIRES = int(os.getenv("CELERY_RESULT_EXPIRES_SECONDS", "86400"))
+# No Flower, no app.control.inspect and no app.events consumer anywhere in the
+# tree, so the worker event stream had no reader. Emitting it cost every worker
+# a fanout publish per task on the Redis broker.
+CELERY_WORKER_SEND_TASK_EVENTS = False
+CELERY_TASK_SEND_SENT_EVENT = False
+
+# Poll cadences for the beat entries below. These are the knobs to turn when a
+# deployment needs less idle churn: the order path defaults stay at 1s because
+# they sit between a fill and the next intent, the housekeeping ones do not.
+STRATEGY_EVALUATION_INTERVAL_SECONDS = float(os.getenv("STRATEGY_EVALUATION_INTERVAL_SECONDS", "1"))
+TARGET_COORDINATION_INTERVAL_SECONDS = float(os.getenv("TARGET_COORDINATION_INTERVAL_SECONDS", "1"))
+ORDER_INTENT_INTERVAL_SECONDS = float(os.getenv("ORDER_INTENT_INTERVAL_SECONDS", "1"))
+BROKER_COMMAND_DISPATCH_INTERVAL_SECONDS = float(os.getenv("BROKER_COMMAND_DISPATCH_INTERVAL_SECONDS", "1"))
+OUTBOX_PUBLISH_INTERVAL_SECONDS = float(os.getenv("OUTBOX_PUBLISH_INTERVAL_SECONDS", "2"))
+BROKER_SYNC_INTERVAL_SECONDS = float(os.getenv("BROKER_SYNC_INTERVAL_SECONDS", "5"))
+MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS = float(os.getenv("MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS", "5"))
+MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS = float(os.getenv("MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS", "15"))
+STREAM_HEALTH_INTERVAL_SECONDS = float(os.getenv("STREAM_HEALTH_INTERVAL_SECONDS", "30"))
+EXECUTION_RECOVERY_INTERVAL_SECONDS = float(os.getenv("EXECUTION_RECOVERY_INTERVAL_SECONDS", "30"))
+# How long a worker-role heartbeat row may go unwritten while the worker is
+# healthy and idle. Readiness only asks whether the row is fresher than
+# EXECUTION_WORKER_HEARTBEAT_STALE_SECONDS (30s), so writing one every second
+# oversampled it 30x. See apps.execution.readiness.record_worker_heartbeat.
+EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS = float(
+    os.getenv("EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS", "10")
+)
 STRATEGY_EVALUATION_MAX_ATTEMPTS = int(os.getenv("STRATEGY_EVALUATION_MAX_ATTEMPTS", "5"))
 STRATEGY_EVALUATION_RETRY_BASE_SECONDS = int(os.getenv("STRATEGY_EVALUATION_RETRY_BASE_SECONDS", "5"))
 STRATEGY_EVALUATION_RETRY_MAX_SECONDS = int(os.getenv("STRATEGY_EVALUATION_RETRY_MAX_SECONDS", "300"))
@@ -192,24 +249,24 @@ BROKER_COMMAND_MAX_AGE_SECONDS = int(
 )
 CELERY_BEAT_SCHEDULE = {
     "reconcile": {"task": "apps.reconciliation.tasks.run_scheduled_reconciliation", "schedule": 60.0},
-    "sync-broker": {"task": "apps.broker_gateway.tasks.sync_broker_events", "schedule": 5.0},
-    "publish-outbox": {"task": "apps.event_bus.tasks.publish_outbox_events", "schedule": 2.0},
-    "stream-health": {"task": "apps.event_bus.tasks.check_stream_health", "schedule": 30.0},
-    "restore-market-subscriptions": {"task": "apps.market_streams.tasks.restore_active_market_subscriptions", "schedule": 15.0},
+    "sync-broker": {"task": "apps.broker_gateway.tasks.sync_broker_events", "schedule": BROKER_SYNC_INTERVAL_SECONDS},
+    "publish-outbox": {"task": "apps.event_bus.tasks.publish_outbox_events", "schedule": OUTBOX_PUBLISH_INTERVAL_SECONDS},
+    "stream-health": {"task": "apps.event_bus.tasks.check_stream_health", "schedule": STREAM_HEALTH_INTERVAL_SECONDS},
+    "restore-market-subscriptions": {"task": "apps.market_streams.tasks.restore_active_market_subscriptions", "schedule": MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS},
     "warmup-timeouts": {"task": "apps.market_streams.tasks.check_warmup_timeouts", "schedule": 30.0},
-    "strategy-evaluation": {"task": "apps.strategies.tasks.execute_strategy_evaluation_jobs", "schedule": 1.0},
-    "recover-strategy-evaluation": {"task": "apps.strategies.tasks.recover_strategy_evaluation_jobs", "schedule": 30.0},
+    "strategy-evaluation": {"task": "apps.strategies.tasks.execute_strategy_evaluation_jobs", "schedule": STRATEGY_EVALUATION_INTERVAL_SECONDS},
+    "recover-strategy-evaluation": {"task": "apps.strategies.tasks.recover_strategy_evaluation_jobs", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
     "instrument-registry": {"task": "apps.instruments.tasks.publish_instrument_registry_snapshot", "schedule": 60.0},
     "recover-rebalances": {"task": "apps.rebalancing.tasks.recover_incomplete_rebalances", "schedule": 60.0},
-    "coordinate-portfolio-targets": {"task": "apps.rebalancing.tasks.coordinate_portfolio_targets", "schedule": 1.0},
-    "execute-order-intents": {"task": "apps.execution.tasks.execute_order_intents", "schedule": 1.0},
-    "recover-order-intents": {"task": "apps.execution.tasks.recover_order_intents", "schedule": 30.0},
-    "dispatch-broker-commands": {"task": "apps.execution.tasks.dispatch_broker_commands", "schedule": 1.0},
-    "recover-broker-commands": {"task": "apps.execution.tasks.recover_broker_commands", "schedule": 30.0},
+    "coordinate-portfolio-targets": {"task": "apps.rebalancing.tasks.coordinate_portfolio_targets", "schedule": TARGET_COORDINATION_INTERVAL_SECONDS},
+    "execute-order-intents": {"task": "apps.execution.tasks.execute_order_intents", "schedule": ORDER_INTENT_INTERVAL_SECONDS},
+    "recover-order-intents": {"task": "apps.execution.tasks.recover_order_intents", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
+    "dispatch-broker-commands": {"task": "apps.execution.tasks.dispatch_broker_commands", "schedule": BROKER_COMMAND_DISPATCH_INTERVAL_SECONDS},
+    "recover-broker-commands": {"task": "apps.execution.tasks.recover_broker_commands", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
     "sync-finnhub-history": {"task": "apps.market_data.tasks.sync_active_finnhub_universes", "schedule": 21600.0},
     "check-finnhub-history": {"task": "apps.market_data.tasks.check_finnhub_history_staleness", "schedule": 21600.0},
     "verify-finnhub-mappings": {"task": "apps.market_data.tasks.verify_pending_finnhub_mappings", "schedule": 21600.0},
-    "monitor-market-data-providers": {"task": "apps.market_streams.tasks.monitor_market_data_providers", "schedule": 5.0},
+    "monitor-market-data-providers": {"task": "apps.market_streams.tasks.monitor_market_data_providers", "schedule": MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS},
     "compact-operational-records": {"task": "apps.event_bus.tasks.compact_operational_records", "schedule": 86400.0},
     "research-universe-mapping": {"task": "apps.research.tasks.refresh_universe_mapping", "schedule": 86400.0},
     "research-daily-refresh": {"task": "apps.research.tasks.refresh_research_pipeline", "schedule": 86400.0},

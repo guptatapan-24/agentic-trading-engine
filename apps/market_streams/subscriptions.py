@@ -110,7 +110,7 @@ def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,
                 return subscription
             if not force and subscription.state in {"SUBSCRIBING","ACTIVE"} and subscription.gateway_connection_generation==generation:
                 subscription.save(update_fields=["conid","consumer_count","required_history_bars","updated_at"])
-                logger.info(
+                logger.debug(
                     "manual_quote stage=subscription_reused subscription_id=%s session_id=%s instrument_id=%s state=%s provider=%s last_event_at=%s last_error=%s",
                     subscription.pk, gateway_session.pk if gateway_session else "", instrument.pk,
                     subscription.state, subscription.active_provider,
@@ -188,9 +188,23 @@ def restore_market_subscriptions(gateway=None,gateway_session=None):
     pairs.update(leases.values_list("instrument_id","timeframe"))
     pairs.update(subscriptions.values_list("instrument_id","timeframe"))
     from apps.instruments.models import Instrument
+    # This runs every MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS over every
+    # (instrument, timeframe) the session knows about. Fetching the instrument
+    # and its subscription one pair at a time made that 2 queries per pair per
+    # pass; an options run with a few hundred legs turned a housekeeping task
+    # into the busiest reader on the database. Both are one query now.
+    # (gateway_session, instrument, timeframe) is unique, so the map below is
+    # exactly what the per-pair .first() returned.
+    instruments=Instrument.objects.select_related("broker_contract").in_bulk(
+        {instrument_id for instrument_id,_ in pairs})
+    existing={
+        (item.instrument_id,item.timeframe):item
+        for item in MarketDataSubscription.objects.filter(gateway_session=gateway_session)
+    }
     for instrument_id,timeframe in pairs:
-        instrument=Instrument.objects.select_related("broker_contract").get(pk=instrument_id)
-        current=MarketDataSubscription.objects.filter(gateway_session=gateway_session,instrument=instrument,timeframe=timeframe).first()
+        instrument=instruments.get(instrument_id)
+        if instrument is None:continue
+        current=existing.get((instrument_id,timeframe))
         if current and current.active_provider=="FINNHUB" and current.consumer_count:
             continue
         force=bool(current and current.consumer_count and current.gateway_connection_generation!=generation)

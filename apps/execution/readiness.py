@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone as datetime_timezone
+from time import monotonic
 from typing import Any, Callable
 
 import requests
@@ -107,25 +109,64 @@ def _heartbeat_signal(metric, *, stale_seconds: int, now):
     }
 
 
+# Per-process record of the last heartbeat this process actually wrote, keyed by
+# role: (monotonic timestamp, status, serialized value). The order-path beat
+# entries run once a second, and readiness only asks whether the row is fresher
+# than EXECUTION_WORKER_HEARTBEAT_STALE_SECONDS -- 30s by default. Writing every
+# second oversampled that window 30x, and every write was an update_or_create,
+# so a SELECT plus an UPDATE on the same Postgres the trading path uses.
+_LAST_HEARTBEAT_WRITE: dict[str, tuple[float, str, str]] = {}
+
+
+def _heartbeat_signature(value: dict[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
 def record_worker_heartbeat(
     role: str,
     *,
     status: str = "HEALTHY",
     worker: str = "",
     details: dict[str, Any] | None = None,
+    force: bool = False,
 ):
-    """Record proof that the worker consuming a required execution queue ran."""
+    """Record proof that the worker consuming a required execution queue ran.
+
+    Writes are coalesced while the worker is healthy, idle and reporting an
+    unchanged result. Because the payload carries the task's own return value,
+    any run that did real work changes the signature and writes immediately --
+    the throttle only ever swallows the identical "nothing to do" heartbeats.
+    Anything that is not a clean HEALTHY-to-HEALTHY repeat bypasses it, so a
+    DEGRADED transition and its recovery both land on the first attempt.
+    """
     normalized = str(role or "").strip().lower()
     if normalized not in REQUIRED_WORKER_ROLES:
         raise ValueError(f"Unknown execution worker role: {role}")
     value = {"worker": str(worker or "")}
     if details:
         value.update(details)
+    normalized_status = str(status or "UNKNOWN").upper()
+    signature = _heartbeat_signature(value)
+    interval = float(
+        getattr(settings, "EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS", 10)
+    )
+    previous = _LAST_HEARTBEAT_WRITE.get(normalized)
+    if (
+        not force
+        and interval > 0
+        and previous is not None
+        and normalized_status == "HEALTHY"
+        and previous[1] == "HEALTHY"
+        and previous[2] == signature
+        and (monotonic() - previous[0]) < interval
+    ):
+        return None
     metric, _ = StreamHealthMetric.objects.update_or_create(
         component="execution-worker",
         metric=normalized,
-        defaults={"status": str(status or "UNKNOWN").upper(), "value": value},
+        defaults={"status": normalized_status, "value": value},
     )
+    _LAST_HEARTBEAT_WRITE[normalized] = (monotonic(), normalized_status, signature)
     return metric
 
 

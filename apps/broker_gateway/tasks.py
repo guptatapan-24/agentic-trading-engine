@@ -1,3 +1,5 @@
+import logging
+
 from celery import shared_task
 
 from datetime import timedelta
@@ -18,6 +20,9 @@ from .services import (
     record_provision_failure,
     synchronize_local_paper_gateway,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task(bind=True, max_retries=2, default_retry_delay=5)
@@ -84,6 +89,10 @@ def monitor_broker_sessions():
         try:
             results[str(session.pk)] = inspect_gateway_session(session).status
         except Exception as exc:
+            logger.exception(
+                "broker_gateway stage=session_inspect_failed session_id=%s container=%s",
+                session.pk, session.child_container_name,
+            )
             BrokerGatewaySession.objects.filter(pk=session.pk).update(
                 status=BrokerGatewaySession.Status.ERROR,
                 commands_enabled=False,
