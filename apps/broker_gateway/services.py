@@ -74,6 +74,27 @@ def _container_state(container):
     return {"id": container.id, "name": container.name, "status": container.status}
 
 
+def _child_answers_healthz(session):
+    """Ask the child directly whether it is alive.
+
+    QCH's listing is the only thing that can assert a child is absent, and it
+    has been observed both returning HTTP 404 and returning HTTP 200 with an
+    empty list while a child was running. Docker DNS resolves the child by
+    container name without going through QCH at all, so the child's own
+    /healthz is an independent second opinion on the one question the listing
+    is being trusted to answer.
+    """
+    try:
+        response = requests.get(
+            f"http://{session.child_container_name}:8080/healthz",
+            timeout=float(settings.BROKER_SESSION_HEALTH_TIMEOUT_SECONDS),
+        )
+        response.raise_for_status()
+    except requests.RequestException:
+        return False
+    return True
+
+
 def _log_child_diagnostics(session, client):
     """Explain a child that is up but not connected, from its own diagnostics.
 
@@ -331,8 +352,20 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
     if container is None:
         container = qch.find_by_name(session.child_container_name)
     if container is None:
+        if _child_answers_healthz(session):
+            # The listing and the running container disagree. The container
+            # wins: it answered on its own port.
+            logger.error(
+                "broker_gateway stage=qch_listing_contradicted session_id=%s container=%s",
+                session.pk, session.child_container_name,
+            )
+            raise QCHError(
+                f"QCH listed no child container named {session.child_container_name!r}, "
+                "but that container answered /healthz; refusing to act on the listing",
+                retryable=True,
+            )
         logger.error(
-            "broker_gateway stage=qch_child_missing session_id=%s expected=%s",
+            "broker_gateway stage=qch_child_missing session_id=%s expected=%s healthz=unreachable",
             session.pk, session.child_container_name,
         )
         with transaction.atomic():
@@ -342,7 +375,7 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
                     status=locked.Status.ERROR,
                     error=(
                         "QCH listed no child container named "
-                        f"{session.child_container_name!r}"
+                        f"{session.child_container_name!r}, and it did not answer /healthz"
                     ),
                 )
                 locked.commands_enabled = False

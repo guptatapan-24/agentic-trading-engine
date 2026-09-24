@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import requests
 import responses
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
@@ -901,15 +902,43 @@ def test_a_non_retryable_qch_failure_still_marks_the_session_errored(monkeypatch
     assert result[str(session.pk)] == BrokerGatewaySession.Status.ERROR
 
 
-def test_only_a_successful_listing_may_conclude_the_child_is_missing(monkeypatch):
-    session = make_session("Absent", status=BrokerGatewaySession.Status.CONNECTED)
-    qch = FakeQCH(existing=None)
+def test_a_child_that_answers_healthz_outvotes_an_empty_qch_listing(monkeypatch):
+    """QCH also returns HTTP 200 with an empty list while a child is running.
 
-    locked = inspect_gateway_session(session, qch_client=qch)
+    That is a "successful" listing, so the absence rule alone would trust it.
+    The container answering on its own port is the stronger evidence, and it
+    does not travel through the API that is misbehaving.
+    """
+    session = make_session("Contradicted", status=BrokerGatewaySession.Status.CONNECTED)
+    monkeypatch.setattr(
+        "apps.broker_gateway.services.requests.get",
+        lambda *args, **kwargs: HealthyResponse(),
+    )
+
+    with pytest.raises(QCHError) as contradiction:
+        inspect_gateway_session(session, qch_client=FakeQCH(existing=None))
+
+    assert contradiction.value.retryable is True
+    assert "answered /healthz" in str(contradiction.value)
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.CONNECTED
+    assert session.commands_enabled is True
+
+
+def test_an_empty_listing_and_an_unreachable_child_together_mean_missing(monkeypatch):
+    session = make_session("Absent", status=BrokerGatewaySession.Status.CONNECTED)
+
+    def unreachable(*args, **kwargs):
+        raise requests.ConnectionError("no such host")
+
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", unreachable)
+
+    locked = inspect_gateway_session(session, qch_client=FakeQCH(existing=None))
 
     assert locked.status == BrokerGatewaySession.Status.ERROR
     assert locked.commands_enabled is False
     assert session.child_container_name in locked.last_error
+    assert "did not answer /healthz" in locked.last_error
 
 
 def test_a_collection_404_is_retryable_while_a_container_404_is_not():
