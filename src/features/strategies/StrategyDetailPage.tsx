@@ -117,7 +117,9 @@ export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
     .map(([name, weight]) => `${name.replaceAll('_', ' ')} ${formatNumber(weight)}%`)
     .join(' · ')
   const provider = option.selection_provider || 'IBKR'
+  const holding = Number(strategy.attributed_quantity || 0) !== 0
   return <TerminalPanel id="option-execution" title="Automatic option execution" description={`RPS entry, TQS structure selection and hold-to-expiry exits; chain, quotes and execution on ${provider}`} className="detail-wide">
+    {!holding && option.last_entry_check && <OptionEntryDecision check={option.last_entry_check} option={option} parameters={strategy.parameters || {}} />}
     <dl className="detail-list columns">
       <div><dt>Status</dt><dd><StatusBadge status={option.status} />{option.readiness_reason && <small>{option.readiness_reason}</small>}</dd></div>
       <div><dt>Selected structure</dt><dd><strong>{option.selected_strategy?.replaceAll('_', ' ') || 'Waiting for entry'}</strong></dd></div>
@@ -131,6 +133,111 @@ export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
     <OptionDecisionBreakdown option={option} scoreWeights={scoreWeights} />
     {option.legs.length ? <div className="option-leg-grid" aria-label="Selected option legs">{option.legs.map((leg) => <div key={`${leg.instrument_id}:${leg.role || leg.symbol}`}><span><StatusBadge status={leg.side || (Number(leg.quantity) < 0 ? 'SELL' : 'BUY')} /><strong>{leg.role?.replaceAll('_', ' ') || leg.symbol || `Instrument ${leg.instrument_id}`}</strong></span><code>{leg.expiration} · {leg.strike} {leg.right} · ×{leg.multiplier}</code><small>IBKR conId {leg.conid || '—'}{leg.dhan_oi !== undefined ? ` · OI ${leg.dhan_oi}` : ''}</small></div>)}</div> : <EmptyState title="No contracts selected yet" description="Exact IBKR legs are qualified only once RPS, the IV and breach gate, and the POP and EV filters have all passed." />}
   </TerminalPanel>
+}
+
+/** The entry gates in the order the backend applies them. A refusal at one
+ * gate means every later gate was never evaluated for that bar. */
+const ENTRY_GATES = [
+  {label: 'Entry window open', parameters: 'rps_market_open_time, rps_entry_delay_minutes'},
+  {label: 'Expiry inside the DTE window', parameters: 'entry_min_dte, entry_max_dte'},
+  {label: 'RPS at or above its floor', parameters: 'rps_threshold'},
+  {label: 'Liquid structure in the chain', parameters: 'minimum_open_interest, minimum_volume'},
+  {label: 'IV score and breach-probability gate', parameters: 'rps_iv_score_threshold, rps_max_upper_breach_probability, rps_max_lower_breach_probability'},
+  {label: 'Loss, POP, EV, routing and TQS', parameters: 'rps_max_entry_loss, rps_min_pop, rps_require_positive_ev, rps_tqs_threshold'},
+  {label: 'Exact IBKR contracts', parameters: ''},
+  {label: 'One entry per expiry', parameters: 'one_entry_per_expiry'},
+] as const
+
+type OptionState = NonNullable<StrategyInstance['option_execution']>
+type EntryCheck = NonNullable<OptionState['last_entry_check']>
+
+/** Index of the gate that refused, `ENTRY_GATES.length` when all passed, or
+ * null for a status this page does not know. */
+export function refusingGate(check: EntryCheck): number | null {
+  const rankings = check.selection_evidence?.rankings || []
+  switch (check.status) {
+    case 'ENTRY_WINDOW_CLOSED': return 0
+    case 'NO_EXPIRY': return 1
+    case 'MISSING_BOUNDARY':
+    case 'ENTRY_GATE_CLOSED': return 2
+    case 'NO_LIQUID_STRUCTURE':
+    case 'UNSUPPORTED_PROVIDER': return 3
+    case 'NO_ELIGIBLE_STRUCTURE': return rankings.some((row) => row.entry_signal?.entry_allowed) ? 5 : 4
+    case 'NO_IBKR_STRUCTURE': return 6
+    case 'EXPIRY_ALREADY_ENTERED': return 7
+    case 'READY':
+    case 'WAITING_FOR_OPTION_QUOTES': return ENTRY_GATES.length
+    default: return null
+  }
+}
+
+/** Refusal reasons shared by every graded candidate: when all structures fail
+ * for the same reason, that reason is the holdup. Informational notes are not
+ * blockers, so they are left out. */
+export function sharedRefusalReasons(check: EntryCheck): string[] {
+  const rankings = check.selection_evidence?.rankings || []
+  const lists = rankings.map((row) => (row.entry_signal?.reasons || []).filter((reason) => !reason.includes('informational')))
+  if (!lists.length) return []
+  return lists[0].filter((reason) => lists.every((list) => list.includes(reason)))
+}
+
+function ThresholdMetric({label, value, threshold, unmeasured}: {label: string; value?: string | number | null; threshold?: string | number | null; unmeasured: string}) {
+  const measured = value !== null && value !== undefined && value !== ''
+  const passed = measured && threshold !== null && threshold !== undefined && Number(value) >= Number(threshold)
+  return <div className="entry-threshold">
+    <span>{label}</span>
+    <strong className="mono">{measured ? formatNumber(value, 2) : '—'}<small> / floor {formatNumber(threshold ?? null, 2)}</small></strong>
+    {measured ? <StatusBadge status={passed ? 'PASSED' : 'BELOW FLOOR'} tone={passed ? 'positive' : 'critical'} /> : <small>{unmeasured}</small>}
+  </div>
+}
+
+/** Why the strategy is not trading right now, for the bar just evaluated. */
+export function OptionEntryDecision({check, option, parameters}: {check: EntryCheck; option: OptionState; parameters: Record<string, unknown>}) {
+  const refused = refusingGate(check)
+  const passedAll = refused === ENTRY_GATES.length
+  const rankings = check.selection_evidence?.rankings || []
+  const ivSignal = rankings.find((row) => row.entry_signal?.iv_score != null)?.entry_signal
+  const shared = sharedRefusalReasons(check)
+  const gate = refused !== null && !passedAll ? ENTRY_GATES[refused] : null
+  const reachedRps = refused === null || refused >= 2
+  const reachedIv = refused === null || refused >= 4
+  const headline = passedAll
+    ? 'Every entry gate passed on the latest bar'
+    : gate ? `No trade: refused at “${gate.label}”` : `No trade: ${check.status.replaceAll('_', ' ').toLowerCase()}`
+  return <section className={`entry-decision ${passedAll ? 'passed' : 'refused'}`} aria-label="Latest entry decision">
+    <header>
+      <div>
+        <StatusBadge status={check.status} tone={passedAll ? 'positive' : 'warning'} />
+        <strong>{headline}</strong>
+      </div>
+      <small>Evaluated on the bar ending {formatDateTime(check.evaluated_at)}</small>
+    </header>
+    <p className="entry-decision-reason">{shared.length ? shared.join(' · ') : check.reason}</p>
+    <div className="entry-threshold-grid">
+      <ThresholdMetric label="RPS score" value={check.entry_score as string | null} threshold={(check.entry_threshold ?? option.entry_threshold) as string | null} unmeasured={reachedRps ? 'Not measurable from causal daily inputs' : 'Not reached: an earlier gate refused'} />
+      <ThresholdMetric label="IV score" value={(ivSignal?.iv_score ?? ivSignal?.score) as string | null} threshold={(check.iv_score_threshold ?? option.iv_score_threshold) as string | null} unmeasured={reachedIv ? 'No candidate reached the IV gate' : 'Not reached: an earlier gate refused'} />
+      <div className="entry-threshold">
+        <span>IV rank / percentile (252d)</span>
+        <strong className="mono">{formatNumber((ivSignal?.iv_rank ?? check.iv_rank_252) as string | null, 2)} / {formatNumber((ivSignal?.iv_percentile ?? check.iv_percentile_252) as string | null, 2)}</strong>
+        <small>{ivSignal?.iv_rank_source || (check.chain_features_available ? 'Remote feature database' : 'Remote features unavailable')}</small>
+      </div>
+      <div className="entry-threshold">
+        <span>Spot</span>
+        <strong className="mono">{formatNumber(check.spot as string | null, 2)}</strong>
+        <small>{rankings.length ? `${rankings.length} candidate structures graded` : 'No candidates graded'}</small>
+      </div>
+    </div>
+    <ol className="entry-gates" aria-label="Entry gates in evaluation order">
+      {ENTRY_GATES.map((item, index) => {
+        const state = refused === null ? 'unknown' : index < refused ? 'passed' : index === refused ? 'refused' : 'skipped'
+        return <li key={item.label} className={`entry-gate ${state}`}>
+          <StatusBadge status={state === 'passed' ? 'PASSED' : state === 'refused' ? 'REFUSED' : state === 'skipped' ? 'NOT REACHED' : 'UNKNOWN'} tone={state === 'passed' ? 'positive' : state === 'refused' ? 'critical' : 'neutral'} />
+          <span>{item.label}</span>
+        </li>
+      })}
+    </ol>
+    {gate?.parameters && <p className="field-help">This gate is controlled by: {gate.parameters.split(', ').map((name, index) => <span key={name}>{index > 0 && ', '}<code>{name}</code>{parameters[name] !== undefined && <> = <code>{formatCompact(parameters[name])}</code></>}</span>)}. Entry happens automatically on the next bar that passes every gate.</p>}
+  </section>
 }
 
 /** Why this evaluation did or did not enter.
@@ -156,7 +263,7 @@ export function OptionDecisionBreakdown({option, scoreWeights}: {option: NonNull
       <h4>Entry gate</h4>
       <dl className="detail-list columns">
         <div><dt>Allowed</dt><dd><StatusBadge status={signal.entry_allowed ? 'ALLOWED' : 'BLOCKED'} /></dd></div>
-        <div><dt>IV score</dt><dd className="mono">{formatNumber(signal.score)}</dd></div>
+        <div><dt>IV score</dt><dd className="mono">{formatNumber(signal.iv_score ?? signal.score)}</dd></div>
         <div><dt>IV rank</dt><dd className="mono">{formatNumber(signal.iv_rank)}{signal.iv_rank_source ? <small>{signal.iv_rank_source}</small> : null}</dd></div>
         <div><dt>IV percentile</dt><dd className="mono">{formatNumber(signal.iv_percentile)}</dd></div>
         <div><dt>Breach probability</dt><dd className="mono">upper {formatNumber(signal.upper_breach_probability)} · lower {formatNumber(signal.lower_breach_probability)}</dd></div>
@@ -172,6 +279,8 @@ export function OptionDecisionBreakdown({option, scoreWeights}: {option: NonNull
         columns={[
           {id: 'strategy', header: 'Structure', cell: (row) => <strong>{row.strategy_key?.replaceAll('_', ' ') || '—'}</strong>},
           {id: 'eligible', header: 'Outcome', cell: (row) => <StatusBadge status={row.eligible ? 'ELIGIBLE' : 'REFUSED'} />},
+          {id: 'iv', header: 'IV score', align: 'right' as const, cell: (row) => formatNumber(row.entry_signal?.iv_score ?? row.entry_signal?.score, 2)},
+          {id: 'loss', header: 'Loss probability', align: 'right' as const, cell: (row) => formatPercent(row.entry_signal?.either_breach_probability)},
           {id: 'pop', header: 'POP', align: 'right' as const, cell: (row) => row.pop == null ? '—' : formatNumber(row.pop)},
           {id: 'pnl', header: 'Expected P&L', align: 'right' as const, cell: (row) => row.expected_pnl == null ? '—' : formatNumber(row.expected_pnl)},
           {id: 'reason', header: 'Reason', cell: (row) => <small>{row.rejection_reason || '—'}</small>},

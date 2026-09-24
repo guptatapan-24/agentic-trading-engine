@@ -101,6 +101,75 @@ test('shows which gate refused the entry and on what number', () => {
 })
 
 
+test('explains why nothing is trading: the refusing gate, both scores and their floors', () => {
+  const blocked = (key: string, breach: number) => ({
+    strategy_key: key, eligible: false,
+    rejection_reason: 'Approved range/IV/breach entry blocked: IV score 42.23 below 60.00',
+    entry_signal: {
+      entry_allowed: false, iv_score: 42.231482, iv_rank: 10.26, iv_percentile: 21.43,
+      iv_rank_source: 'RPS_WARMUP', either_breach_probability: breach,
+      reasons: ['IV history 0/20 (informational; not a blocking gate)', 'IV score 42.23 below 60.00'],
+    },
+  })
+  const evidence = {rankings: [blocked('CALL_CREDIT_SPREAD', 0.459), blocked('PUT_CREDIT_SPREAD', 0.353)]}
+  const strategy = {
+    attributed_quantity: 0,
+    parameters: {rps_threshold: 1, rps_iv_score_threshold: 60},
+    option_execution: {
+      model_version: null, status: 'FLAT', selected_strategy: null,
+      entry_score: '71.5', entry_score_scale: '100', entry_score_weights: {},
+      entry_threshold: 1, iv_score_threshold: 60,
+      last_entry_check: {
+        status: 'NO_ELIGIBLE_STRUCTURE',
+        reason: 'No structure passed the approved range/IV/breach entry gate or the causal bounded-loss, POP and EV checks',
+        evaluated_at: '2026-09-24T05:42:00Z',
+        entry_score: '71.5', entry_threshold: '1', iv_score_threshold: '60', spot: 23223.85,
+        selection_evidence: evidence,
+      },
+      // The detail endpoint mirrors the latest check's evidence here.
+      selection_evidence: evidence,
+      atr_multiplier: '0.75', candidate_rankings: [], legs: [],
+    },
+  } as unknown as StrategyInstance
+
+  render(<MemoryRouter><OptionExecutionPanel strategy={strategy} /></MemoryRouter>)
+
+  const decision = screen.getByLabelText('Latest entry decision')
+  expect(decision).toHaveTextContent('No trade: refused at “IV score and breach-probability gate”')
+  // The reason every candidate shares is the holdup; the informational
+  // history note is not a blocker and is not shown as one.
+  expect(decision).toHaveTextContent('IV score 42.23 below 60.00')
+  expect(decision).not.toHaveTextContent('informational')
+  expect(decision).toHaveTextContent('71.5 / floor 1')
+  expect(decision).toHaveTextContent('42.23 / floor 60')
+  expect(screen.getByText('BELOW FLOOR')).toBeInTheDocument()
+  const gates = screen.getByLabelText('Entry gates in evaluation order')
+  expect(gates.querySelectorAll('.entry-gate.passed')).toHaveLength(4)
+  expect(gates.querySelector('.entry-gate.refused')).toHaveTextContent('IV score and breach-probability gate')
+  expect(decision.querySelector('code')).toHaveTextContent('rps_iv_score_threshold')
+  expect(screen.getByText('45.9%')).toBeInTheDocument()
+})
+
+
+test('an earlier refusal marks the RPS and IV gates as not reached', () => {
+  const strategy = {
+    attributed_quantity: 0,
+    parameters: {},
+    option_execution: {
+      model_version: null, status: 'FLAT', selected_strategy: null, entry_score: null,
+      entry_score_scale: '100', entry_score_weights: {}, entry_threshold: 60, iv_score_threshold: 60,
+      last_entry_check: {status: 'ENTRY_WINDOW_CLOSED', reason: 'RPS entry window has not opened', evaluated_at: '2026-09-24T03:40:00Z'},
+      atr_multiplier: '0.75', candidate_rankings: [], legs: [],
+    },
+  } as unknown as StrategyInstance
+
+  render(<MemoryRouter><OptionExecutionPanel strategy={strategy} /></MemoryRouter>)
+
+  expect(screen.getByLabelText('Latest entry decision')).toHaveTextContent('RPS entry window has not opened')
+  expect(screen.getAllByText('Not reached: an earlier gate refused')).toHaveLength(2)
+})
+
+
 test('renders the pre-entry option state without pretending boundaries exist', () => {
   const strategy = {
     option_execution: {

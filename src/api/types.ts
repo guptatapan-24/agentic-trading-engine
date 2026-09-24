@@ -460,6 +460,8 @@ export interface OptionSelectionCandidate {
   max_loss?: DecimalValue | null
   expected_pnl?: DecimalValue | null
   tqs?: DecimalValue | null
+  /** The range/IV/breach gate this candidate was measured against. */
+  entry_signal?: OptionEntrySignal | null
 }
 
 export interface OptionSelectionEvidence {
@@ -476,7 +478,12 @@ export interface OptionSelectionEvidence {
 export interface OptionEntrySignal {
   entry_allowed?: boolean
   reasons?: string[]
+  /** The backend field; `score` is kept for older payloads. */
+  iv_score?: DecimalValue | null
   score?: DecimalValue | null
+  iv_condition?: string | null
+  either_breach_probability?: DecimalValue | null
+  breach_boundary_basis?: string | null
   favourable?: boolean
   iv_rank?: DecimalValue | null
   iv_percentile?: DecimalValue | null
@@ -487,10 +494,30 @@ export interface OptionEntrySignal {
   lower_breach_probability?: DecimalValue | null
 }
 
+/** The entry decision for the most recent evaluated bar, self-contained: nothing
+ * in it is carried over from an earlier bar. */
+export interface OptionEntryCheck {
+  status: string
+  reason: string
+  evaluated_at?: string | null
+  entry_score?: DecimalValue | null
+  entry_threshold?: DecimalValue | null
+  iv_score_threshold?: DecimalValue | null
+  entry_score_components?: Record<string, DecimalValue | null> | null
+  spot?: DecimalValue | null
+  iv_rank_252?: DecimalValue | null
+  iv_percentile_252?: DecimalValue | null
+  chain_features_available?: boolean | null
+  selection_evidence?: OptionSelectionEvidence | null
+}
+
 export interface OptionExecutionState {
   model_version: string | null
   status: string
   readiness_reason?: string | null
+  last_entry_check?: OptionEntryCheck | null
+  entry_threshold?: DecimalValue | null
+  iv_score_threshold?: DecimalValue | null
   selected_strategy: string | null
   entry_score: DecimalValue | null
   entry_score_scale: DecimalValue
