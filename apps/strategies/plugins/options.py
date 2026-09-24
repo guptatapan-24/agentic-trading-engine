@@ -109,8 +109,12 @@ class OptionStrategyPlugin(StrategyPlugin):
             )
 
         status = option_context.get("status")
+        entry_check = self._entry_check(context, option_context)
         if status != "READY":
-            next_data = {**prior_state, **(option_context.get("state_data") or {})}
+            next_data = {
+                **prior_state, **(option_context.get("state_data") or {}),
+                "last_entry_check": entry_check,
+            }
             return StrategyDecision(
                 "NO_ACTION", None, "FLAT",
                 option_context.get("reason") or "RPS option entry context is not ready",
@@ -123,9 +127,13 @@ class OptionStrategyPlugin(StrategyPlugin):
         entered_expiries = set(prior_state.get("entered_expiries") or [])
         selected_expiries = {str(item["expiration"]) for item in option_context["legs"]}
         if self._boolean(context.strategy_instance.parameters.get("one_entry_per_expiry", True)) and entered_expiries & selected_expiries:
+            reason = "The strategy already entered this contract expiry"
             return StrategyDecision(
-                "NO_ACTION", None, "FLAT", "The strategy already entered this contract expiry",
-                "FLAT", state_data=prior_state,
+                "NO_ACTION", None, "FLAT", reason,
+                "FLAT", state_data={
+                    **prior_state,
+                    "last_entry_check": {**entry_check, "status": "EXPIRY_ALREADY_ENTERED", "reason": reason},
+                },
             )
 
         lots = D(context.strategy_instance.parameters.get("lots", 1))
@@ -165,6 +173,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             "exit_baseline": option_context.get("exit_baseline"),
             "entered_expiries": sorted(entered_expiries | selected_expiries),
             "exit_requested": False,
+            "last_entry_check": entry_check,
         }
         return StrategyDecision(
             "ENTER_OPTIONS", None, "MULTI_LEG", option_context["reason"],
@@ -244,6 +253,37 @@ class OptionStrategyPlugin(StrategyPlugin):
             },
             targets=targets,
         )
+
+    @staticmethod
+    def _entry_check(context, option_context):
+        """The latest entry decision, whole and self-contained.
+
+        Refusals are the normal outcome, so the operator question is always
+        which gate refused and on what number. This record answers it for the
+        bar just evaluated alone: nothing is carried over from an earlier bar,
+        so an early refusal (entry window, no expiry) never shows the evidence
+        of a later gate from a previous session as if it were current.
+        """
+        parameters = context.strategy_instance.parameters
+        observation = option_context.get("rps_observation") or {}
+        return {
+            "status": option_context.get("status") or "UNKNOWN",
+            "reason": option_context.get("reason") or "RPS option entry context is not ready",
+            "evaluated_at": str(context.bar.get("window_end") or context.event_metadata.get("event_time") or ""),
+            "entry_score": option_context.get("entry_score"),
+            "entry_threshold": option_context.get("entry_threshold", str(parameters.get("rps_threshold"))),
+            "iv_score_threshold": str(parameters.get("rps_iv_score_threshold", 60)),
+            "entry_score_components": observation.get("component_scores"),
+            "spot": observation.get("spot"),
+            "atr_support": observation.get("atr_support"),
+            "atr_resistance": observation.get("atr_resistance"),
+            "oi_support": observation.get("oi_support"),
+            "oi_resistance": observation.get("oi_resistance"),
+            "iv_rank_252": observation.get("iv_rank_252"),
+            "iv_percentile_252": observation.get("iv_percentile_252"),
+            "chain_features_available": observation.get("chain_features_available"),
+            "selection_evidence": option_context.get("selection_evidence"),
+        }
 
     def _targets_from_state(self, state_data, *, exit=False):
         from apps.instruments.models import Instrument

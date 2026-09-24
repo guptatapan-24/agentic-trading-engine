@@ -403,10 +403,24 @@ def _instance(item, detail=False):
                 if leg.get("instrument_id") is not None
             }
             row["attributed_quantity"]=sum((abs(position.quantity) for position in positions),0)
+            entry_check=item.state_data.get("last_entry_check") or None
+            # A selection snapshot is the evidence for the structure that was
+            # entered; while flat, the newest refusal is what explains why
+            # nothing is trading, so it wins over an older snapshot.
+            if selection and not positions and not item.state_data.get("legs") and entry_check:
+                selection=None
             row["option_execution"]={
                 "model_version":selection.model_version if selection else None,
                 "selection_provider":selection.provider if selection else settings.OPTION_CHAIN_PROVIDER,
-                "selection_evidence":selection.source_snapshot.get("selection_evidence", {}) if selection else item.state_data.get("selection_evidence", {}),
+                "last_entry_check":entry_check,
+                "entry_threshold":item.parameters.get("rps_threshold"),
+                "iv_score_threshold":item.parameters.get("rps_iv_score_threshold"),
+                "selection_evidence":(
+                    selection.source_snapshot.get("selection_evidence", {}) if selection
+                    else (entry_check or {}).get("selection_evidence") or (
+                        {} if entry_check else item.state_data.get("selection_evidence", {})
+                    )
+                ),
                 "status":"WAITING_FOR_OPTION_QUOTES" if quote_job else item.state,
                 "readiness_reason":(
                     (quote_job.error_details or {}).get("message") if quote_job else None
@@ -414,28 +428,30 @@ def _instance(item, detail=False):
                 "selected_strategy":(
                     selection.selected_strategy if selection else item.state_data.get("selected_strategy")
                 ),
-                "entry_score":selection.entry_score if selection else item.state_data.get("entry_score"),
+                "entry_score":selection.entry_score if selection else (
+                    (entry_check or {}).get("entry_score") or item.state_data.get("entry_score")
+                ),
                 "entry_score_scale":rps_engine.WEIGHT_SCALE,
                 "entry_score_weights":rps_engine.WEIGHTS,
                 "entry_score_components":(
                     (selection.source_snapshot.get("rps_observation") or {}).get("component_scores")
-                    if selection else None
+                    if selection else (entry_check or {}).get("entry_score_components")
                 ),
                 "entry_signal":(
                     (selection.source_snapshot.get("selection_evidence") or {}).get("entry_signal")
                     if selection else None
                 ),
                 "exit_evaluation":item.state_data.get("exit_evaluation"),
-                "observed_at":selection.observed_at if selection else None,
+                "observed_at":selection.observed_at if selection else (entry_check or {}).get("evaluated_at") or None,
                 "expiration":selection.expiration if selection else item.state_data.get("expiration"),
                 "atr_reference":selection.atr_reference if selection else None,
                 "atr_value":selection.atr_value if selection else None,
                 "atr_multiplier":str(rps_engine.ATR_MULTIPLIER),
-                "atr_support":selection.atr_support if selection else None,
-                "atr_resistance":selection.atr_resistance if selection else None,
-                "oi_support":selection.oi_support if selection else None,
-                "oi_resistance":selection.oi_resistance if selection else None,
-                "spot":selection.spot if selection else None,
+                "atr_support":selection.atr_support if selection else (entry_check or {}).get("atr_support"),
+                "atr_resistance":selection.atr_resistance if selection else (entry_check or {}).get("atr_resistance"),
+                "oi_support":selection.oi_support if selection else (entry_check or {}).get("oi_support"),
+                "oi_resistance":selection.oi_resistance if selection else (entry_check or {}).get("oi_resistance"),
+                "spot":selection.spot if selection else (entry_check or {}).get("spot"),
                 "candidate_rankings":selection.candidate_rankings if selection else [],
                 "legs":[{
                     **evidence_by_instrument.get(position.instrument_id, {}),

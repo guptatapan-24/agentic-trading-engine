@@ -1,7 +1,7 @@
-import fcntl, os, socket, time, uuid
+import fcntl, logging, os, socket, time, uuid
 from django.conf import settings
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections
+from django.db import DatabaseError, close_old_connections
 from django.utils import timezone
 from broker.factory import create_adapter
 from gateway_service.models import GatewayCommand, GatewayEvent, GatewayHealthSnapshot, GatewaySession
@@ -14,6 +14,8 @@ from gateway_service.services import (
     recover_expired_commands,
 )
 
+logger = logging.getLogger(__name__)
+
 class Command(BaseCommand):
     help = "Run the sole process allowed to own the TWS connection"
     def handle(self,*args,**options):
@@ -22,7 +24,7 @@ class Command(BaseCommand):
         except BlockingIOError: raise RuntimeError("Another broker connection owner is already running")
         owner=f"{socket.gethostname()}:{os.getpid()}"; adapter=create_adapter()
         session,_=GatewaySession.objects.update_or_create(pk=1,defaults={"state":"CONNECTING","mode":settings.IBC_TRADING_MODE,"reconciled":False,"connection_owner":owner})
-        backoff=1; last_refresh=0;last_compaction=0
+        backoff=1; last_refresh=0;last_compaction=0;was_connected=False
         def publish_snapshot(state):
             stamp=time.time_ns()
             for key in ("accounts","account_summary","open_orders","completed_orders","executions"):
@@ -64,7 +66,7 @@ class Command(BaseCommand):
                     GatewaySession.objects.filter(pk=1).update(connection_generation=uuid.uuid4())
                     publish_snapshot(state); last_refresh=time.monotonic()
                     persist_event(f"connected:{time.time_ns()}","session.connected",{"reconciled":state.get("reconciled",False)})
-                    backoff=1
+                    backoff=1; was_connected=True
                 elif time.monotonic()-last_refresh >= settings.BROKER_REFRESH_SECONDS:
                     publish_snapshot(adapter.refresh_state()); last_refresh=time.monotonic()
                 recover_expired_commands(adapter)
@@ -80,9 +82,18 @@ class Command(BaseCommand):
                 else: adapter.wait(0.2)
                 publish_market_events()
                 publish_order_events()
+            except DatabaseError as exc:
+                # SQLite contention is not a broker outage; reporting it as one
+                # makes the backend fail over every live market-data subscription.
+                logger.warning("Gateway database error in broker loop: %s", exc)
+                time.sleep(1)
             except Exception as exc:
                 GatewaySession.objects.filter(pk=1).update(state="DISCONNECTED",reconciled=False,last_callback_at=timezone.now())
                 GatewayHealthSnapshot.objects.create(connected=False,reconciled=False,details={"error":str(exc)[:500]})
-                persist_event(f"disconnected:{time.time_ns()}","session.disconnected",
-                    {"error":str(exc)[:500],"occurred_at":timezone.now().isoformat()})
+                # Only a lost connection is a disconnect; failed attempts while
+                # IB Gateway is still logging in never had one to lose.
+                if was_connected:
+                    persist_event(f"disconnected:{time.time_ns()}","session.disconnected",
+                        {"error":str(exc)[:500],"occurred_at":timezone.now().isoformat()})
+                was_connected=False
                 time.sleep(min(backoff,30)); backoff=min(backoff*2,30)

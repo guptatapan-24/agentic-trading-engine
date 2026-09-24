@@ -425,11 +425,14 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         return {"status": "MISSING_BOUNDARY", "reason": "RPS is unavailable from causal daily inputs"}
     score = D(str(observation["rps_base"]))
     threshold = D(str(parameters["rps_threshold"]))
+    # Carried on every refusal from here on, so the operator sees the score and
+    # the floor it was measured against whichever later gate refused.
+    measured = {"entry_score": str(score), "entry_threshold": str(threshold), "rps_observation": observation}
     if score < threshold:
         return {
             "status": "ENTRY_GATE_CLOSED",
             "reason": f"RPS {score.quantize(D('0.01'))} below {threshold}",
-            "entry_score": str(score),
+            **measured,
             "state_data": {"rps_observation": observation},
         }
 
@@ -440,12 +443,17 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         if legs:
             legs_by_candidate[key] = legs
     if not legs_by_candidate:
-        return {"status": "NO_LIQUID_STRUCTURE", "reason": "No option template passed OI, volume, and price requirements"}
+        return {
+            "status": "NO_LIQUID_STRUCTURE",
+            "reason": "No option template passed OI, volume, and price requirements",
+            **measured,
+        }
 
     if provider != "IBKR":
         return {
             "status": "UNSUPPORTED_PROVIDER",
             "reason": "The approved entry, selection and exit engines require measured IBKR IV, bid/ask and Greeks",
+            **measured,
         }
     chain_rows = {near_expiry: main_chain["rows"]}
     if far_expiry != near_expiry:
@@ -457,6 +465,7 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     if not candidates:
         return {
             "status": "NO_ELIGIBLE_STRUCTURE", "reason": selection_evidence["reason"],
+            **measured,
             "selection_evidence": selection_evidence,
             "state_data": {"selection_evidence": selection_evidence, "rps_observation": observation},
         }
@@ -490,6 +499,8 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         return {
             "status": "NO_IBKR_STRUCTURE",
             "reason": "No selected structure has exact matching strikes and expiries in the IBKR chain",
+            **measured,
+            "selection_evidence": selection_evidence,
             "candidate_rankings": selection_evidence["rankings"],
         }
     qualified_legs = []

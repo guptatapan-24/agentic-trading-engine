@@ -533,6 +533,62 @@ def test_option_plugin_emits_multi_leg_entry_and_only_strategy_or_expiry_exit():
     assert set(expiry_exit.targets.values_list("target_quantity", flat=True)) == {D(0)}
 
 
+def test_a_refused_entry_shows_the_operator_which_gate_and_on_what_number(client):
+    """Refusal is the normal outcome, so the detail endpoint must answer "why is
+    nothing trading" for the bar just evaluated: the RPS score and its floor,
+    the IV-score floor, and each candidate's refusal. A later, earlier-stage
+    refusal must replace that evidence rather than leave it looking current."""
+    portfolio, underlying = _portfolio(), _underlying()
+    instance, _ = create_instance(
+        name="NIFTY refused entry", definition_key="RPS_OPTIONS_AUTO_SELECTOR",
+        portfolio=portfolio, instrument_id=underlying.pk, timeframe="1d",
+        parameters={"lots": 1, "rps_threshold": 60, "rps_iv_score_threshold": 60},
+        target_configuration={"target_weight": 0}, execution_mode="PAPER", qualify=False,
+    )
+    instance.enabled = True
+    instance.state = "FLAT"
+    instance.save(update_fields=["enabled", "state", "updated_at"])
+    evidence = {
+        "reason": "No structure passed the approved range/IV/breach entry gate",
+        "rankings": [{"strategy_key": "PUT_CREDIT_SPREAD", "eligible": False,
+                      "rejection_reason": "Approved range/IV/breach entry blocked: IV score 42.23 below 60.00"}],
+    }
+    refused = evaluate_instance(
+        instance,
+        bar={"bar_id": "refused", "window_end": "2026-09-01T10:00:00+00:00", "is_final": True,
+             "option_context": {
+                 "status": "NO_ELIGIBLE_STRUCTURE", "reason": evidence["reason"],
+                 "entry_score": "71.5", "entry_threshold": "60",
+                 "rps_observation": {"spot": 22000, "atr_support": 21800, "atr_resistance": 22200,
+                                     "component_scores": {"distance_sr": 80.0}},
+                 "selection_evidence": evidence,
+                 "state_data": {"selection_evidence": evidence},
+             }},
+        indicators={}, event_id="refused",
+    )
+    assert refused.signal.signal_type == "NO_ACTION"
+    option = client.get(f"/api/v1/strategy-instances/{instance.pk}/").json()["data"]["option_execution"]
+    check = option["last_entry_check"]
+    assert check["status"] == "NO_ELIGIBLE_STRUCTURE"
+    assert check["evaluated_at"] == "2026-09-01T10:00:00+00:00"
+    assert (option["entry_score"], check["entry_threshold"], check["iv_score_threshold"]) == ("71.5", "60", "60")
+    assert option["entry_score_components"] == {"distance_sr": 80.0}
+    assert option["atr_support"] == 21800
+    assert option["selection_evidence"]["rankings"][0]["rejection_reason"].endswith("below 60.00")
+
+    evaluate_instance(
+        instance,
+        bar={"bar_id": "window", "window_end": "2026-09-02T03:40:00+00:00", "is_final": True,
+             "option_context": {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}},
+        indicators={}, event_id="window",
+    )
+    option = client.get(f"/api/v1/strategy-instances/{instance.pk}/").json()["data"]["option_execution"]
+    assert option["last_entry_check"]["status"] == "ENTRY_WINDOW_CLOSED"
+    assert option["last_entry_check"]["entry_score"] is None
+    assert option["entry_threshold"] == 60
+    assert option["selection_evidence"] == {}
+
+
 def _open_condor(spot, expiration, *, entry_premiums):
     """One short iron condor, as the exit policy sees it."""
     roles = (("P", spot - 300, 1), ("P", spot - 200, -1), ("C", spot + 200, -1), ("C", spot + 300, 1))

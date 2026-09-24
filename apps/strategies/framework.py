@@ -643,7 +643,7 @@ def evaluate_instance(instance, *, bar, indicators, previous_indicators=None, ev
         instance=StrategyInstance.objects.get(pk=instance.pk)
         run.status="ERROR";run.error=str(exc);run.completed_at=timezone.now();run.save(update_fields=["status","error","completed_at"])
         instance.state="ERROR";instance.block_reason=str(exc)[:255];instance.save(update_fields=["state","block_reason","updated_at"])
-        fail_activation_workflow(instance,exc,retryable=False)
+        fail_activation_workflow(instance,exc,retryable=bool(getattr(exc,"retryable",False)))
         return run
 
 
