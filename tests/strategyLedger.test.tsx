@@ -105,7 +105,7 @@ test('the price chart draws the ATR range, OI walls and trades like the backtest
     row({id: 'run:0', time: '2026-09-03T10:00:00Z', oi_support: 1, oi_resistance: 2}),
   ])
   const byName = Object.fromEntries(traces.map((trace) => [trace.name, trace])) as Record<string, Record<string, unknown>>
-  expect(Object.keys(byName)).toEqual(['Underlying OHLC', 'ATR support', 'ATR resistance', 'Put OI wall', 'Call OI wall', 'RPS + POP entry', 'Entry fill', 'Exit fill'])
+  expect(Object.keys(byName)).toEqual(['Underlying OHLC', 'ATR support', 'ATR resistance', 'Put OI wall', 'Call OI wall', 'Entry fill', 'Exit fill', 'RPS + POP entry'])
   expect(byName['ATR support'].line).toEqual({color: '#30d79b', width: 2, shape: 'hv'})
   expect(byName['ATR resistance'].y).toEqual([22300])
   // Ledger rows before the first bar would stretch the time axis; they are left out.
@@ -124,4 +124,31 @@ test('the running P&L curve ends on the headline figure', () => {
   const pnl = {running_pnl: '-484.58', as_of: '2026-09-25T15:00:00Z', series} as unknown as Parameters<typeof pnlCurve>[0]
   expect(pnlCurve(pnl)[0].data.at(-1)).toEqual({time: '2026-09-25T15:00:00.000Z', value: -484.58})
   expect(pnlCurve({...pnl, as_of: '2026-09-25T14:57:06.400Z'})[0].data).toHaveLength(2)
+})
+
+test('trades sit on the bar of the decision whose orders filled, not on late fill times', () => {
+  const bar = (time: string, close: number) => ({time, open: close, high: close + 5, low: close - 5, close, volume: 1, version: 1})
+  const order = (filled: number, side = 'BUY') => ({id: 'o', symbol: 'NIFTY26SEP23200CE', side, quantity: 65, filled_quantity: filled, average_fill_price: 87.25, status: filled ? 'FILLED' : 'CANCELLED'})
+  const traces = priceTraces({
+    bars: [bar('2026-09-25T09:31:00Z', 23110), bar('2026-09-25T09:32:00Z', 23120), bar('2026-09-25T09:33:00Z', 23130)], indicators: [], markers: [], source: 'x',
+    // Filled hours after the last bar: must not be pinned onto it.
+    trade_markers: [{time: '2026-09-25T14:48:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'}],
+  }, [
+    row({id: 'run:1', time: '2026-09-25T09:31:00Z', decision: 'ENTERED', spot: 23105, orders: [order(65)]}),
+    row({id: 'run:2', time: '2026-09-25T09:32:00Z', decision: 'ENTERED', spot: 23105, orders: [order(0)]}),
+    row({id: 'run:3', time: '2026-09-25T09:33:00Z', decision: 'EXITED', spot: 23105, reason: 'Soft exit', orders: [order(65, 'SELL')]}),
+  ])
+  const byName = Object.fromEntries(traces.map((trace) => [trace.name, trace])) as Record<string, Record<string, unknown>>
+  expect(byName['RPS + POP entry'].x).toEqual([plotTime('2026-09-25T09:31:00Z')])
+  expect(byName['RPS + POP entry'].y).toEqual([23110])
+  expect(String((byName['RPS + POP entry'].text as string[])[0])).toContain('BUY 65 NIFTY26SEP23200CE @ 87.25')
+  expect(byName['Exit fill'].x).toEqual([plotTime('2026-09-25T09:33:00Z')])
+  expect(byName['Entry fill']).toBeUndefined()
+})
+
+test('without order attribution a run of entry signals is drawn once', () => {
+  const bar = (time: string) => ({time, open: 1, high: 2, low: 0, close: 1, volume: 1, version: 1})
+  const traces = priceTraces({bars: ['09:31', '09:32', '09:33'].map((minute) => bar(`2026-09-25T${minute}:00Z`)), indicators: [], markers: [], source: 'x'},
+    ['09:31', '09:32', '09:33'].map((minute, index) => row({id: `run:${index}`, time: `2026-09-25T${minute}:00Z`, decision: 'ENTERED', orders: []})))
+  expect(traces.find((trace) => trace.name === 'RPS + POP entry')?.x).toEqual([plotTime('2026-09-25T09:31:00Z')])
 })
