@@ -181,3 +181,52 @@
 .account-picker { display: grid; gap: .35rem; max-width: 420px; margin-bottom: .9rem; }
 .account-summary dt { color: var(--text-muted); font-size: .66rem; text-transform: uppercase; }
 .account-summary dd { margin: .4rem 0 0; font-family: "SFMono-Regular", Consolas, monospace; font-weight: 700; }
+
+/* Strategy running P&L, ledger and trade chart */
+.running-pnl-strip { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1.6rem; padding: .7rem .9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.running-pnl-strip > div { display: flex; flex-direction: column; gap: .15rem; }
+.running-pnl-strip > div > span, .running-pnl-strip > span { color: var(--text-muted); font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.running-pnl-strip strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.running-pnl-strip b { font-size: .95rem; font-variant-numeric: tabular-nums; }
+.running-pnl-strip small { margin-left: auto; color: var(--text-muted); font-size: .72rem; }
+.pnl-positive { color: var(--positive); }
+.pnl-negative { color: var(--critical); }
+.pnl-neutral { color: var(--text); }
+.pnl-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-bottom: .9rem; }
+.pnl-card { display: flex; flex-direction: column; gap: .25rem; padding: .75rem .85rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-subtle); }
+.pnl-card > span { color: var(--text-muted); font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.pnl-card strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.pnl-card small { color: var(--text-muted); font-size: .74rem; }
+.pnl-card-primary { border-color: var(--border-strong); background: var(--surface-raised); }
+.pnl-card-primary strong { font-size: 1.45rem; }
+
+.ledger-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-bottom: .7rem; }
+.ledger-summary { display: flex; flex-wrap: wrap; gap: 1rem; color: var(--text-soft); font-size: .82rem; }
+.ledger-summary strong { font-variant-numeric: tabular-nums; }
+.ledger-pass { color: var(--positive); }
+.ledger-fail { color: var(--critical); }
+.ledger-warn { color: var(--warning); }
+.ledger-muted { color: var(--text-muted); }
+.ledger-score { display: flex; flex-direction: column; align-items: flex-start; gap: .05rem; }
+.ledger-score strong { font-size: .86rem; }
+.ledger-score small, .ledger-orders { color: var(--text-muted); font-size: .72rem; }
+.ledger-reason { display: flex; flex-direction: column; gap: .2rem; white-space: normal; word-break: break-word; }
+.ledger-reason > span { color: var(--text); font-size: .82rem; }
+.ledger-reason small { color: var(--text-soft); font-size: .74rem; }
+.ledger-reason .ledger-more { color: var(--accent); }
+.ledger-drawer-reason { display: grid; gap: .5rem; margin-bottom: 1rem; }
+.ledger-drawer-reason p { margin: 0; color: var(--text); font-size: .9rem; line-height: 1.5; }
+.ledger-drawer-reason ul { margin: 0; padding-left: 1.1rem; color: var(--text-soft); font-size: .82rem; line-height: 1.5; }
+.ledger-drawer-heading { margin: 1.1rem 0 .5rem; color: var(--text-soft); font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; }
+
+.trade-chart-legend { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.1rem; margin-bottom: .65rem; color: var(--text-soft); font-size: .78rem; }
+.trade-chart-legend span { display: flex; align-items: center; gap: .4rem; }
+.trade-chart-legend strong { margin-left: auto; color: var(--text); font-size: .8rem; font-weight: 600; }
+.trade-chart-legend i { font-style: normal; }
+.legend-arrow.entry { color: var(--positive); }
+.legend-arrow.exit { color: var(--critical); }
+.legend-dot.pending { width: 9px; height: 9px; border-radius: 50%; background: var(--warning); }
+.legend-dash { width: 18px; height: 0; border-top: 2px dashed; }
+.legend-dash.resistance { border-color: var(--critical); }
+.legend-dash.support { border-color: var(--positive); }
+.ledger-time { white-space: nowrap; }

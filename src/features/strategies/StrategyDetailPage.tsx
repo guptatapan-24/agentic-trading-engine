@@ -1,17 +1,18 @@
-import {useMemo, useState} from 'react'
+import {useState} from 'react'
 import {useMutation, useQuery, useQueryClient, type UseQueryResult} from '@tanstack/react-query'
 import {ArrowLeft, CirclePause, Power, RefreshCw, SlidersHorizontal, Trash2} from 'lucide-react'
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom'
 import {mutationOptions, request} from '../../api/client'
 import {queries} from '../../api/queries'
-import type {StrategyChartData, StrategyInstance, StrategyTimelineItem} from '../../api/types'
+import type {StrategyChartData, StrategyInstance, StrategyLedgerRow, StrategyPnl, StrategyTimelineItem} from '../../api/types'
 import {ActivityTimeline} from '../../components/ActivityTimeline'
-import {TerminalChart, type ChartLine, type ChartMarker} from '../../components/charts/TerminalChart'
 import {ConfirmActionDialog, DataTable, DeleteStrategyDialog, EmptyState, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatCompact, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
 import {EditStrategyPanel} from './EditStrategyPanel'
+import {StrategyLedgerPanel} from './StrategyLedger'
+import {RunningPnlStrip, StrategyPnlPanel, StrategyTradeChart} from './StrategyPerformance'
 import {canEnable, canFlatten, canPause, refreshAfterStrategyDeletion} from './strategyActions'
 
-const tabs = ['Overview', 'Chart', 'Activity', 'Configuration', 'Advanced'] as const
+const tabs = ['Overview', 'Ledger', 'Chart', 'Activity', 'Configuration', 'Advanced'] as const
 type Tab = typeof tabs[number]
 
 export function StrategyDetailPage() {
@@ -27,6 +28,8 @@ export function StrategyDetailPage() {
   const strategy = useQuery(queries.strategy(id))
   const timeline = useQuery({...queries.strategyTimeline(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Activity')})
   const chart = useQuery({...queries.strategyChart(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Chart')})
+  const ledger = useQuery({...queries.strategyLedger(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Ledger')})
+  const pnl = useQuery(queries.strategyPnl(id))
   const action = useMutation({
     mutationFn: ({name, reason, retryKey}: {name: 'enable' | 'pause' | 'flatten'; reason?: string; retryKey?: string}) => {
       const options = mutationOptions(
@@ -49,6 +52,8 @@ export function StrategyDetailPage() {
         queryClient.invalidateQueries({queryKey: ['strategy-instances']}),
         queryClient.invalidateQueries({queryKey: ['strategy-timeline', id]}),
         queryClient.invalidateQueries({queryKey: ['strategy-chart', id]}),
+        queryClient.invalidateQueries({queryKey: ['strategy-ledger', id]}),
+        queryClient.invalidateQueries({queryKey: ['strategy-pnl', id]}),
       ])
     },
   })
@@ -69,12 +74,14 @@ export function StrategyDetailPage() {
   return <div className="page-stack">
     <PageHeader eyebrow={`${item.portfolio} / ${item.symbol}`} title={item.name} description={`${item.definition_name} · ${item.timeframe} · version ${item.version}`} actions={<><Freshness updatedAt={strategy.dataUpdatedAt} stale={strategy.isStale} fetching={strategy.isFetching} onRefresh={() => void strategy.refetch()} /><Link className="button-secondary" to="/strategies"><ArrowLeft />All strategies</Link></>} />
     <div className="strategy-control-bar"><div><StatusBadge status={item.enabled ? 'ENABLED' : 'DISABLED'} /><StatusBadge status={item.execution_mode} /><StatusBadge status={item.state} /><StatusBadge status={item.execution_workflow?.status || 'UNKNOWN'} />{item.conid ? <StatusBadge status="CONTRACT QUALIFIED" /> : <StatusBadge status="CONTRACT PENDING" />}</div><div><button className="button-secondary" disabled={!canEnable(item) || item.activation_operation?.status === 'FAILED' || action.isPending || deleteAction.isPending} onClick={() => action.mutate({name: 'enable'})}><Power />Enable</button>{item.activation_operation?.status === 'FAILED' && item.activation_operation.retryable && <button className="button-secondary" disabled={action.isPending || deleteAction.isPending} onClick={() => action.mutate({name: 'enable', retryKey: item.activation_operation!.idempotency_key})}><RefreshCw />Retry activation</button>}<button className="button-secondary" disabled={!canPause(item) || action.isPending || deleteAction.isPending} onClick={() => action.mutate({name: 'pause'})}><CirclePause />Pause</button><button className="button-danger-subtle" aria-label={`Delete ${item.name}`} disabled={action.isPending || deleteAction.isPending} onClick={() => setDeleteOpen(true)}><Trash2 />Delete</button><button className="button-danger-subtle" disabled={!canFlatten(item) || action.isPending || deleteAction.isPending} onClick={() => setFlattenOpen(true)}><SlidersHorizontal />Flatten target</button></div></div>
+    <RunningPnlStrip query={pnl} />
     {item.block_reason && <div className="inline-warning"><StatusBadge status="BLOCKED" /><div><strong>Strategy is not ready</strong><p>{item.block_reason}</p><p>Backend retryable: {item.activation_operation?.retryable ? 'Yes' : 'No'}</p></div></div>}
     {action.isError && <ErrorState title="Strategy action failed" error={action.error} compact />}
     {deleteAction.isError && <ErrorState title="Strategy deletion blocked" error={deleteAction.error} compact />}
     <div className="tabs" role="tablist" aria-label="Strategy details">{tabs.map((name) => <button key={name} role="tab" aria-selected={tab === name} className={tab === name ? 'active' : ''} onClick={() => setSearchParams({tab: name.toLowerCase()})}>{name}</button>)}</div>
-    {tab === 'Overview' && <OverviewTab strategy={item} timeline={timeline.data || []} timelineLoading={timeline.isLoading} chart={chart} />}
-    {tab === 'Chart' && <ChartTab query={chart} />}
+    {tab === 'Overview' && <OverviewTab strategy={item} timeline={timeline.data || []} timelineLoading={timeline.isLoading} chart={chart} ledger={ledger} pnl={pnl} />}
+    {tab === 'Ledger' && <StrategyLedgerPanel query={ledger} pageSize={50} />}
+    {tab === 'Chart' && <StrategyTradeChart query={chart} />}
     {tab === 'Activity' && <ActivityTab query={timeline} />}
     {tab === 'Configuration' && <ConfigurationTab strategy={item} />}
     {tab === 'Advanced' && <AdvancedTab strategy={item} />}
@@ -83,7 +90,7 @@ export function StrategyDetailPage() {
   </div>
 }
 
-function OverviewTab({strategy, timeline, timelineLoading, chart}: {strategy: StrategyInstance; timeline: StrategyTimelineItem[]; timelineLoading: boolean; chart: UseQueryResult<StrategyChartData, Error>}) {
+function OverviewTab({strategy, timeline, timelineLoading, chart, ledger, pnl}: {strategy: StrategyInstance; timeline: StrategyTimelineItem[]; timelineLoading: boolean; chart: UseQueryResult<StrategyChartData, Error>; ledger: UseQueryResult<StrategyLedgerRow[], Error>; pnl: UseQueryResult<StrategyPnl, Error>}) {
   const warmup = strategy.warmup_required ? Math.min(1, strategy.warmup_progress / strategy.warmup_required) : 1
   return <div className="page-stack">
     <section className="workflow-summary" aria-label="Automatic execution workflow">
@@ -92,6 +99,11 @@ function OverviewTab({strategy, timeline, timelineLoading, chart}: {strategy: St
       <div><span>Trace ID</span><code>{strategy.execution_workflow?.trace_id || 'Not available'}</code></div>
       <div><span>Polling</span><strong>{strategy.execution_workflow?.terminal ? 'Stopped at terminal state' : strategy.execution_workflow?.active ? 'Every second' : 'Every 12 seconds'}</strong></div>
     </section>
+    <div className="detail-grid">
+      <StrategyPnlPanel query={pnl} />
+      <StrategyTradeChart query={chart} />
+      <StrategyLedgerPanel query={ledger} pageSize={10} title="Recent decisions" />
+    </div>
     <section className="metric-grid compact">
       <TerminalMetric label="Latest signal" value={strategy.latest_signal || 'No signal'} helper={strategy.last_final_bar ? `Final bar ${formatDateTime(strategy.last_final_bar)}` : 'Awaiting a final bar'} />
       <TerminalMetric label="Current target" value={strategy.option_execution ? (strategy.option_execution.selected_strategy?.replaceAll('_', ' ') || 'Awaiting ATR/OI entry') : formatPercent(strategy.current_target)} helper={strategy.option_execution ? 'Locked multi-leg structure' : 'Strategy-attributed target'} />
@@ -99,17 +111,16 @@ function OverviewTab({strategy, timeline, timelineLoading, chart}: {strategy: St
       <TerminalMetric label="Active order" value={strategy.active_order ? <code>{strategy.active_order.slice(0, 12)}</code> : 'None'} helper={strategy.last_fill ? `Last fill ${strategy.last_fill}` : 'No recent fill'} />
     </section>
     <div className="detail-grid">
-      {strategy.option_execution && <OptionExecutionPanel strategy={strategy} />}
-      <TerminalPanel id="execution-price" title="Execution price" description="Persisted price provenance and execution freshness"><dl className="detail-list"><div><dt>Price</dt><dd className="mono">{formatNumber(strategy.current_price?.value)}</dd></div><div><dt>Provider</dt><dd><StatusBadge status={strategy.current_price?.provider || 'UNKNOWN'} /></dd></div><div><dt>Data kind</dt><dd><StatusBadge status={strategy.current_price?.data_kind || 'UNKNOWN'} /></dd></div><div><dt>Source</dt><dd>{strategy.current_price?.source || 'Unknown'}</dd></div><div><dt>Timestamp</dt><dd>{formatDateTime(strategy.current_price?.timestamp)}</dd></div><div><dt>Fresh for execution</dt><dd><StatusBadge status={strategy.current_price?.fresh_for_execution ? 'FRESH' : 'NOT FRESH'} /></dd></div></dl></TerminalPanel>
-      <TerminalPanel id="readiness" title="Readiness" description="Contract, subscription, and persisted streaming progress"><dl className="detail-list"><div><dt>Enabled</dt><dd><StatusBadge status={strategy.enabled ? 'ENABLED' : 'DISABLED'} /></dd></div><div><dt>Activation</dt><dd><StatusBadge status={strategy.activation_status} /></dd></div><div><dt>Data path</dt><dd><StatusBadge status={strategy.streaming?.status || 'UNKNOWN'} /></dd></div><div><dt>Contract</dt><dd>{strategy.conid ? <><StatusBadge status="QUALIFIED" /><code>{strategy.conid}</code></> : <StatusBadge status="PENDING" />}</dd></div><div><dt>Subscription</dt><dd><StatusBadge status={strategy.streaming?.subscription_state || 'MISSING'} /></dd></div><div><dt>Active provider</dt><dd><StatusBadge status={strategy.streaming?.active_provider || 'NONE'} /></dd></div><div><dt>Warm-up</dt><dd>{!strategy.enabled && strategy.state === 'DISABLED' ? <StatusBadge status="DISABLED" /> : <div className="wide-progress"><span>{strategy.warmup_progress} / {strategy.warmup_required} bars</span><div><i style={{width: `${warmup * 100}%`}} /></div></div>}</dd></div><div><dt>Last raw event</dt><dd>{formatDateTime(strategy.streaming?.last_raw_event)}</dd></div><div><dt>Last canonical event</dt><dd>{formatDateTime(strategy.streaming?.last_canonical_event)}</dd></div><div><dt>Last final bar</dt><dd>{formatDateTime(strategy.last_final_bar)}</dd></div><div><dt>Last indicator</dt><dd>{formatDateTime(strategy.streaming?.last_indicator)}</dd></div><div><dt>Last strategy run</dt><dd>{formatDateTime(strategy.streaming?.last_strategy_run)}</dd></div><div><dt>State</dt><dd><StatusBadge status={strategy.state} /></dd></div><div><dt>Mode</dt><dd><StatusBadge status={strategy.execution_mode} /></dd></div>{strategy.block_reason && <div><dt>Block reason</dt><dd>{strategy.block_reason}</dd></div>}{strategy.streaming?.last_error && <div><dt>Last error</dt><dd>{strategy.streaming.last_error}</dd></div>}</dl></TerminalPanel>
-      <TerminalPanel id="latest-indicators" title="Latest indicators" description="Values used by the strategy’s current input bindings">{Object.entries(strategy.latest_indicators).length ? <dl className="indicator-list">{Object.entries(strategy.latest_indicators).map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd className="mono">{formatNumber(value)}</dd></div>)}</dl> : <EmptyState title="Indicators are warming up" description="Persisted final indicator values will appear after the required inputs arrive." />}</TerminalPanel>
-      <div className="detail-wide"><ChartTab query={chart} /></div>
-      <TerminalPanel id="execution-timeline" title="Execution timeline" description={`One trace across activation, market data, strategy, target, rebalance, intent, order, broker command, and fill: ${strategy.execution_workflow?.trace_id || 'pending'}`} className="detail-wide">{timelineLoading ? <Skeleton lines={4} /> : <ActivityTimeline items={timeline.map(timelineItem)} />}</TerminalPanel>
+      {strategy.option_execution && <OptionExecutionPanel strategy={strategy} defaultOpen={false} />}
+      <TerminalPanel id="execution-price" title="Execution price" description="Persisted price provenance and execution freshness" defaultOpen={false}><dl className="detail-list"><div><dt>Price</dt><dd className="mono">{formatNumber(strategy.current_price?.value)}</dd></div><div><dt>Provider</dt><dd><StatusBadge status={strategy.current_price?.provider || 'UNKNOWN'} /></dd></div><div><dt>Data kind</dt><dd><StatusBadge status={strategy.current_price?.data_kind || 'UNKNOWN'} /></dd></div><div><dt>Source</dt><dd>{strategy.current_price?.source || 'Unknown'}</dd></div><div><dt>Timestamp</dt><dd>{formatDateTime(strategy.current_price?.timestamp)}</dd></div><div><dt>Fresh for execution</dt><dd><StatusBadge status={strategy.current_price?.fresh_for_execution ? 'FRESH' : 'NOT FRESH'} /></dd></div></dl></TerminalPanel>
+      <TerminalPanel id="readiness" title="Readiness" description="Contract, subscription, and persisted streaming progress" defaultOpen={false}><dl className="detail-list"><div><dt>Enabled</dt><dd><StatusBadge status={strategy.enabled ? 'ENABLED' : 'DISABLED'} /></dd></div><div><dt>Activation</dt><dd><StatusBadge status={strategy.activation_status} /></dd></div><div><dt>Data path</dt><dd><StatusBadge status={strategy.streaming?.status || 'UNKNOWN'} /></dd></div><div><dt>Contract</dt><dd>{strategy.conid ? <><StatusBadge status="QUALIFIED" /><code>{strategy.conid}</code></> : <StatusBadge status="PENDING" />}</dd></div><div><dt>Subscription</dt><dd><StatusBadge status={strategy.streaming?.subscription_state || 'MISSING'} /></dd></div><div><dt>Active provider</dt><dd><StatusBadge status={strategy.streaming?.active_provider || 'NONE'} /></dd></div><div><dt>Warm-up</dt><dd>{!strategy.enabled && strategy.state === 'DISABLED' ? <StatusBadge status="DISABLED" /> : <div className="wide-progress"><span>{strategy.warmup_progress} / {strategy.warmup_required} bars</span><div><i style={{width: `${warmup * 100}%`}} /></div></div>}</dd></div><div><dt>Last raw event</dt><dd>{formatDateTime(strategy.streaming?.last_raw_event)}</dd></div><div><dt>Last canonical event</dt><dd>{formatDateTime(strategy.streaming?.last_canonical_event)}</dd></div><div><dt>Last final bar</dt><dd>{formatDateTime(strategy.last_final_bar)}</dd></div><div><dt>Last indicator</dt><dd>{formatDateTime(strategy.streaming?.last_indicator)}</dd></div><div><dt>Last strategy run</dt><dd>{formatDateTime(strategy.streaming?.last_strategy_run)}</dd></div><div><dt>State</dt><dd><StatusBadge status={strategy.state} /></dd></div><div><dt>Mode</dt><dd><StatusBadge status={strategy.execution_mode} /></dd></div>{strategy.block_reason && <div><dt>Block reason</dt><dd>{strategy.block_reason}</dd></div>}{strategy.streaming?.last_error && <div><dt>Last error</dt><dd>{strategy.streaming.last_error}</dd></div>}</dl></TerminalPanel>
+      <TerminalPanel id="latest-indicators" title="Latest indicators" description="Values used by the strategy’s current input bindings" defaultOpen={false}>{Object.entries(strategy.latest_indicators).length ? <dl className="indicator-list">{Object.entries(strategy.latest_indicators).map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd className="mono">{formatNumber(value)}</dd></div>)}</dl> : <EmptyState title="Indicators are warming up" description="Persisted final indicator values will appear after the required inputs arrive." />}</TerminalPanel>
+      <TerminalPanel id="execution-timeline" title="Execution timeline" description={`One trace across activation, market data, strategy, target, rebalance, intent, order, broker command, and fill: ${strategy.execution_workflow?.trace_id || 'pending'}`} className="detail-wide" defaultOpen={false}>{timelineLoading ? <Skeleton lines={4} /> : <ActivityTimeline items={timeline.map(timelineItem)} />}</TerminalPanel>
     </div>
   </div>
 }
 
-export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
+export function OptionExecutionPanel({strategy, defaultOpen = true}: {strategy: StrategyInstance; defaultOpen?: boolean}) {
   const option = strategy.option_execution!
   const scoreScale = option.entry_score_scale || 100
   const score = option.entry_score == null ? '—' : `${formatNumber(option.entry_score)} / ${formatNumber(scoreScale)}`
@@ -118,7 +129,7 @@ export function OptionExecutionPanel({strategy}: {strategy: StrategyInstance}) {
     .join(' · ')
   const provider = option.selection_provider || 'IBKR'
   const holding = Number(strategy.attributed_quantity || 0) !== 0
-  return <TerminalPanel id="option-execution" title="Automatic option execution" description={`RPS entry, TQS structure selection and hold-to-expiry exits; chain, quotes and execution on ${provider}`} className="detail-wide">
+  return <TerminalPanel id="option-execution" title="Automatic option execution" description={`RPS entry, TQS structure selection and hold-to-expiry exits; chain, quotes and execution on ${provider}`} className="detail-wide" defaultOpen={defaultOpen}>
     {!holding && option.last_entry_check && <OptionEntryDecision check={option.last_entry_check} option={option} parameters={strategy.parameters || {}} />}
     <dl className="detail-list columns">
       <div><dt>Status</dt><dd><StatusBadge status={option.status} />{option.readiness_reason && <small>{option.readiness_reason}</small>}</dd></div>
@@ -289,19 +300,6 @@ export function OptionDecisionBreakdown({option, scoreWeights}: {option: NonNull
     </div>}
     {unavailable.length > 0 && <p className="field-help">Unmeasured inputs, whose weight is renormalised away rather than scored zero: {unavailable.join(', ')}.</p>}
   </div>
-}
-
-function ChartTab({query}: {query: UseQueryResult<StrategyChartData, Error>}) {
-  if (query.isLoading) return <TerminalPanel id="strategy-chart-loading" collapsible={false}><Skeleton height={420} /></TerminalPanel>
-  if (query.isError || !query.data) return <ErrorState title="Strategy chart is unavailable" error={query.error} onRetry={() => void query.refetch()} />
-  const grouped = new Map<string, ChartLine>()
-  query.data.indicators.forEach((indicator) => {
-    const existing = grouped.get(indicator.name) || {name: indicator.name, data: [], kind: 'indicator' as const}
-    existing.data.push({time: indicator.time, value: Number(indicator.value)})
-    grouped.set(indicator.name, existing)
-  })
-  const markers: ChartMarker[] = query.data.markers.map((marker) => ({time: marker.time, label: marker.label, kind: marker.type.toLowerCase() as ChartMarker['kind']}))
-  return <TerminalPanel id="strategy-chart" title="Market, indicators & execution markers" description={`Source: ${query.data.source}. No production series is hardcoded.`}><div className="chart-legend"><span><i className="marker signal" />Signal</span><span><i className="marker target" />Target</span><span><i className="marker order" />Order</span><span><i className="marker fill" />Fill</span></div><TerminalChart id="strategy-price" height={460} defaultChartType="candlestick" candles={query.data.bars.map((bar) => ({time: bar.time, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close), volume: Number(bar.volume)}))} lines={[...grouped.values()]} markers={markers} ariaLabel="Strategy price, indicator, signal, target, order, and fill chart" /></TerminalPanel>
 }
 
 function ActivityTab({query}: {query: UseQueryResult<StrategyTimelineItem[], Error>}) {

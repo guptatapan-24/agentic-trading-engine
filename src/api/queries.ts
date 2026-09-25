@@ -23,6 +23,8 @@ import type {
   ReconciliationSummary,
   RiskSummary,
   StrategyChartData,
+  StrategyLedgerRow,
+  StrategyPnl,
   StrategyDefinition,
   StrategyInstance,
   StrategyPolicies,
@@ -42,6 +44,7 @@ import type {
 
 const POLL_INTERVAL = 15_000
 const IDLE_WORKFLOW_POLL_INTERVAL = 12_000
+const PNL_POLL_INTERVAL = 5_000
 
 export const queries = {
   brokerSessions: () => queryOptions({
@@ -203,6 +206,18 @@ export const queries = {
     queryFn: () => request<StrategyChartData>(withQuery(`strategy-instances/${strategyId}/chart/`, {range: controls?.range, interval: controls?.interval})),
     enabled: strategyId > 0,
     refetchInterval: POLL_INTERVAL,
+  }),
+  strategyLedger: (strategyId: number) => queryOptions({
+    queryKey: ['strategy-ledger', strategyId],
+    queryFn: () => request<StrategyLedgerRow[]>(`strategy-instances/${strategyId}/ledger/`),
+    enabled: strategyId > 0,
+    refetchInterval: POLL_INTERVAL,
+  }),
+  strategyPnl: (strategyId: number) => queryOptions({
+    queryKey: ['strategy-pnl', strategyId],
+    queryFn: () => request<StrategyPnl>(`strategy-instances/${strategyId}/pnl/`),
+    enabled: strategyId > 0,
+    refetchInterval: PNL_POLL_INTERVAL,
   }),
   allocationPolicies: () => queryOptions({
     queryKey: ['allocation-policies'],

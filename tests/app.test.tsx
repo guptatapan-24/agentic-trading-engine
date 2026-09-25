@@ -143,7 +143,18 @@ const data: Record<string, unknown> = {
     ['RISK_DECISION', 'Risk approved or blocked', 'COMPLETED'], ['BROKER_COMMAND_SENT', 'Broker command sent', 'COMPLETED'],
     ['ORDER_ACKNOWLEDGED', 'Order acknowledged', 'COMPLETED'], ['FILL_PROGRESS', 'Partially filled or filled', 'PENDING'],
   ].map(([stage, label, status], index) => ({stage, label, status, entity_id: String(index + 1), occurred_at: status === 'COMPLETED' ? `2026-07-13T01:00:${String(index).padStart(2, '0')}Z` : null, trace_id: '8d57bc42-0ee4-4314-b2a3-3d693e62a111', workflow_active: false, workflow_terminal: false})),
-  'strategy-instances/7/chart': {source: 'POSTGRES_MARKET_AND_EXECUTION_FACTS', bars: [{time: '2026-07-13T01:00:00Z', open: 121, high: 126, low: 120, close: 125, volume: 1000, version: 1}], indicators: [{time: '2026-07-13T01:00:00Z', name: 'channel', value: 123}], markers: [{time: '2026-07-13T01:00:00Z', type: 'SIGNAL', label: 'Signal ENTER_LONG'}]},
+  'strategy-instances/7/chart': {source: 'POSTGRES_MARKET_AND_EXECUTION_FACTS', bars: [{time: '2026-07-13T01:00:00Z', open: 121, high: 126, low: 120, close: 125, volume: 1000, version: 1}], indicators: [{time: '2026-07-13T01:00:00Z', name: 'channel', value: 123}], markers: [{time: '2026-07-13T01:00:00Z', type: 'SIGNAL', label: 'Signal ENTER_LONG'}],
+    trade_markers: [{time: '2026-07-13T00:58:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 1 fill'}],
+    atr_bands: [{time: '2026-07-13T01:00:00Z', support: '118', resistance: '130'}]},
+  'strategy-instances/7/ledger': [
+    {id: 'run:2', run_id: 2, time: '2026-07-13T01:00:00Z', evaluated_at: '2026-07-13T01:00:04Z', bar_close: '125', spot: null, decision: 'TARGET_SET', signal_type: 'SET_TARGET', status: 'SET_TARGET', gate: null,
+      rps: null, rps_threshold: null, rps_passed: null, iv_score: null, iv_score_threshold: null, iv_passed: null, iv_rank: null, iv_percentile: null, tqs: null, tqs_threshold: null, tqs_passed: null,
+      atr_support: null, atr_resistance: null, oi_support: null, oi_resistance: null, selected_strategy: null, candidates: [], orders: [], target_count: 1, reason: 'Channel breakout above 124', reason_details: []},
+  ],
+  'strategy-instances/7/pnl': {currency: 'USD', running_pnl: '42.5', realized_pnl: '0', gross_realized_pnl: '0', unrealized_pnl: '42.5', commissions: '1', open_position: true, marks_complete: true, marks_fresh: true, fill_count: 1,
+    legs: [{instrument_id: 5, symbol: 'NVDA', quantity: '5', average_price: '116.5', mark_price: '125', mark_source: 'ibkr_live', mark_fresh: true, multiplier: '1', realized_pnl: '-1', unrealized_pnl: '42.5', open: true}],
+    series: [{time: '2026-07-13T00:58:00Z', realized: '-1', unrealized: '0', total: '-1', mark_basis: 'LAST_FILL'}, {time: '2026-07-13T01:00:05Z', realized: '-1', unrealized: '42.5', total: '41.5', mark_basis: 'CURRENT_MARK'}],
+    as_of: '2026-07-13T01:00:05Z', scope: 'STRATEGY_ATTRIBUTED_FILLS'},
   'instruments/search': [{symbol: 'NVDA', local_symbol: 'NVDA', conid: 4815747, asset_class: 'STK', exchange: 'SMART', primary_exchange: 'NASDAQ', currency: 'USD', description: 'NVIDIA Corporation', instrument_id: null}],
   orders: [
     {id: 1, internal_id: 'active-order-123', account_id: 'DU-PRIMARY', portfolio_id: 10, symbol: 'NVDA', side: 'BUY', order_type: 'LMT', time_in_force: 'DAY', broker_order_id: '991', broker_permanent_id: '', status: 'ACKNOWLEDGED', quantity: 10, filled_quantity: 4, average_fill_price: 123, created_at: '2026-07-13T00:00:00Z', updated_at: '2026-07-13T01:00:00Z'},
@@ -680,7 +691,21 @@ test('strategy detail maps backend chart data with no placeholder series', async
   expect(await screen.findByRole('heading', {name: 'Portable breakout'})).toBeInTheDocument()
   await user.click(screen.getByRole('tab', {name: 'Chart'}))
   expect(await screen.findByText(/POSTGRES_MARKET_AND_EXECUTION_FACTS/)).toBeInTheDocument()
-  expect(screen.getByRole('img', {name: /Strategy price, indicator, signal, target, order, and fill chart/})).toBeInTheDocument()
+  expect(screen.getByRole('img', {name: /Strategy price chart with ATR boundary, entry and exit points/})).toBeInTheDocument()
+  expect(screen.getByText(/Latest band 118 – 130 · close 125 inside the band/)).toBeInTheDocument()
+  expect(screen.getByText('Entry (1)')).toBeInTheDocument()
+})
+
+test('strategy detail shows the strategy running P&L and the decision ledger', async () => {
+  const user = userEvent.setup()
+  window.history.replaceState({}, '', '/strategies/7')
+  render(<App />)
+  const strip = await screen.findByLabelText('Strategy running P&L')
+  expect(strip).toHaveTextContent('+$42.50')
+  expect(strip).toHaveTextContent('Strategy-attributed fills only')
+  await user.click(screen.getByRole('tab', {name: 'Ledger'}))
+  expect(await screen.findByText('Channel breakout above 124')).toBeInTheDocument()
+  expect(screen.getByText('Target set')).toBeInTheDocument()
 })
 
 test('strategy detail displays the exact durable workflow, trace, and execution-price provenance', async () => {

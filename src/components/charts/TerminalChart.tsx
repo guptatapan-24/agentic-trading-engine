@@ -6,6 +6,8 @@ import {
   type IChartApi,
   type ISeriesApi,
   type LineData,
+  type LineStyle,
+  type LineType,
   type MouseEventParams,
   type SeriesMarker,
   type Time,
@@ -22,8 +24,13 @@ import {useLightweightChart} from './useLightweightChart'
 
 export interface ChartPoint extends RawLinePoint {}
 export interface CandlePoint extends RawCandlePoint {}
-export interface ChartLine {name: string; data: ChartPoint[]; color?: string; type?: 'line' | 'area'; kind?: 'primary' | 'indicator'}
-export interface ChartMarker {time: string; label: string; kind: 'signal' | 'target' | 'order' | 'fill'}
+export interface ChartLine {name: string; data: ChartPoint[]; color?: string; type?: 'line' | 'area'; kind?: 'primary' | 'indicator'; dashed?: boolean; step?: boolean}
+export interface ChartMarker {time: string; label: string; kind: 'signal' | 'target' | 'order' | 'fill' | 'entry' | 'exit' | 'entry-pending' | 'exit-pending'}
+
+// Numeric values of lightweight-charts' LineStyle.LargeDashed and LineType.WithSteps,
+// kept as literals so the chart works against a mocked module in tests.
+const DASHED = 3 as LineStyle
+const STEPPED = 1 as LineType
 
 type AnySeries = ISeriesApi<'Candlestick'> | ISeriesApi<'Line'> | ISeriesApi<'Area'> | ISeriesApi<'Histogram'>
 type SeriesDatum = CandlestickData<UTCTimestamp> | LineData<UTCTimestamp> | HistogramData<UTCTimestamp>
@@ -60,6 +67,10 @@ function syncSeries(record: SeriesRecord, next: SeriesDatum[]) {
 }
 
 function markerStyle(kind: ChartMarker['kind'], theme: ReturnType<typeof buildChartTheme>): Pick<SeriesMarker<Time>, 'position' | 'shape' | 'color'> {
+  if (kind === 'entry') return {position: 'belowBar', shape: 'arrowUp', color: theme.positive}
+  if (kind === 'exit') return {position: 'aboveBar', shape: 'arrowDown', color: theme.negative}
+  if (kind === 'entry-pending') return {position: 'belowBar', shape: 'circle', color: theme.palette[3]}
+  if (kind === 'exit-pending') return {position: 'aboveBar', shape: 'circle', color: theme.palette[3]}
   if (kind === 'fill') return {position: 'belowBar', shape: 'arrowUp', color: theme.positive}
   if (kind === 'order') return {position: 'aboveBar', shape: 'circle', color: theme.palette[3]}
   if (kind === 'target') return {position: 'aboveBar', shape: 'square', color: theme.palette[1]}
@@ -165,7 +176,7 @@ export function TerminalChart({id, lines = [], candles = [], markers = [], heigh
           const api = chart.addAreaSeries({lineColor: color, topColor: `${color}30`, bottomColor: `${color}03`, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true})
           record = {api, type, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
         } else {
-          const api = chart.addLineSeries({color, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true})
+          const api = chart.addLineSeries({color, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true, ...(line.dashed ? {lineStyle: DASHED} : {}), ...(line.step ? {lineType: STEPPED} : {})})
           record = {api, type, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
         }
         lineRefs.current.set(line.name, record)
@@ -193,6 +204,15 @@ export function TerminalChart({id, lines = [], candles = [], markers = [], heigh
       }).sort((left, right) => Number(left.time) - Number(right.time)))
     }
   }, [chartRef, hasCandles, markers, preferences.chartType, preferences.volumeVisible, preparedCandles, preparedLines, ready, theme])
+
+  // Frame the whole series once it first arrives; otherwise a short history is
+  // drawn at default bar spacing and squeezed against the right edge.
+  const fitted = useRef(false)
+  useEffect(() => {
+    if (!ready || !hasData || fitted.current) return
+    fitted.current = true
+    chartRef.current?.timeScale().fitContent()
+  }, [chartRef, hasData, ready])
 
   useEffect(() => {
     chartRef.current?.priceScale('right').applyOptions({mode: preferences.percentageScale ? PriceScaleMode.Percentage : PriceScaleMode.Normal, autoScale: true})

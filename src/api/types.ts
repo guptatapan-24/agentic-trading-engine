@@ -712,11 +712,129 @@ export interface StrategyChartMarker {
   value?: DecimalValue
 }
 
+/** An executed entry or exit of the whole strategy (every leg as one point),
+ * or the latest decision still waiting for its fills. */
+export interface StrategyTradeMarker {
+  time: string
+  type: 'ENTRY' | 'EXIT'
+  status: 'FILLED' | 'PENDING'
+  label: string
+}
+
+/** The frozen ATR boundary in force for a bar. */
+export interface StrategyAtrBand {
+  time: string
+  support: DecimalValue
+  resistance: DecimalValue
+}
+
 export interface StrategyChartData {
   bars: StrategyChartBar[]
   indicators: StrategyChartIndicator[]
   markers: StrategyChartMarker[]
+  trade_markers?: StrategyTradeMarker[]
+  atr_bands?: StrategyAtrBand[]
   source: string
+}
+
+export type StrategyLedgerDecision =
+  | 'ENTERED' | 'EXITED' | 'HOLDING' | 'ORDERS_WORKING' | 'NO_TRADE' | 'TARGET_SET'
+  | 'ERROR' | 'NOT_EVALUATED' | 'AWAITING_QUOTES'
+
+export interface StrategyLedgerCandidate {
+  strategy_key?: string | null
+  eligible: boolean
+  rejection_reason?: string | null
+  iv_score?: DecimalValue | null
+  tqs?: DecimalValue | null
+  pop?: DecimalValue | null
+  expected_pnl?: DecimalValue | null
+  max_loss?: DecimalValue | null
+}
+
+export interface StrategyLedgerOrder {
+  id: string
+  symbol: string
+  side: string
+  quantity: DecimalValue
+  filled_quantity: DecimalValue
+  average_fill_price: DecimalValue
+  status: string
+}
+
+/** One evaluated bar: what was decided, on what numbers, and why. */
+export interface StrategyLedgerRow {
+  id: string
+  run_id: number | null
+  time: string | null
+  evaluated_at: string | null
+  bar_close: DecimalValue | null
+  spot: DecimalValue | null
+  decision: StrategyLedgerDecision
+  signal_type: string | null
+  status: string | null
+  gate: string | null
+  rps: DecimalValue | null
+  rps_threshold: DecimalValue | null
+  rps_passed: boolean | null
+  iv_score: DecimalValue | null
+  iv_score_threshold: DecimalValue | null
+  iv_passed: boolean | null
+  iv_rank: DecimalValue | null
+  iv_percentile: DecimalValue | null
+  tqs: DecimalValue | null
+  tqs_threshold: DecimalValue | null
+  tqs_passed: boolean | null
+  atr_support: DecimalValue | null
+  atr_resistance: DecimalValue | null
+  oi_support: DecimalValue | null
+  oi_resistance: DecimalValue | null
+  selected_strategy: string | null
+  candidates: StrategyLedgerCandidate[]
+  orders: StrategyLedgerOrder[]
+  target_count: number
+  reason: string
+  reason_details: string[]
+}
+
+export interface StrategyPnlLeg {
+  instrument_id: number
+  symbol: string
+  quantity: DecimalValue
+  average_price: DecimalValue
+  mark_price: DecimalValue | null
+  mark_source: string | null
+  mark_fresh: boolean
+  multiplier: DecimalValue
+  realized_pnl: DecimalValue
+  unrealized_pnl: DecimalValue
+  open: boolean
+}
+
+export interface StrategyPnlPoint {
+  time: string
+  realized: DecimalValue
+  unrealized: DecimalValue
+  total: DecimalValue
+  mark_basis: 'LAST_FILL' | 'CURRENT_MARK'
+}
+
+/** P&L of this strategy's attributed fills only, never the account's. */
+export interface StrategyPnl {
+  currency: string
+  running_pnl: DecimalValue
+  realized_pnl: DecimalValue
+  gross_realized_pnl: DecimalValue
+  unrealized_pnl: DecimalValue
+  commissions: DecimalValue
+  open_position: boolean
+  marks_complete: boolean
+  marks_fresh: boolean
+  fill_count: number
+  legs: StrategyPnlLeg[]
+  series: StrategyPnlPoint[]
+  as_of: string
+  scope: string
 }
 
 export interface RiskPolicy {
