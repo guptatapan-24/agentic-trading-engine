@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import {afterEach,beforeEach,vi} from 'vitest'
+import React from 'react'
 import {cleanup} from '@testing-library/react'
 
 // jsdom 27 does not expose `localStorage` on the window it hands Vitest, so
@@ -34,6 +35,9 @@ beforeEach(() => {
 })
 afterEach(()=>cleanup())
 const series = () => ({setData: vi.fn(), update: vi.fn(), setMarkers: vi.fn(), priceScale: () => ({applyOptions: vi.fn()})})
+// Plotly needs a real canvas and layout engine; tests only need the traces it is given.
+vi.mock('plotly.js-dist-min', () => ({default: {}}))
+vi.mock('react-plotly.js/factory', () => ({default: () => ({data}: {data: {name?: string}[]}) => React.createElement('div', {'data-testid': 'plotly-chart', 'data-traces': data.map((trace) => trace.name).join('|')})}))
 vi.mock('lightweight-charts', () => ({
   ColorType: {Solid: 'Solid'},
   PriceScaleMode: {Normal: 0, Percentage: 2},

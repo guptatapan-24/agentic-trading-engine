@@ -219,14 +219,5 @@
 .ledger-drawer-reason ul { margin: 0; padding-left: 1.1rem; color: var(--text-soft); font-size: .82rem; line-height: 1.5; }
 .ledger-drawer-heading { margin: 1.1rem 0 .5rem; color: var(--text-soft); font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; }
 
-.trade-chart-legend { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.1rem; margin-bottom: .65rem; color: var(--text-soft); font-size: .78rem; }
-.trade-chart-legend span { display: flex; align-items: center; gap: .4rem; }
-.trade-chart-legend strong { margin-left: auto; color: var(--text); font-size: .8rem; font-weight: 600; }
-.trade-chart-legend i { font-style: normal; }
-.legend-arrow.entry { color: var(--positive); }
-.legend-arrow.exit { color: var(--critical); }
-.legend-dot.pending { width: 9px; height: 9px; border-radius: 50%; background: var(--warning); }
-.legend-dash { width: 18px; height: 0; border-top: 2px dashed; }
-.legend-dash.resistance { border-color: var(--critical); }
-.legend-dash.support { border-color: var(--positive); }
+.chart-pill { padding: .3rem .6rem; border-radius: 999px; background: #132634; color: #9cc2da; font-size: .68rem; letter-spacing: .04em; white-space: nowrap; }
 .ledger-time { white-space: nowrap; }

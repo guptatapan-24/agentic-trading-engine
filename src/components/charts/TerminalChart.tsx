@@ -24,9 +24,7 @@ import {useLightweightChart} from './useLightweightChart'
 
 export interface ChartPoint extends RawLinePoint {}
 export interface CandlePoint extends RawCandlePoint {}
-export interface ChartLine {name: string; data: ChartPoint[]; color?: string; type?: 'line' | 'area'; kind?: 'primary' | 'indicator'; dashed?: boolean; step?: boolean
-  /** false keeps the line out of the price-scale fit, so it cannot squash the candles. */
-  autoscale?: boolean}
+export interface ChartLine {name: string; data: ChartPoint[]; color?: string; type?: 'line' | 'area'; kind?: 'primary' | 'indicator'; dashed?: boolean; step?: boolean}
 export interface ChartMarker {time: string; label: string; kind: 'signal' | 'target' | 'order' | 'fill' | 'entry' | 'exit' | 'entry-pending' | 'exit-pending'}
 
 // Numeric values of lightweight-charts' LineStyle.LargeDashed and LineType.WithSteps,
@@ -40,7 +38,6 @@ type SeriesDatum = CandlestickData<UTCTimestamp> | LineData<UTCTimestamp> | Hist
 interface SeriesRecord {
   api: AnySeries
   type: 'candlestick' | 'line' | 'area' | 'histogram'
-  autoscale?: boolean
   previous: SeriesDatum[]
   setData: (data: SeriesDatum[]) => void
   update: (data: SeriesDatum) => void
@@ -172,16 +169,15 @@ export function TerminalChart({id, lines = [], candles = [], markers = [], heigh
     preparedLines.forEach((line, index) => {
       const type = line.type || 'line'
       let record = lineRefs.current.get(line.name)
-      const autoscale = line.autoscale !== false
-      if (record && (record.type !== type || record.autoscale !== autoscale)) { remove(chart, record); lineRefs.current.delete(line.name); record = undefined }
+      if (record && record.type !== type) { remove(chart, record); lineRefs.current.delete(line.name); record = undefined }
       if (!record) {
         const color = line.color || theme.palette[(index + (hasCandles ? 1 : 0)) % theme.palette.length]
         if (type === 'area') {
           const api = chart.addAreaSeries({lineColor: color, topColor: `${color}30`, bottomColor: `${color}03`, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true})
-          record = {api, type, autoscale, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
+          record = {api, type, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
         } else {
-          const api = chart.addLineSeries({color, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true, ...(line.dashed ? {lineStyle: DASHED} : {}), ...(line.step ? {lineType: STEPPED} : {}), ...(autoscale ? {} : {autoscaleInfoProvider: () => null})})
-          record = {api, type, autoscale, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
+          const api = chart.addLineSeries({color, lineWidth: 2, title: line.name, priceLineVisible: false, lastValueVisible: true, ...(line.dashed ? {lineStyle: DASHED} : {}), ...(line.step ? {lineType: STEPPED} : {})})
+          record = {api, type, previous: [], setData: (data) => api.setData(data as LineData<UTCTimestamp>[]), update: (data) => api.update(data as LineData<UTCTimestamp>)}
         }
         lineRefs.current.set(line.name, record)
       }

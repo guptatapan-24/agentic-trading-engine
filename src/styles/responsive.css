@@ -82,5 +82,5 @@
 
 @media (max-width: 900px) {
   .pnl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .running-pnl-strip small, .trade-chart-legend strong { margin-left: 0; }
+  .running-pnl-strip small { margin-left: 0; }
 }

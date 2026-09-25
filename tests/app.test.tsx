@@ -693,7 +693,7 @@ test('strategy detail maps backend chart data with no placeholder series', async
   expect(await screen.findByText(/POSTGRES_MARKET_AND_EXECUTION_FACTS/)).toBeInTheDocument()
   expect(screen.getByRole('img', {name: /Strategy price chart with ATR boundary, entry and exit points/})).toBeInTheDocument()
   expect(screen.getByText(/Latest band 118 – 130 · close 125 inside the band/)).toBeInTheDocument()
-  expect(screen.getByText('Entry (1)')).toBeInTheDocument()
+  expect((await screen.findByTestId('plotly-chart')).dataset.traces).toBe('Underlying OHLC|ATR support|ATR resistance|Entry fill')
 })
 
 test('strategy detail shows the strategy running P&L and the decision ledger', async () => {

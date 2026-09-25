@@ -4,7 +4,8 @@ import {MemoryRouter} from 'react-router-dom'
 
 import type {StrategyLedgerRow} from '../src/api/types'
 import {StrategyLedgerGrid, filterLedger} from '../src/features/strategies/StrategyLedger'
-import {atrLines, pnlCurve, snapToBar, tradeMarkers} from '../src/features/strategies/StrategyPerformance'
+import {pnlCurve} from '../src/features/strategies/StrategyPerformance'
+import {plotTime, priceTraces, snapToBar} from '../src/features/strategies/strategyPriceChart'
 
 function row(overrides: Partial<StrategyLedgerRow>): StrategyLedgerRow {
   return {
@@ -83,42 +84,36 @@ test('ledger filter groups decisions', () => {
   expect(filterLedger([refused, entered, failed], 'problems').map((item) => item.id)).toEqual(['job:9'])
 })
 
-test('entry and exit markers land on the bar that contains the fill', () => {
+test('trade points land on the bar that contains the fill', () => {
   const bars = ['2026-09-04T10:00:00Z', '2026-09-04T10:05:00Z', '2026-09-04T10:10:00Z'].map((time) => new Date(time).getTime())
   expect(snapToBar('2026-09-04T10:02:00Z', bars)).toBe('2026-09-04T10:05:00.000Z')
   expect(snapToBar('2026-09-04T11:00:00Z', bars)).toBe('2026-09-04T10:10:00.000Z')
-  expect(tradeMarkers([
-    {time: '2026-09-04T10:02:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 4 fills'},
-    {time: '2026-09-04T10:10:00Z', type: 'EXIT', status: 'PENDING', label: 'Exit signal · awaiting fill'},
-  ], bars).map((marker) => marker.kind)).toEqual(['entry', 'exit-pending'])
 })
 
-test('the ATR boundary is drawn as dashed step lines', () => {
-  const lines = atrLines({bars: [], indicators: [], markers: [], source: 'x', atr_bands: [{time: '2026-09-04T10:00:00Z', support: '21700', resistance: '22300'}]})
-  expect(lines.map((line) => [line.name, line.dashed, line.step, line.data[0].value])).toEqual([
-    ['ATR resistance', true, true, 22300],
-    ['ATR support', true, true, 21700],
+test('the price chart draws the ATR range, OI walls and trades like the backtest audit', () => {
+  const bar = (time: string, close: number) => ({time, open: close, high: close + 5, low: close - 5, close, volume: 1, version: 1})
+  const traces = priceTraces({
+    bars: [bar('2026-09-04T10:00:00Z', 22000), bar('2026-09-04T10:05:00Z', 22040)], indicators: [], markers: [], source: 'x',
+    atr_bands: [{time: '2026-09-04T10:00:00Z', support: '21700', resistance: '22300'}],
+    trade_markers: [
+      {time: '2026-09-04T10:02:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
+      {time: '2026-09-04T10:04:00Z', type: 'EXIT', status: 'FILLED', label: 'Exit · 1 fill'},
+    ],
+  }, [
+    row({id: 'run:2', time: '2026-09-04T10:05:00Z', decision: 'ENTERED', spot: 22040, oi_support: 21800, oi_resistance: 22200, selected_strategy: 'IRON_CONDOR', rps: 0.71,
+      candidates: [{strategy_key: 'IRON_CONDOR', eligible: true, pop: 0.64, expected_pnl: 120, max_loss: 900}]}),
+    row({id: 'run:0', time: '2026-09-03T10:00:00Z', oi_support: 1, oi_resistance: 2}),
   ])
-})
-
-test('only the ATR edge nearest the price drives the price scale', () => {
-  const data = {bars: [], indicators: [], markers: [], source: 'x', atr_bands: [{time: '2026-09-04T10:00:00Z', support: '21700', resistance: '22300'}]}
-  const autoscale = (close?: number) => atrLines(data, close).map((line) => line.autoscale)
-  expect(autoscale(21600)).toEqual([false, true])
-  expect(autoscale(22400)).toEqual([true, false])
-  expect(autoscale(22000)).toEqual([true, true])
-  expect(autoscale()).toEqual([true, true])
-})
-
-test('entries and exits on the same bar collapse into one marker each', () => {
-  const bars = [Date.parse('2026-09-04T10:05:00Z')]
-  const markers = tradeMarkers([
-    {time: '2026-09-04T10:01:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
-    {time: '2026-09-04T10:02:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
-    {time: '2026-09-04T10:03:00Z', type: 'EXIT', status: 'FILLED', label: 'Exit · 1 fill'},
-    {time: '2026-09-04T10:09:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
-  ], bars)
-  expect(markers.map((marker) => [marker.kind, marker.label])).toEqual([['entry', 'Entry ×3'], ['exit', 'Exit · 1 fill']])
+  const byName = Object.fromEntries(traces.map((trace) => [trace.name, trace])) as Record<string, Record<string, unknown>>
+  expect(Object.keys(byName)).toEqual(['Underlying OHLC', 'ATR support', 'ATR resistance', 'Put OI wall', 'Call OI wall', 'RPS + POP entry', 'Entry fill', 'Exit fill'])
+  expect(byName['ATR support'].line).toEqual({color: '#30d79b', width: 2, shape: 'hv'})
+  expect(byName['ATR resistance'].y).toEqual([22300])
+  // Ledger rows before the first bar would stretch the time axis; they are left out.
+  expect(byName['Put OI wall'].y).toEqual([21800])
+  expect(byName['Entry fill'].y).toEqual([22040])
+  expect(byName['Entry fill'].x).toEqual([plotTime('2026-09-04T10:05:00Z')])
+  expect(String((byName['RPS + POP entry'].text as string[])[0])).toContain('IRON CONDOR<br>RPS 0.71 · POP 64%')
+  expect(byName['Exit fill'].mode).toBe('markers')
 })
 
 test('the running P&L curve ends on the headline figure', () => {

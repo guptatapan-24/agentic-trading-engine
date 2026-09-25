@@ -28,7 +28,7 @@ export function StrategyDetailPage() {
   const strategy = useQuery(queries.strategy(id))
   const timeline = useQuery({...queries.strategyTimeline(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Activity')})
   const chart = useQuery({...queries.strategyChart(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Chart')})
-  const ledger = useQuery({...queries.strategyLedger(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Ledger')})
+  const ledger = useQuery({...queries.strategyLedger(id), enabled: id > 0 && (tab === 'Overview' || tab === 'Ledger' || tab === 'Chart')})
   const pnl = useQuery(queries.strategyPnl(id))
   const action = useMutation({
     mutationFn: ({name, reason, retryKey}: {name: 'enable' | 'pause' | 'flatten'; reason?: string; retryKey?: string}) => {
@@ -81,7 +81,7 @@ export function StrategyDetailPage() {
     <div className="tabs" role="tablist" aria-label="Strategy details">{tabs.map((name) => <button key={name} role="tab" aria-selected={tab === name} className={tab === name ? 'active' : ''} onClick={() => setSearchParams({tab: name.toLowerCase()})}>{name}</button>)}</div>
     {tab === 'Overview' && <OverviewTab strategy={item} timeline={timeline.data || []} timelineLoading={timeline.isLoading} chart={chart} ledger={ledger} pnl={pnl} />}
     {tab === 'Ledger' && <StrategyLedgerPanel query={ledger} pageSize={50} />}
-    {tab === 'Chart' && <StrategyTradeChart query={chart} />}
+    {tab === 'Chart' && <StrategyTradeChart query={chart} ledger={ledger.data} symbol={item.symbol} />}
     {tab === 'Activity' && <ActivityTab query={timeline} />}
     {tab === 'Configuration' && <ConfigurationTab strategy={item} />}
     {tab === 'Advanced' && <AdvancedTab strategy={item} />}
@@ -101,7 +101,7 @@ function OverviewTab({strategy, timeline, timelineLoading, chart, ledger, pnl}: 
     </section>
     <div className="detail-grid">
       <StrategyPnlPanel query={pnl} />
-      <StrategyTradeChart query={chart} />
+      <StrategyTradeChart query={chart} ledger={ledger.data} symbol={strategy.symbol} />
       <StrategyLedgerPanel query={ledger} pageSize={10} title="Recent decisions" />
     </div>
     <section className="metric-grid compact">

@@ -1,9 +1,13 @@
 import {DataGrid, type GridColDef} from '@mui/x-data-grid'
+import {lazy, Suspense} from 'react'
 import type {UseQueryResult} from '@tanstack/react-query'
-import type {DecimalValue, StrategyChartData, StrategyPnl, StrategyPnlLeg, StrategyTradeMarker} from '../../api/types'
-import {TerminalChart, type ChartLine, type ChartMarker} from '../../components/charts/TerminalChart'
+import type {DecimalValue, StrategyChartData, StrategyLedgerRow, StrategyPnl, StrategyPnlLeg} from '../../api/types'
+import {TerminalChart, type ChartLine} from '../../components/charts/TerminalChart'
 import {EmptyState, ErrorState, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatMoney, formatNumber} from '../../components/ui'
 import {TerminalMuiProvider, terminalGridSx} from '../../components/ui/muiTheme'
+import {priceTraces} from './strategyPriceChart'
+
+const PlotlyChart = lazy(() => import('../../components/charts/PlotlyChart'))
 
 function signed(value: DecimalValue | undefined) {
   const number = Number(value ?? 0)
@@ -84,69 +88,29 @@ export function pnlCurve(pnl: StrategyPnl): ChartLine[] {
   return data.length > 1 ? [{name: 'Running P&L', type: 'area', data}] : []
 }
 
-/** Place a marker on the bar that contains it: bars are stamped with their
- * window end, so that is the first bar ending at or after the event. */
-export function snapToBar(time: string, barTimes: number[]) {
-  const target = new Date(time).getTime()
-  if (!barTimes.length || !Number.isFinite(target)) return time
-  const match = barTimes.find((barTime) => barTime >= target) ?? barTimes[barTimes.length - 1]
-  return new Date(match).toISOString()
-}
-
-/** One marker per bar and kind: several entries or exits on the same bar
- * would otherwise stack into a column of labels that hides the candles. */
-export function tradeMarkers(markers: StrategyTradeMarker[], barTimes: number[]): ChartMarker[] {
-  const grouped = new Map<string, {marker: ChartMarker; count: number}>()
-  markers.forEach((item) => {
-    const time = snapToBar(item.time, barTimes)
-    const kind = `${item.type === 'ENTRY' ? 'entry' : 'exit'}${item.status === 'PENDING' ? '-pending' : ''}` as ChartMarker['kind']
-    const group = grouped.get(`${time}:${kind}`)
-    if (!group) { grouped.set(`${time}:${kind}`, {marker: {time, kind, label: item.label}, count: 1}); return }
-    group.count += 1
-    group.marker.label = `${item.type === 'ENTRY' ? 'Entry' : 'Exit'} ×${group.count}`
-  })
-  return [...grouped.values()].map((group) => group.marker)
-}
-
-/** The frozen band is often wide of the day's price. Fit the price scale to
- * the candles and the edge nearest the latest close only, so a far edge does
- * not flatten the candles; it is still drawn when the view reaches it. */
-export function atrLines(data: StrategyChartData, lastClose?: number): ChartLine[] {
-  const bands = data.atr_bands || []
-  if (!bands.length) return []
-  const band = bands[bands.length - 1]
-  const below = lastClose !== undefined && lastClose < Number(band.support)
-  const above = lastClose !== undefined && lastClose > Number(band.resistance)
-  return [
-    {name: 'ATR resistance', color: '#ef5f67', dashed: true, step: true, autoscale: !below, data: bands.map((band) => ({time: band.time, value: Number(band.resistance)}))},
-    {name: 'ATR support', color: '#28b781', dashed: true, step: true, autoscale: !above, data: bands.map((band) => ({time: band.time, value: Number(band.support)}))},
-  ]
-}
-
-export function StrategyTradeChart({query}: {query: UseQueryResult<StrategyChartData, Error>}) {
+export function StrategyTradeChart({query, ledger = [], symbol}: {query: UseQueryResult<StrategyChartData, Error>; ledger?: StrategyLedgerRow[]; symbol?: string}) {
   if (query.isLoading) return <TerminalPanel id="strategy-chart-loading" collapsible={false}><Skeleton height={420} /></TerminalPanel>
   if (query.isError || !query.data) return <ErrorState title="Strategy chart is unavailable" error={query.error} onRetry={() => void query.refetch()} />
   const data = query.data
-  const bars = data.bars.map((bar) => ({time: bar.time, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close), volume: Number(bar.volume)}))
-  const barTimes = bars.map((bar) => new Date(bar.time).getTime()).filter(Number.isFinite).sort((left, right) => left - right)
-  const markers = tradeMarkers(data.trade_markers || [], barTimes)
-  const lastClose = bars.at(-1)?.close
-  const lines = atrLines(data, lastClose)
   const band = data.atr_bands?.at(-1)
+  const lastClose = data.bars.length ? Number(data.bars.at(-1)!.close) : undefined
   const position = band && lastClose !== undefined
     ? lastClose > Number(band.resistance) ? 'above the band' : lastClose < Number(band.support) ? 'below the band' : 'inside the band'
     : null
-  const entries = (data.trade_markers || []).filter((marker) => marker.type === 'ENTRY' && marker.status === 'FILLED').length
-  const exits = (data.trade_markers || []).filter((marker) => marker.type === 'EXIT' && marker.status === 'FILLED').length
-  return <TerminalPanel id="strategy-chart" title="Price, ATR boundary & trade points" description={`Source: ${data.source}. Only executed entries and exits are marked; the dashed lines are the frozen ATR boundary.`} className="detail-wide">
-    <div className="trade-chart-legend">
-      <span><i className="legend-arrow entry">▲</i>Entry ({entries})</span>
-      <span><i className="legend-arrow exit">▼</i>Exit ({exits})</span>
-      <span><i className="legend-dot pending" />Signal awaiting fill</span>
-      <span><i className="legend-dash resistance" />ATR resistance</span>
-      <span><i className="legend-dash support" />ATR support</span>
-      {band ? <strong className="mono">Latest band {formatNumber(band.support, 2)} – {formatNumber(band.resistance, 2)}{position ? ` · close ${formatNumber(lastClose, 2)} ${position}` : ''}</strong> : <strong>No ATR boundary measured yet</strong>}
-    </div>
-    <TerminalChart id="strategy-price" height={460} defaultChartType="candlestick" candles={bars} lines={lines} markers={markers} ariaLabel="Strategy price chart with ATR boundary, entry and exit points" />
+  const summary = band
+    ? `Latest band ${formatNumber(band.support, 2)} – ${formatNumber(band.resistance, 2)}${position ? ` · close ${formatNumber(lastClose, 2)} ${position}` : ''}`
+    : 'No ATR boundary measured yet'
+  return <TerminalPanel id="strategy-chart" title="Underlying candles · daily ATR range · OI confirmation · trades" description={`${summary}. Source: ${data.source}.`} badge={<span className="chart-pill">PRIOR DAILY INPUTS</span>} className="detail-wide">
+    {data.bars.length === 0
+      ? <EmptyState title="No bars yet" description="The chart fills in from persisted final bars of this strategy's timeframe." />
+      : <div role="img" aria-label="Strategy price chart with ATR boundary, entry and exit points">
+        <Suspense fallback={<Skeleton height={390} />}>
+          <PlotlyChart data={priceTraces(data, ledger)} layout={{
+            xaxis: {title: {text: 'Timestamp'}, rangeslider: {visible: false}},
+            yaxis: {title: {text: `${symbol || 'Underlying'} price`}},
+            hovermode: 'x unified',
+          }} />
+        </Suspense>
+      </div>}
   </TerminalPanel>
 }
