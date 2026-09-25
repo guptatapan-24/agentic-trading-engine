@@ -4,7 +4,7 @@ import {MemoryRouter} from 'react-router-dom'
 
 import type {StrategyLedgerRow} from '../src/api/types'
 import {StrategyLedgerGrid, filterLedger} from '../src/features/strategies/StrategyLedger'
-import {atrLines, snapToBar, tradeMarkers} from '../src/features/strategies/StrategyPerformance'
+import {atrLines, pnlCurve, snapToBar, tradeMarkers} from '../src/features/strategies/StrategyPerformance'
 
 function row(overrides: Partial<StrategyLedgerRow>): StrategyLedgerRow {
   return {
@@ -99,4 +99,34 @@ test('the ATR boundary is drawn as dashed step lines', () => {
     ['ATR resistance', true, true, 22300],
     ['ATR support', true, true, 21700],
   ])
+})
+
+test('only the ATR edge nearest the price drives the price scale', () => {
+  const data = {bars: [], indicators: [], markers: [], source: 'x', atr_bands: [{time: '2026-09-04T10:00:00Z', support: '21700', resistance: '22300'}]}
+  const autoscale = (close?: number) => atrLines(data, close).map((line) => line.autoscale)
+  expect(autoscale(21600)).toEqual([false, true])
+  expect(autoscale(22400)).toEqual([true, false])
+  expect(autoscale(22000)).toEqual([true, true])
+  expect(autoscale()).toEqual([true, true])
+})
+
+test('entries and exits on the same bar collapse into one marker each', () => {
+  const bars = [Date.parse('2026-09-04T10:05:00Z')]
+  const markers = tradeMarkers([
+    {time: '2026-09-04T10:01:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
+    {time: '2026-09-04T10:02:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
+    {time: '2026-09-04T10:03:00Z', type: 'EXIT', status: 'FILLED', label: 'Exit · 1 fill'},
+    {time: '2026-09-04T10:09:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'},
+  ], bars)
+  expect(markers.map((marker) => [marker.kind, marker.label])).toEqual([['entry', 'Entry ×3'], ['exit', 'Exit · 1 fill']])
+})
+
+test('the running P&L curve ends on the headline figure', () => {
+  const series = [
+    {time: '2026-09-25T14:50:00Z', realized: '0', unrealized: '0', total: '-50', mark_basis: 'LAST_FILL'},
+    {time: '2026-09-25T14:57:06Z', realized: '-396.83', unrealized: '0', total: '-396.83', mark_basis: 'LAST_FILL'},
+  ]
+  const pnl = {running_pnl: '-484.58', as_of: '2026-09-25T15:00:00Z', series} as unknown as Parameters<typeof pnlCurve>[0]
+  expect(pnlCurve(pnl)[0].data.at(-1)).toEqual({time: '2026-09-25T15:00:00.000Z', value: -484.58})
+  expect(pnlCurve({...pnl, as_of: '2026-09-25T14:57:06.400Z'})[0].data).toHaveLength(2)
 })
