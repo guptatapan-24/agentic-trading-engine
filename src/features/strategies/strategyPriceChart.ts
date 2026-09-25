@@ -1,4 +1,4 @@
-import type {StrategyChartData, StrategyLedgerRow} from '../../api/types'
+import type {StrategyChartData, StrategyLedgerOrder, StrategyLedgerRow} from '../../api/types'
 import type {PlotTrace} from '../../components/charts/PlotlyChart'
 import {formatNumber, formatPercent} from '../../components/ui'
 
@@ -29,17 +29,56 @@ export function snapToBar(time: string, barTimes: number[]) {
 }
 
 const filledOrders = (row: StrategyLedgerRow) => row.orders.filter((order) => Number(order.filled_quantity) > 0)
-const orderLines = (row: StrategyLedgerRow) => filledOrders(row)
-  .map((order) => `${order.side} ${formatNumber(order.filled_quantity)} ${order.symbol} @ ${formatNumber(order.average_fill_price, 2)}`)
+const orderLine = (order: StrategyLedgerOrder) => `${order.side} ${formatNumber(order.filled_quantity)} ${order.symbol} @ ${formatNumber(order.average_fill_price, 2)}`
+const TRADE_DECISIONS = new Set(['ENTERED', 'EXITED', 'TARGET_SET'])
 
-function entryText(row: StrategyLedgerRow) {
+function entryText(row: StrategyLedgerRow, opening: StrategyLedgerOrder[]) {
   const chosen = row.candidates.find((item) => item.strategy_key === row.selected_strategy)
   return [
     row.selected_strategy?.replaceAll('_', ' ') || 'Entry',
     `RPS ${formatNumber(row.rps ?? undefined, 2)} · POP ${chosen?.pop == null ? '—' : formatPercent(chosen.pop)}`,
     `EV ${formatNumber(chosen?.expected_pnl ?? undefined, 2)} · max loss ${formatNumber(chosen?.max_loss ?? undefined, 2)}`,
-    ...orderLines(row),
+    ...opening.map(orderLine),
   ].join('<br>')
+}
+
+interface LedgerTrade {row: StrategyLedgerRow; orders: StrategyLedgerOrder[]}
+
+/** Entries and exits from the orders the ledger attaches to each decision, in
+ * order: an entry is the strategy leaving flat, an exit is it returning to
+ * flat. Fill timestamps are not used, so a broker clock that disagrees with
+ * the bars cannot move a trade off the candle it was decided on. */
+export function ledgerTrades(rows: StrategyLedgerRow[]) {
+  const position = new Map<string, number>()
+  const flat = () => [...position.values()].every((quantity) => Math.abs(quantity) < 1e-9)
+  const entries: LedgerTrade[] = []
+  const exits: LedgerTrade[] = []
+  rows.forEach((row, index) => {
+    let entry: LedgerTrade | null = null
+    let exit: LedgerTrade | null = null
+    filledOrders(row).forEach((order) => {
+      const before = position.get(order.symbol) ?? 0
+      const after = before + (order.side === 'SELL' ? -1 : 1) * Number(order.filled_quantity)
+      const wasFlat = flat()
+      position.set(order.symbol, after)
+      const opening = Math.abs(after) > Math.abs(before)
+      if (wasFlat && !flat()) entries.push(entry = {row, orders: []})
+      if (opening && entry) entry.orders.push(order)
+      if (!opening) (exit ??= {row, orders: []}).orders.push(order)
+      if (!wasFlat && flat() && exit) {
+        // Closed inside an entry's window without an exit decision: the
+        // execution layer exited after the last bar that still held it.
+        if (row.decision !== 'EXITED' && entry) {
+          const next = rows.findIndex((item, later) => later > index && TRADE_DECISIONS.has(item.decision))
+          const held = rows.slice(index + 1, next === -1 ? undefined : next).filter((item) => item.decision === 'HOLDING').at(-1)
+          if (held) exit.row = held
+        }
+        exits.push(exit)
+        exit = null
+      }
+    })
+  })
+  return {entries, exits}
 }
 
 export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[] = []): PlotTrace[] {
@@ -52,17 +91,30 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
   const bands = data.atr_bands || []
   // A decision sits on the candle it was made on, not on its own spot figure,
   // which is the frozen daily observation and would float off the candles.
-  const at = (row: StrategyLedgerRow) => closes.get(Date.parse(row.time!)) ?? number(row.bar_close) ?? number(row.spot)
+  // Entries hang just under the candle and exits just over it, so neither
+  // hides the bar they mark.
+  const byTime = new Map(bars.map((bar) => [Date.parse(bar.time), bar]))
+  // Sized off everything plotted: the ATR band usually sets the price range.
+  const plotted = [
+    ...bars.flatMap((bar) => [Number(bar.high), Number(bar.low)]),
+    ...bands.flatMap((band) => [number(band.support), number(band.resistance)]),
+    ...rows.flatMap((row) => [number(row.oi_support), number(row.oi_resistance)]),
+  ].filter((value): value is number => value !== null && Number.isFinite(value))
+  const gap = plotted.length ? (Math.max(...plotted) - Math.min(...plotted)) * 0.025 : 0
+  const at = (row: StrategyLedgerRow, side: 'below' | 'above') => {
+    const bar = byTime.get(Date.parse(row.time!))
+    if (!bar) return number(row.bar_close) ?? number(row.spot)
+    return side === 'below' ? Number(bar.low) - gap : Number(bar.high) + gap
+  }
 
   // The ledger attaches every order to the decision that produced it, so a
   // trade is drawn on that decision's bar. Fill wall-clock times can lie past
   // the last candle (bars evaluated late), which would pile every trade onto it.
   const attributed = rows.some((row) => row.orders.length > 0)
-  const entryRows = attributed
-    ? rows.filter((row) => row.decision === 'ENTERED' && filledOrders(row).length > 0)
-    // Without order attribution, a run of entry signals is one entry.
-    : rows.filter((row, index) => row.decision === 'ENTERED' && rows[index - 1]?.decision !== 'ENTERED')
-  const exitRows = rows.filter((row) => row.decision === 'EXITED' && (!attributed || filledOrders(row).length > 0))
+  const traded = attributed ? ledgerTrades(rows) : null
+  // Without order attribution, a run of entry signals is one entry.
+  const entryTrades = traded?.entries
+    ?? rows.filter((row, index) => row.decision === 'ENTERED' && rows[index - 1]?.decision !== 'ENTERED').map((row) => ({row, orders: []}))
 
   const trades = (attributed ? (data.trade_markers || []).filter((marker) => marker.status === 'PENDING') : data.trade_markers || []).map((marker) => {
     const time = snapToBar(marker.time, barTimes)
@@ -74,8 +126,8 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
     marker: {size: 9, color},
     hovertemplate: '%{text}<br>%{x}<extra></extra>',
   })
-  const exits = attributed
-    ? exitRows.map((row) => ({x: plotTime(row.time!), y: at(row), label: ['Exit', row.reason, ...orderLines(row)].filter(Boolean).join('<br>')}))
+  const exits = traded
+    ? traded.exits.map(({row, orders}) => ({x: plotTime(row.time!), y: at(row, 'above'), label: ['Exit', ...orders.map(orderLine)].join('<br>')}))
     : trades.filter((item) => item.type === 'EXIT' && item.status === 'FILLED')
 
   return [
@@ -107,12 +159,12 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
       line: {color: '#cc7dff', width: 1, dash: 'dot'}, marker: {size: 4}, connectgaps: false,
     },
     tradeTrace('Entry fill', MARKER_COLORS.ENTRY, attributed ? [] : trades.filter((item) => item.type === 'ENTRY' && item.status === 'FILLED')),
-    tradeTrace('Exit fill', MARKER_COLORS.EXIT, exits),
+    {...tradeTrace('Exit fill', MARKER_COLORS.EXIT, exits), marker: {size: 10, color: MARKER_COLORS.EXIT, symbol: 'triangle-down', line: {color: '#151d24', width: 1}}},
     tradeTrace('Signal awaiting fill', MARKER_COLORS.PENDING, trades.filter((item) => item.status === 'PENDING')),
     // Last, so an entry is never hidden under a fill point on the same bar.
     {
       type: 'scatter', mode: 'markers', name: 'RPS + POP entry',
-      x: entryRows.map((row) => plotTime(row.time!)), y: entryRows.map(at), text: entryRows.map(entryText),
+      x: entryTrades.map(({row}) => plotTime(row.time!)), y: entryTrades.map(({row}) => at(row, 'below')), text: entryTrades.map(({row, orders}) => entryText(row, orders)),
       marker: {size: 12, color: '#f6b84a', symbol: 'triangle-up', line: {color: '#151d24', width: 1}},
       hovertemplate: '%{text}<br>%{x}<extra></extra>',
     },

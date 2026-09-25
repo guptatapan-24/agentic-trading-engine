@@ -126,23 +126,33 @@ test('the running P&L curve ends on the headline figure', () => {
   expect(pnlCurve({...pnl, as_of: '2026-09-25T14:57:06.400Z'})[0].data).toHaveLength(2)
 })
 
-test('trades sit on the bar of the decision whose orders filled, not on late fill times', () => {
+test('trades come from the ledger orders, not from fill times that lie past the last bar', () => {
   const bar = (time: string, close: number) => ({time, open: close, high: close + 5, low: close - 5, close, volume: 1, version: 1})
-  const order = (filled: number, side = 'BUY') => ({id: 'o', symbol: 'NIFTY26SEP23200CE', side, quantity: 65, filled_quantity: filled, average_fill_price: 87.25, status: filled ? 'FILLED' : 'CANCELLED'})
+  const order = (side: string, symbol: string) => ({id: `${side}${symbol}`, symbol, side, quantity: 65, filled_quantity: 65, average_fill_price: 87.25, status: 'FILLED'})
+  // As the live ledger has it: an entry row carries the two opening legs and
+  // the two closing legs the execution layer sent before the next decision.
+  const roundTrip = [order('BUY', 'NIFTY26SEP23200CE'), order('SELL', 'NIFTY26SEP23150CE'), order('SELL', 'NIFTY26SEP23200CE'), order('BUY', 'NIFTY26SEP23150CE')]
   const traces = priceTraces({
-    bars: [bar('2026-09-25T09:31:00Z', 23110), bar('2026-09-25T09:32:00Z', 23120), bar('2026-09-25T09:33:00Z', 23130)], indicators: [], markers: [], source: 'x',
-    // Filled hours after the last bar: must not be pinned onto it.
-    trade_markers: [{time: '2026-09-25T14:48:00Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'}],
+    bars: ['09:31', '09:32', '09:33', '09:34'].map((minute, index) => bar(`2026-09-25T${minute}:00Z`, 23110 + index * 10)), indicators: [], markers: [], source: 'x',
+    trade_markers: [{time: '2026-09-25T14:47:40Z', type: 'ENTRY', status: 'FILLED', label: 'Entry · 3 fills'}],
   }, [
-    row({id: 'run:1', time: '2026-09-25T09:31:00Z', decision: 'ENTERED', spot: 23105, orders: [order(65)]}),
-    row({id: 'run:2', time: '2026-09-25T09:32:00Z', decision: 'ENTERED', spot: 23105, orders: [order(0)]}),
-    row({id: 'run:3', time: '2026-09-25T09:33:00Z', decision: 'EXITED', spot: 23105, reason: 'Soft exit', orders: [order(65, 'SELL')]}),
+    row({id: 'run:1', time: '2026-09-25T09:31:00Z', decision: 'ENTERED', orders: roundTrip}),
+    row({id: 'run:2', time: '2026-09-25T09:32:00Z', decision: 'HOLDING', orders: []}),
+    row({id: 'run:3', time: '2026-09-25T09:33:00Z', decision: 'ENTERED', orders: roundTrip.slice(0, 2)}),
+    row({id: 'run:4', time: '2026-09-25T09:34:00Z', decision: 'HOLDING', orders: []}),
   ])
   const byName = Object.fromEntries(traces.map((trace) => [trace.name, trace])) as Record<string, Record<string, unknown>>
-  expect(byName['RPS + POP entry'].x).toEqual([plotTime('2026-09-25T09:31:00Z')])
-  expect(byName['RPS + POP entry'].y).toEqual([23110])
-  expect(String((byName['RPS + POP entry'].text as string[])[0])).toContain('BUY 65 NIFTY26SEP23200CE @ 87.25')
-  expect(byName['Exit fill'].x).toEqual([plotTime('2026-09-25T09:33:00Z')])
+  expect(byName['RPS + POP entry'].x).toEqual([plotTime('2026-09-25T09:31:00Z'), plotTime('2026-09-25T09:33:00Z')])
+  // Closed after the bar that still held it; the second position is still open.
+  expect(byName['Exit fill'].x).toEqual([plotTime('2026-09-25T09:32:00Z')])
+  const [entryY] = byName['RPS + POP entry'].y as number[]
+  const [exitY] = byName['Exit fill'].y as number[]
+  expect(entryY).toBeLessThan(23105)
+  expect(exitY).toBeGreaterThan(23125)
+  const entryText = String((byName['RPS + POP entry'].text as string[])[0])
+  expect(entryText).toContain('BUY 65 NIFTY26SEP23200CE @ 87.25')
+  expect(entryText).not.toContain('SELL 65 NIFTY26SEP23200CE')
+  expect(String((byName['Exit fill'].text as string[])[0])).toContain('SELL 65 NIFTY26SEP23200CE')
   expect(byName['Entry fill']).toBeUndefined()
 })
 
