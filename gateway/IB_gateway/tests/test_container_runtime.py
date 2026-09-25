@@ -97,3 +97,39 @@ def test_docker_healthcheck_uses_liveness_not_readiness():
     healthcheck = next(line for line in dockerfile.splitlines() if line.startswith("HEALTHCHECK "))
     assert "/healthz" in healthcheck
     assert "/readyz" not in healthcheck
+
+
+def test_entrypoint_creates_the_postgres_database_before_migrating():
+    root = Path(__file__).resolve().parents[1]
+    entrypoint = (root / "entrypoint.sh").read_text()
+    dockerfile = (root / "Dockerfile").read_text()
+
+    assert entrypoint.index("python ensure_database.py") < entrypoint.index("manage.py migrate")
+    assert "ensure_database.py" in dockerfile.split("COPY manage.py", 1)[1].split("\n", 1)[0]
+
+
+def test_settings_use_postgres_when_the_backend_supplies_a_host():
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    script = "import json; from django.conf import settings; print(json.dumps(settings.DATABASES['default']))"
+    base = {
+        **os.environ, "DJANGO_SETTINGS_MODULE": "config.settings", "DJANGO_SECRET_KEY": "k",
+        "GATEWAY_SERVICE_TOKEN": "t", "BROKER_ADAPTER": "mock", "IBC_TRADING_MODE": "paper",
+    }
+    for key in ("POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        base.pop(key, None)
+
+    def database(extra):
+        out = subprocess.run([sys.executable, "-c", "import django; django.setup(); " + script],
+            cwd=root, env={**base, **extra}, capture_output=True, text=True, check=True).stdout
+        import json
+        return json.loads(out)
+
+    postgres = database({"POSTGRES_HOST": "postgres", "POSTGRES_DB": "IB_Gateway_abc",
+        "POSTGRES_USER": "admin", "POSTGRES_PASSWORD": "secret"})
+    assert postgres["ENGINE"] == "django.db.backends.postgresql"
+    assert (postgres["HOST"], postgres["NAME"], postgres["USER"]) == ("postgres", "IB_Gateway_abc", "admin")
+    assert database({})["ENGINE"] == "django.db.backends.sqlite3"

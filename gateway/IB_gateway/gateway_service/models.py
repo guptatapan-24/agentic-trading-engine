@@ -55,7 +55,7 @@ class GatewayCommandAttempt(models.Model):
     command = models.ForeignKey(GatewayCommand, on_delete=models.PROTECT, related_name="attempt_history")
     attempt_number = models.PositiveIntegerField()
     claimed_by = models.CharField(max_length=128)
-    submission_state = models.CharField(max_length=24, default="CLAIMED")
+    submission_state = models.CharField(max_length=32, default="CLAIMED")
     broker_result = models.JSONField(default=dict)
     error = models.CharField(max_length=1000, blank=True)
     started_at = models.DateTimeField(auto_now_add=True)

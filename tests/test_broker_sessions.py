@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -390,6 +391,33 @@ def test_gateway_environment_uses_an_ephemeral_unique_django_secret():
 
     assert first["DJANGO_SECRET_KEY"] != second["DJANGO_SECRET_KEY"]
     assert "DJANGO_SECRET_KEY" not in {field.name for field in BrokerGatewaySession._meta.fields}
+
+
+def test_gateway_environment_gives_each_session_its_own_postgres_database(settings):
+    settings.IB_GATEWAY_POSTGRES_HOST = "postgres"
+    settings.IB_GATEWAY_POSTGRES_PORT = "5432"
+    settings.IB_GATEWAY_POSTGRES_DB = "IB_Gateway"
+    settings.IB_GATEWAY_POSTGRES_USER = "admin"
+    settings.IB_GATEWAY_POSTGRES_PASSWORD = "secret"
+    first = SimpleNamespace(mode="paper", pk=uuid.uuid4())
+    second = SimpleNamespace(mode="paper", pk=uuid.uuid4())
+
+    env = gateway_environment(first, "user", "password", "token", "vnc-pass")
+    other = gateway_environment(second, "user", "password", "token", "vnc-pass")
+
+    assert env["POSTGRES_HOST"] == "postgres"
+    assert env["POSTGRES_USER"] == "admin"
+    assert env["POSTGRES_PASSWORD"] == "secret"
+    assert env["POSTGRES_DB"] == f"IB_Gateway_{first.pk.hex}"
+    assert env["POSTGRES_DB"] != other["POSTGRES_DB"]
+    assert len(env["POSTGRES_DB"]) <= 63
+
+
+def test_gateway_environment_keeps_sqlite_without_a_postgres_host(settings):
+    settings.IB_GATEWAY_POSTGRES_HOST = ""
+    env = gateway_environment(SimpleNamespace(mode="paper", pk=uuid.uuid4()), "user", "password", "token", "vnc-pass")
+
+    assert not any(key.startswith("POSTGRES_") for key in env)
 
 
 def _configure_local_gateway(settings, *, token, novnc_password):

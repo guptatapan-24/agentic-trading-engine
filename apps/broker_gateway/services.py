@@ -40,8 +40,22 @@ def temporary_secret_expiry():
     return timezone.now() + timedelta(seconds=int(settings.BROKER_CREDENTIAL_TTL_SECONDS))
 
 
+def gateway_database_environment(session):
+    if not settings.IB_GATEWAY_POSTGRES_HOST:
+        return {}
+    return {
+        "POSTGRES_HOST": settings.IB_GATEWAY_POSTGRES_HOST,
+        "POSTGRES_PORT": settings.IB_GATEWAY_POSTGRES_PORT,
+        # One database per session; see IB_GATEWAY_POSTGRES_HOST in settings.
+        "POSTGRES_DB": f"{settings.IB_GATEWAY_POSTGRES_DB}_{session.pk.hex}",
+        "POSTGRES_USER": settings.IB_GATEWAY_POSTGRES_USER,
+        "POSTGRES_PASSWORD": settings.IB_GATEWAY_POSTGRES_PASSWORD,
+    }
+
+
 def gateway_environment(session, username, password, gateway_token, novnc_password):
     return {
+        **gateway_database_environment(session),
         # This secret exists only in the QCH create request and the child
         # process environment. It is intentionally not stored on the session.
         "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),

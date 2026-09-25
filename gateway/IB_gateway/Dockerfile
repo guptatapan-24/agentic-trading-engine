@@ -54,7 +54,7 @@ RUN useradd -m -u 1000 ibgateway && mkdir -p /opt/ibc /opt/ibgateway /data /run/
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY manage.py runtime_config.py entrypoint.sh start-ibgateway.sh wait-for-x.sh supervisord.conf nginx.conf.template proxy_headers.conf ./
+COPY manage.py runtime_config.py ensure_database.py entrypoint.sh start-ibgateway.sh wait-for-x.sh supervisord.conf nginx.conf.template proxy_headers.conf ./
 COPY broker ./broker
 COPY config ./config
 COPY gateway_service ./gateway_service

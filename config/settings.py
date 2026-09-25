@@ -295,6 +295,16 @@ QCH_SERVICE_TOKEN = os.getenv("QCH_SERVICE_TOKEN", "")
 QCH_REQUEST_TIMEOUT_SECONDS = float(os.getenv("QCH_REQUEST_TIMEOUT_SECONDS", "10"))
 QCH_SUBCONTAINER_NETWORK = os.getenv("QCH_SUBCONTAINER_NETWORK", "")
 IBKR_GATEWAY_IMAGE = os.getenv("IBKR_GATEWAY_IMAGE", "")
+# PostgreSQL server for managed Gateway children. Each session gets its own
+# database, <IB_GATEWAY_POSTGRES_DB>_<session uuid hex>, created by the child's
+# entrypoint: every child numbers its GatewaySession as pk=1 and claims any
+# queued command, so two sessions sharing one database would execute each
+# other's orders. Leave the host blank to keep children on SQLite.
+IB_GATEWAY_POSTGRES_HOST = os.getenv("IB_GATEWAY_POSTGRES_HOST", "").strip()
+IB_GATEWAY_POSTGRES_PORT = os.getenv("IB_GATEWAY_POSTGRES_PORT", "5432").strip()
+IB_GATEWAY_POSTGRES_DB = os.getenv("IB_GATEWAY_POSTGRES_DB", "IB_Gateway").strip()
+IB_GATEWAY_POSTGRES_USER = os.getenv("IB_GATEWAY_POSTGRES_USER", "").strip()
+IB_GATEWAY_POSTGRES_PASSWORD = os.getenv("IB_GATEWAY_POSTGRES_PASSWORD", "")
 GLOBAL_KILL_SWITCH = os.getenv("GLOBAL_KILL_SWITCH", "false").lower() == "true"
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 KAFKA_CLIENT_ID = os.getenv("KAFKA_CLIENT_ID", "finflock-backend")

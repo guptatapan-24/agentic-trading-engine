@@ -46,7 +46,9 @@ export GATEWAY_REMOTE_DESKTOP
 echo "Remote desktop (x11vnc + noVNC): ${GATEWAY_REMOTE_DESKTOP}"
 
 envsubst '${PORT}' < /app/nginx.conf.template > /etc/nginx/nginx.conf
-su -s /bin/sh ibgateway -c 'cd /app && python manage.py migrate --noinput'
+# Creates the PostgreSQL database on first start (no-op without POSTGRES_HOST),
+# then migrates whichever database settings selected.
+su -s /bin/sh ibgateway -c 'cd /app && python ensure_database.py && python manage.py migrate --noinput'
 
 if [ "$BROKER_ADAPTER" = "ib_async" ]; then
   python manage.py configure_ibc

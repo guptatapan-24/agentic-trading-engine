@@ -26,12 +26,29 @@ MIDDLEWARE = ["django.middleware.security.SecurityMiddleware", "django.middlewar
 ROOT_URLCONF = "config.urls"
 TEMPLATES = []
 WSGI_APPLICATION = "config.wsgi.application"
-DATABASES = {"default":{
-    "ENGINE":"django.db.backends.sqlite3",
-    "NAME":os.getenv("GATEWAY_DB_PATH", str(BASE_DIR / "gateway.sqlite3")),
-    "CONN_MAX_AGE":60,
-    "OPTIONS":{"timeout":20},
-}}
+# Postgres when the Backend supplies POSTGRES_HOST. SQLite serialized the web
+# threads and the broker worker on one file lock; a write that outlived the
+# busy timeout raised "database is locked", which the Backend then treated as
+# an IBKR outage. SQLite remains only for local runs and tests.
+if os.getenv("POSTGRES_HOST", "").strip():
+    DATABASES = {"default":{
+        "ENGINE":"django.db.backends.postgresql",
+        "HOST":os.environ["POSTGRES_HOST"].strip(),
+        "PORT":os.getenv("POSTGRES_PORT", "5432"),
+        "NAME":required_environment("POSTGRES_DB"),
+        "USER":required_environment("POSTGRES_USER"),
+        "PASSWORD":required_environment("POSTGRES_PASSWORD"),
+        "CONN_MAX_AGE":60,
+        "CONN_HEALTH_CHECKS":True,
+        "OPTIONS":{"connect_timeout":10},
+    }}
+else:
+    DATABASES = {"default":{
+        "ENGINE":"django.db.backends.sqlite3",
+        "NAME":os.getenv("GATEWAY_DB_PATH", str(BASE_DIR / "gateway.sqlite3")),
+        "CONN_MAX_AGE":60,
+        "OPTIONS":{"timeout":20},
+    }}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 GATEWAY_SERVICE_TOKEN = required_environment("GATEWAY_SERVICE_TOKEN")
