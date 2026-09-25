@@ -32,7 +32,8 @@ class GatewayCommand(models.Model):
     STATUSES = [(value, value) for value in ["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"]]
     TYPES = [(x,x) for x in ["RECONNECT","SEARCH_CONTRACTS","QUALIFY","REQUEST_HISTORICAL_DATA","REQUEST_HISTORICAL_SCHEDULE","SUBSCRIBE_MARKET_DATA","CANCEL_MARKET_DATA","PLACE_ORDER","MODIFY_ORDER","CANCEL_ORDER","KILL_SWITCH","REFRESH"]]
     command_type = models.CharField(max_length=32, choices=TYPES)
-    idempotency_key = models.CharField(max_length=128, unique=True)
+    # The Backend sends "session:<uuid>:<key>" capped at 255 characters.
+    idempotency_key = models.CharField(max_length=255, unique=True)
     request_hash = models.CharField(max_length=64, default="", db_index=True)
     payload = models.JSONField(default=dict)
     status = models.CharField(max_length=24, choices=STATUSES, default="PENDING")

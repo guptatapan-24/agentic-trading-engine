@@ -173,3 +173,24 @@ def test_order_detail_returns_chronological_exact_diagnostics(client, submitted_
     diagnostic=next(row for row in data["broker_diagnostics"] if row["reason_code"]=="321")
     assert diagnostic["reason"]=="Error validating request"
     assert set(data)=={"order","status_history","broker_diagnostics","risk_decisions","fills","strategy_attribution"}
+
+
+def test_new_session_matches_an_order_placed_through_a_previous_session(submitted_order, settings):
+    # A replacement session on the same IBKR account still receives today's
+    # orders, orderRef included. They are ours: importing them again as
+    # external orders collided with oms_order_internal_id_key.
+    from apps.broker_gateway.sync import sync_orders
+    from apps.oms.models import Order
+
+    replacement = TradingPortfolio.objects.create(name="Replacement session", account=submitted_order.intent.portfolio.account)
+    new_session = bind_managed_gateway(replacement, settings)
+    assert new_session != submitted_order.intent.portfolio.gateway_session
+
+    sync_orders([{"internal_id": submitted_order.internal_id, "broker_order_id": "885", "permanent_id": "4242",
+        "status": "Filled", "account": "DU-DIAGNOSTICS", "symbol": "AAPL", "asset_class": "STK",
+        "exchange": "SMART", "currency": "USD", "side": "BUY", "quantity": "1"}], "completed", new_session)
+
+    assert Order.objects.filter(internal_id=submitted_order.internal_id).count() == 1
+    assert Order.objects.count() == 1
+    submitted_order.refresh_from_db()
+    assert submitted_order.broker_permanent_id == "4242"

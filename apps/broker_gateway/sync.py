@@ -227,6 +227,19 @@ def _order_query(gateway_session):
     return query.filter(intent__portfolio__gateway_session=gateway_session) if gateway_session is not None else query
 
 
+def _matching_order(row, gateway_session):
+    # internal_id is the orderRef we minted (uuid4), so it names our order no
+    # matter which session placed it. A replacement session on the same IBKR
+    # account still receives the earlier session's orders; a session-scoped
+    # lookup missed them and re-imported them under the same internal_id.
+    # Broker order ids are only unique per connection, so they stay scoped.
+    order=Order.objects.filter(internal_id=row["internal_id"]).first() if row.get("internal_id") else None
+    query=_order_query(gateway_session)
+    if not order and row.get("permanent_id"):order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
+    if not order and row.get("broker_order_id"):order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
+    return order
+
+
 def _subscription_identity(key):
     parts=str(key or "").split(":")
     if len(parts)<2:return None,None
@@ -368,12 +381,7 @@ def _record_broker_status(order,row,event_key,source="ibkr",target_override=None
 def sync_orders(rows, snapshot, gateway_session=None):
     for row in rows:
         _,portfolio=ensure_account(row.get("account"),gateway_session); instrument=ensure_instrument(row)
-        query=_order_query(gateway_session)
-        order=None
-        if row.get("internal_id"): order=query.filter(internal_id=row["internal_id"]).first()
-        if not order and row.get("permanent_id"): order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
-        if not order and row.get("broker_order_id"): order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
-        order=order or _external_order(row,instrument,portfolio,gateway_session)
+        order=_matching_order(row,gateway_session) or _external_order(row,instrument,portfolio,gateway_session)
         _complete_broker_import_intent(order)
         order.broker_order_id=str(row.get("broker_order_id") or order.broker_order_id)
         order.broker_permanent_id=str(row.get("permanent_id") or order.broker_permanent_id)
@@ -384,11 +392,7 @@ def sync_orders(rows, snapshot, gateway_session=None):
         _record_broker_status(order,row,f"broker-snapshot:{_session_prefix(gateway_session)}:{hashlib.sha256(identity.encode()).hexdigest()}"[:128])
 
 def sync_order_event(row, gateway_session=None):
-    query=_order_query(gateway_session)
-    order=None
-    if row.get("internal_id"):order=query.filter(internal_id=row["internal_id"]).first()
-    if not order and row.get("permanent_id"):order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
-    if not order and row.get("broker_order_id"):order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
+    order=_matching_order(row,gateway_session)
     if not order:
         _,portfolio=ensure_account(row.get("account"),gateway_session);instrument=ensure_instrument(row)
         order=_external_order({**row,"status":row.get("broker_status")},instrument,portfolio,gateway_session)

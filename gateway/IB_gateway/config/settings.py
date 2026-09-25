@@ -82,3 +82,12 @@ GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS = max(
 GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS = max(
     1, int(os.getenv("GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS", "30"))
 )
+# Without this, DEBUG=False sends django.request tracebacks only to mail_admins,
+# so a failing endpoint left nothing but "500" in the container log.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"stderr": {"class": "logging.StreamHandler"}},
+    "loggers": {"django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False}},
+    "root": {"handlers": ["stderr"], "level": "WARNING"},
+}

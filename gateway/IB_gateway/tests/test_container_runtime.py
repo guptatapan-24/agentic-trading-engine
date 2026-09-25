@@ -133,3 +133,11 @@ def test_settings_use_postgres_when_the_backend_supplies_a_host():
     assert postgres["ENGINE"] == "django.db.backends.postgresql"
     assert (postgres["HOST"], postgres["NAME"], postgres["USER"]) == ("postgres", "IB_Gateway_abc", "admin")
     assert database({})["ENGINE"] == "django.db.backends.sqlite3"
+
+
+def test_command_idempotency_key_fits_the_backend_session_prefixed_key():
+    # The Backend sends "session:<uuid>:<key>" truncated to 255 characters;
+    # PostgreSQL rejects anything longer than the column, SQLite never did.
+    from gateway_service.models import GatewayCommand
+
+    assert GatewayCommand._meta.get_field("idempotency_key").max_length >= 255
