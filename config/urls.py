@@ -40,6 +40,8 @@ new_api = [
     path("strategy-instances/<int:instance_id>/runs/",strategy_views.related,{"resource":"runs"}),
     path("strategy-instances/<int:instance_id>/targets/",strategy_views.related,{"resource":"targets"}),
     path("strategy-instances/<int:instance_id>/execution-timeline/",strategy_views.related,{"resource":"execution-timeline"}),
+    path("strategy-instances/<int:instance_id>/ledger/",strategy_views.related,{"resource":"ledger"}),
+    path("strategy-instances/<int:instance_id>/pnl/",strategy_views.related,{"resource":"pnl"}),
     path("strategy-instances/<int:instance_id>/chart/",strategy_views.chart),
     path("strategy-policies/",strategy_views.policies),path("instruments/search/",strategy_views.search_instruments),path("instruments/resolve/",strategy_views.resolve),
     path("instruments/options/chain/",strategy_views.instrument_option_chain),path("instruments/options/resolve/",strategy_views.resolve_option),

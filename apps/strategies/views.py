@@ -674,6 +674,12 @@ def related(request, instance_id, resource):
         "reason":x.reason,"status":x.status} for x in item.targets.order_by("-created_at")[:100]])
     if resource=="execution-timeline":
         return response(execution_workflow(item)["stages"])
+    if resource=="ledger":
+        from .reporting import strategy_ledger
+        return response(strategy_ledger(item))
+    if resource=="pnl":
+        from .reporting import strategy_pnl
+        return response(strategy_pnl(item))
     return response(status=404,error={"code":"NOT_FOUND","message":"Unknown resource","details":{}})
 
 
@@ -706,11 +712,15 @@ def chart(request, instance_id):
         markers.append({"time":order.created_at,"type":"ORDER","label":f"Order {attribution.order_intent.side} {order.status}","value":order.quantity})
         for fill in order.fills.all():
             markers.append({"time":fill.executed_at,"type":"FILL","label":f"Fill {fill.quantity} @ {fill.price}","value":fill.price})
+    from .reporting import atr_bands, chart_trade_markers, strategy_ledger
+    ledger=strategy_ledger(item)
     return response({
         "bars":[{"time":bar.window_end,"open":bar.open,"high":bar.high,"low":bar.low,"close":bar.close,
             "volume":bar.volume,"version":bar.version} for bar in bars],
         "indicators":[{"time":value.event_time,"name":value.indicator,"value":value.value} for value in indicators if value.value is not None],
         "markers":sorted(markers,key=lambda x:x["time"]),
+        "trade_markers":chart_trade_markers(item,ledger),
+        "atr_bands":atr_bands(ledger,bars),
         "source":"POSTGRES_MARKET_AND_EXECUTION_FACTS",
     })
 
