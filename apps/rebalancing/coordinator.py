@@ -296,12 +296,17 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
             status__in=ACTIVE_ORDER_STATUSES,
         ).select_related("intent")
     )
+    # Only intents that have not produced an order yet reserve exposure. Once an
+    # order exists it is counted as an active order above or, when terminal,
+    # through the position its fills produced. An automatic intent keeps its
+    # QUEUED operation status after its order fills, so counting it again would
+    # double the filled quantity and make the next rebalance trade it back.
     reserved_intents = list(
         OrderIntent.objects.filter(
             portfolio=portfolio,
             operation_status__in=RESERVED_INTENT_STATUSES,
+            order__isnull=True,
         )
-        .filter(Q(order__isnull=True) | ~Q(order__status__in=ACTIVE_ORDER_STATUSES))
         .select_related("instrument", "capital_reservation")
     )
     price_instrument_ids = {

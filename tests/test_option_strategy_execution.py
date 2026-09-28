@@ -396,7 +396,8 @@ def _daily_bars(underlying, now, sessions=140):
         )
 
 
-def test_prepare_option_context_runs_the_full_approved_entry_and_persists_its_evidence(monkeypatch, settings):
+def _approved_entry(monkeypatch, settings):
+    """An RPS auto-selector strategy whose IBKR chain always yields an entry."""
     settings.OPTION_CHAIN_PROVIDER = "IBKR"
     portfolio, underlying = _portfolio(), _underlying()
     portfolio.account.net_liquidation = 1000000
@@ -434,13 +435,22 @@ def test_prepare_option_context_runs_the_full_approved_entry_and_persists_its_ev
 
     def qualify_option_contract(**payload):
         qualified.append(payload)
-        item = _option(underlying, expiration, int(D(payload["strike"])), payload["right"], len(qualified))
+        strike = int(D(payload["strike"]))
+        # Like the real qualification, a contract seen before resolves to its instrument.
+        item = Instrument.objects.filter(
+            symbol=f"NIFTY-{expiration:%Y%m%d}-{strike}-{payload['right']}",
+        ).first() or _option(underlying, expiration, strike, payload["right"], len(qualified))
         return item, item.broker_contract, item.option_contract
 
     monkeypatch.setattr("apps.strategies.option_execution.IBKROptionChainClient",
                         lambda session, gateway=None: Chain())
     monkeypatch.setattr("apps.strategies.option_execution.qualify_option_contract", qualify_option_contract)
     monkeypatch.setattr("apps.strategies.option_execution._ensure_option_leases", lambda *args: None)
+    return portfolio, instance, version, now
+
+
+def test_prepare_option_context_runs_the_full_approved_entry_and_persists_its_evidence(monkeypatch, settings):
+    _, instance, version, now = _approved_entry(monkeypatch, settings)
 
     context = prepare_option_context(
         instance, version,
@@ -846,6 +856,15 @@ def test_exact_option_quantities_reach_rebalance_with_hedge_first_staging():
         strategy_instance=instance, portfolio=portfolio,
         instrument=long_put, quantity=1, average_cost=80,
     )
+    # Broker sync then reports the filled hedge. Position rows carry no contract
+    # details, and must not erase the hedge's underlying the short is matched by.
+    from apps.broker_gateway.sync import ensure_instrument
+    ensure_instrument({
+        "conid": long_put.broker_contract.conid, "symbol": "NIFTY", "local_symbol": long_put.symbol,
+        "asset_class": "OPT", "exchange": "NFO", "primary_exchange": "", "currency": "INR",
+        "expiration": expiration.strftime("%Y%m%d"), "strike": "21900", "right": "P",
+        "multiplier": "50", "trading_class": "NIFTY", "underlying_conid": None,
+    })
     short_intent = intents[short_put.pk]
     short_intent.eligible = True
     short_intent.save(update_fields=["eligible"])
@@ -910,3 +929,40 @@ def test_single_sided_option_structure_does_not_wait_for_a_missing_hedge_stage()
     intent = OrderIntent.objects.get(rebalance=rebalance, instrument=short_put)
     assert rebalance.phase == "OPTION_SHORTS"
     assert intent.eligible
+
+
+def test_the_locked_selection_is_reused_only_while_its_entry_is_in_progress(monkeypatch, settings):
+    from apps.allocation.models import OrderIntentAttribution, RebalanceRun
+
+    portfolio, instance, version, now = _approved_entry(monkeypatch, settings)
+
+    def bar(name, minutes):
+        return {"bar_id": name, "version": 1, "window_end": (now + timedelta(minutes=minutes)).isoformat()}
+
+    first = prepare_option_context(instance, version, bar("entry-1", 0), {})
+    instance.state_data = first["state_data"]
+    instance.save(update_fields=["state_data"])
+    run = RebalanceRun.objects.create(
+        portfolio=portfolio, trigger="STRATEGY_TARGETS", idempotency_key="entry-1", status="EXECUTING",
+    )
+    leg = first["legs"][0]
+    intent = OrderIntent.objects.create(
+        portfolio=portfolio, instrument_id=leg["instrument_id"], side=leg["side"], quantity=1,
+        idempotency_key="entry-1-leg", rebalance=run, origin=OrderIntent.Origin.REBALANCE,
+        operation_status="PENDING",
+    )
+    OrderIntentAttribution.objects.create(order_intent=intent, strategy_instance=instance, target_delta=1)
+
+    # A bar that arrives mid-entry keeps targeting the locked contracts.
+    during = prepare_option_context(instance, version, bar("entry-2", 5), {})
+    assert during["selection_snapshot_id"] == first["selection_snapshot_id"]
+
+    # The entry ends with a leg rejected and the strategy flat: the next bar
+    # selects from the current chain instead of re-entering the old snapshot.
+    intent.operation_status = "RISK_REJECTED"
+    intent.save(update_fields=["operation_status"])
+    run.status, run.phase = "PARTIALLY_COMPLETED", "BLOCKED"
+    run.save(update_fields=["status", "phase"])
+    after = prepare_option_context(instance, version, bar("entry-3", 10), {})
+    assert after["selection_snapshot_id"] != first["selection_snapshot_id"]
+    assert OptionSelectionSnapshot.objects.get(pk=after["selection_snapshot_id"]).market_bar_id == "entry-3"

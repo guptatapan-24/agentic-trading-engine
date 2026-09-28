@@ -361,6 +361,31 @@ def _entry_window_open(parameters, event_stamp):
     return local >= opens + delay
 
 
+def _entry_in_progress(instance, legs):
+    """Whether the locked entry still has work in the OMS or at the broker.
+
+    The selection is locked while its legs are being entered, so a bar that
+    arrives mid-entry targets the same contracts. Once every leg's order is
+    terminal, and every unsent intent belongs to a finished rebalance, the entry
+    is over. A strategy that is still flat then (a leg was rejected, or a
+    partial structure was unwound) must select again from the current chain;
+    reusing the old snapshot would re-enter on its stale spot, quotes and scores.
+    """
+    from django.db.models import Q
+
+    from apps.oms.models import OrderIntent
+    from apps.rebalancing.coordinator import ACTIVE_ORDER_STATUSES, ACTIVE_REBALANCE_STATUSES
+    from apps.rebalancing.services import TERMINAL_INTENT_STATUSES
+
+    unsent = Q(order__isnull=True) & (
+        Q(rebalance__isnull=True) | Q(rebalance__status__in=ACTIVE_REBALANCE_STATUSES)
+    ) & ~Q(operation_status__in={*TERMINAL_INTENT_STATUSES, "COMPLETED", "USER_CANCELLED", "BROKER_REJECTED"})
+    return OrderIntent.objects.filter(
+        attributions__strategy_instance=instance,
+        instrument_id__in={int(leg["instrument_id"]) for leg in legs},
+    ).filter(Q(order__status__in=ACTIVE_ORDER_STATUSES) | unsent).exists()
+
+
 def prepare_option_context(instance, version, bar, indicators, *, dhan_client=None, gateway=None):
     """Prepare an auditable, executable option selection for one final bar."""
     held_ids = list(StrategyAttributedPosition.objects.filter(
@@ -371,7 +396,8 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         return prepare_exit_context(instance, bar, gateway=gateway)
 
     locked_snapshot_id = (instance.state_data or {}).get("selection_snapshot_id")
-    if (instance.state_data or {}).get("legs") and locked_snapshot_id:
+    locked_legs = (instance.state_data or {}).get("legs")
+    if locked_legs and locked_snapshot_id and _entry_in_progress(instance, locked_legs):
         locked = OptionSelectionSnapshot.objects.filter(
             pk=locked_snapshot_id, strategy_instance=instance,
         ).first()

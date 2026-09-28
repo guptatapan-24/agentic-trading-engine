@@ -14,6 +14,9 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
     def __init__(self):
         from ib_async import IB
         self.ib = IB(); self.contracts = {}; self.trades = {}; self.market_subscriptions={};self.market_events=deque()
+        # Without it ib_async localises zone-less execution times to the process
+        # zone, which put every fill hours away from when it happened.
+        self.ib.TimezoneTWS = settings.IBKR_TWS_TIMEZONE
         self.order_events=deque();self.operator_cancellations=set();self.market_request_ids={};self.recent_errors=deque(maxlen=50)
         self.ib.orderStatusEvent += self._on_order_status
         self.ib.errorEvent += self._on_error

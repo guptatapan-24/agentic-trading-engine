@@ -176,3 +176,53 @@ def test_snapshot_failure_rolls_back_all_position_changes_and_is_audited(monkeyp
     snapshot=BrokerPositionSnapshot.objects.get(snapshot_key="failed-snapshot")
     assert (current.quantity,current.average_cost)==(9,90)
     assert snapshot.status=="FAILED" and "mid-snapshot failure" in snapshot.last_error
+
+
+def test_position_row_without_contract_details_keeps_the_qualified_option_identity():
+    from apps.broker_gateway.sync import ensure_instrument
+    from apps.instruments.models import BrokerContract
+    from apps.instruments.services import record_qualified_contract
+
+    index=Instrument.objects.create(symbol="NIFTY50",asset_class="IND",exchange="NSE",currency="INR")
+    BrokerContract.objects.create(instrument=index,conid=51497778,local_symbol="NIFTY50")
+    option=Instrument.objects.create(symbol="NIFTY26SEP22950CE",asset_class="OPT",exchange="NSE",currency="INR")
+    contract={"conid":897478542,"symbol":"NIFTY","local_symbol":"NIFTY26SEP22950CE","asset_class":"OPT",
+        "exchange":"NSE","primary_exchange":"","currency":"INR","expiration":"20260929","strike":"22950.0",
+        "right":"C","multiplier":"1","trading_class":"NIFTY"}
+    record_qualified_contract(option,{**contract,"underlying_conid":51497778,"style":"EUROPEAN","settlement":"CASH"})
+
+    # A position/execution/order row: the gateway serializes these without
+    # contract details, so underConId, style and settlement are absent.
+    assert ensure_instrument({**contract,"account":"DU123","quantity":"65","underlying_conid":None})==option
+
+    option.option_contract.refresh_from_db()
+    assert option.option_contract.underlying_conid==51497778
+    assert option.option_contract.underlying==index
+    assert (option.option_contract.style,option.option_contract.settlement)==("EUROPEAN","CASH")
+    assert option.option_contract.trading_class=="NIFTY"
+
+
+def test_execution_times_are_utc_and_a_re_reported_time_corrects_the_fill():
+    from apps.broker_gateway.sync import sync_executions
+    from datetime import datetime, timezone
+
+    contract={"account":"DU123","conid":265598,"symbol":"AAPL","local_symbol":"AAPL","asset_class":"STK",
+        "exchange":"SMART","primary_exchange":"NASDAQ","currency":"USD"}
+    execution={**contract,"execution_id":"E-TZ","broker_order_id":"78","permanent_id":"9002","side":"BOT",
+        "quantity":"5","price":"99.50","commission":"1.25"}
+    session=BrokerGatewaySession.objects.create(
+        display_name="IBKR",username_hint="test",mode="paper",status=BrokerGatewaySession.Status.CONNECTED,
+        child_container_name="broker-sync-tz-test",encrypted_gateway_token="test",encrypted_novnc_password="test",
+        commands_enabled=True,last_gateway_state={"connected":True,"reconciled":True,"mode":"paper"},
+    )
+    # A zone-less time is UTC, whatever the process zone is.
+    sync_executions([{**execution,"executed_at":"2026-09-28T11:36:34"}],gateway_session=session)
+    fill=Fill.objects.get(execution_id=f"{session.pk}:E-TZ")
+    assert fill.executed_at==datetime(2026,9,28,11,36,34,tzinfo=timezone.utc)
+
+    # The fixed Gateway re-reports the true time of the same execution.
+    sync_executions([{**execution,"executed_at":"2026-09-28T06:36:34+00:00"}],gateway_session=session)
+    fill.refresh_from_db()
+    assert fill.executed_at==datetime(2026,9,28,6,36,34,tzinfo=timezone.utc)
+    assert Fill.objects.filter(execution_id=f"{session.pk}:E-TZ").count()==1
+    assert fill.order.filled_quantity==5

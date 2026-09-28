@@ -373,12 +373,28 @@ def record_qualified_contract(instrument, result):
     if instrument.asset_class=="OPT":
         if option_values is None:
             raise ValueError("IBKR qualified contract is not an option")
+        recorded=OptionContract.objects.filter(instrument=instrument).first()
+        if recorded is not None:
+            # Position, execution and order rows describe the contract without
+            # its contract details, so they carry no underConId, style or
+            # settlement. Such a partial row must not erase what a full
+            # qualification recorded: the option-short risk check matches a
+            # hedge to its short by underlying_conid.
+            if option_values["underlying_conid"] is None:
+                option_values["underlying_conid"]=recorded.underlying_conid
+            if not option_values["trading_class"]:
+                option_values["trading_class"]=recorded.trading_class
+            for field in ("style","settlement"):
+                if option_values[field]=="UNKNOWN":
+                    option_values[field]=getattr(recorded,field)
         underlying=None
         if option_values["underlying_conid"]:
             underlying_contract=BrokerContract.objects.select_related("instrument").filter(
                 conid=option_values["underlying_conid"]
             ).first()
             underlying=underlying_contract.instrument if underlying_contract else None
+            if underlying is None and recorded is not None and recorded.underlying_conid==option_values["underlying_conid"]:
+                underlying=recorded.underlying
         OptionContract.objects.update_or_create(
             instrument=instrument,defaults={**option_values,"underlying":underlying}
         )

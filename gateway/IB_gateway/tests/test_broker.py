@@ -298,3 +298,31 @@ def test_uncertain_placement_without_broker_reference_is_not_resubmitted():
     command.refresh_from_db()
     assert command.status=="UNKNOWN" and not broker.orders
     assert "not resubmitted" in command.last_error
+
+
+def test_zone_less_execution_time_is_read_as_the_gateway_zone_not_the_process_zone():
+    import os
+    import time
+    from ib_async.decoder import Decoder
+
+    previous = os.environ.get("TZ")
+    # Django defaults the process zone to America/Chicago when TIME_ZONE is unset.
+    os.environ["TZ"] = "America/Chicago"
+    time.tzset()
+    try:
+        adapter = IBAsyncBrokerAdapter()
+        fields = [
+            "11", "-1", "109", "897478542", "NIFTY", "OPT", "20260929", "22950", "C", "1", "NSE", "INR",
+            "NIFTY26SEP22950CE", "NIFTY", "0001b26d.6ab9964d.01.01", "20260928 06:36:34",
+            "DUQ275858", "NSE", "BOT", "65", "56.40", "404093046", "17", "0", "65", "56.40", "",
+            "", "", "", "0",
+        ]
+        Decoder(adapter.ib.wrapper, 170).execDetails(fields)
+        [execution] = adapter.refresh_state()["executions"]
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+    assert execution["executed_at"] == "2026-09-28T06:36:34+00:00"

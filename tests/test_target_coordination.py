@@ -549,6 +549,49 @@ def test_existing_open_buy_is_in_projected_exposure():
     assert OrderIntent.objects.get(rebalance=run).quantity == Decimal("6")
 
 
+def test_filled_order_of_a_queued_intent_is_counted_once_through_the_position():
+    portfolio = make_portfolio("filled-buy")
+    instrument = make_instrument("FILLEDBUY")
+    make_strategy(portfolio, instrument, "filled-buy-strategy", weight="0.10")
+    PortfolioPosition.objects.create(
+        portfolio=portfolio,
+        instrument=instrument,
+        quantity=4,
+        market_price=100,
+    )
+    # Automatic intents keep their QUEUED operation status after the order fills.
+    filled_intent = OrderIntent.objects.create(
+        portfolio=portfolio,
+        instrument=instrument,
+        side="BUY",
+        quantity=4,
+        idempotency_key="filled-buy",
+        operation_status="QUEUED",
+    )
+    Order.objects.create(
+        intent=filled_intent,
+        internal_id="filled-buy-order",
+        status="FILLED",
+        quantity=4,
+        filled_quantity=4,
+    )
+
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(
+        portfolio,
+        "STRATEGY_TARGETS",
+        "filled-buy-rebalance",
+        target_snapshot=snapshot,
+    )
+
+    position = snapshot.current_positions[str(instrument.pk)]
+    assert Decimal(position["reserved_signed_order_intents"]) == Decimal("0")
+    assert Decimal(position["projected_quantity"]) == Decimal("4")
+    intent = OrderIntent.objects.get(rebalance=run)
+    assert intent.side == "BUY"
+    assert intent.quantity == Decimal("6")
+
+
 def test_pending_sell_followed_by_buy_target_rebalances_projected_exposure():
     portfolio = make_portfolio("pending-sell")
     instrument = make_instrument("PENDSELL")

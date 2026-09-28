@@ -1,3 +1,4 @@
+from datetime import timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -443,7 +444,17 @@ def sync_executions(rows, gateway_session=None):
         if order.status in {"CREATED","RISK_APPROVED","QUEUED","BROKER_BLOCKED","SUBMITTED","UNKNOWN"}:
             OrderStatusHistory.objects.get_or_create(event_key=f"broker-execution-ready:{order.internal_id}",defaults={"order":order,"from_status":order.status,"to_status":"ACKNOWLEDGED","source":"broker_sync","reason":"Execution received from IBKR"})
             order.status="ACKNOWLEDGED"; order.quantity=max(order.quantity,order.filled_quantity+dec(row.get("quantity"))); order.save(update_fields=["status","quantity","updated_at"])
-        executed_at=parse_datetime(row.get("executed_at") or "") or (existing.executed_at if existing else timezone.now())
+        reported_at=parse_datetime(row.get("executed_at") or "")
+        if reported_at is not None and timezone.is_naive(reported_at):
+            # The Gateway reports UTC; the process zone must not be applied.
+            reported_at=timezone.make_aware(reported_at,dt_timezone.utc)
+        if existing and reported_at is not None and existing.executed_at!=reported_at:
+            # The broker's execution time is authoritative. Fills recorded while
+            # the Gateway mislocalised zone-less times are corrected when it
+            # reports them again.
+            Fill.objects.filter(pk=existing.pk).update(executed_at=reported_at)
+            existing.executed_at=reported_at
+        executed_at=reported_at or (existing.executed_at if existing else timezone.now())
         apply_execution(order,{**row,"execution_id":execution_id,
             "quantity":str(dec(row.get("quantity"),existing.quantity if existing else "0")),
             "price":str(dec(row.get("price"),existing.price if existing else "0")),

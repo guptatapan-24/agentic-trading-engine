@@ -51,6 +51,12 @@ else:
     }}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
+# Django sets the process time zone from TIME_ZONE (default America/Chicago),
+# and ib_async reads zone-less TWS timestamps as process-local time.
+TIME_ZONE = "UTC"
+# The zone IB Gateway writes zone-less timestamps (execution times) in. The
+# image runs IB Gateway without a TZ, so it writes UTC.
+IBKR_TWS_TIMEZONE = os.getenv("IBKR_TWS_TIMEZONE", "UTC").strip() or "UTC"
 GATEWAY_SERVICE_TOKEN = required_environment("GATEWAY_SERVICE_TOKEN")
 IBC_TRADING_MODE = normalize_trading_mode(os.getenv("IBC_TRADING_MODE", "paper"))
 IBKR_CLIENT_ID = int(os.getenv("IBKR_CLIENT_ID", "17"))
