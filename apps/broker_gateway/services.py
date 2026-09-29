@@ -62,6 +62,10 @@ def gateway_environment(session, username, password, gateway_token, novnc_passwo
         "IB_USERNAME": username,
         "IB_PASSWORD": password,
         "IBC_TRADING_MODE": session.mode,
+        # LIVE on a paper login with real-time subscriptions: requesting
+        # delayed still yields real-time ticks there, which the tick-type
+        # checks on both sides would refuse.
+        "IBKR_MARKET_DATA_TYPE": session.market_data_type,
         "GATEWAY_SERVICE_TOKEN": gateway_token,
         "NOVNC_PASSWORD": normalize_vnc_password(novnc_password),
         # Managed sessions are exactly the ones a human logs into through the

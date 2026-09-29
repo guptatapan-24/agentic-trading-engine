@@ -19,6 +19,10 @@ class BrokerGatewaySession(models.Model):
         PAPER = "paper", "Paper"
         LIVE = "live", "Live"
 
+    class MarketDataType(models.TextChoices):
+        LIVE = "LIVE", "Live"
+        DELAYED = "DELAYED", "Delayed"
+
     class Status(models.TextChoices):
         CREATING = "CREATING", "Creating"
         STARTING = "STARTING", "Starting"
@@ -36,6 +40,12 @@ class BrokerGatewaySession(models.Model):
     username_hint = models.CharField(max_length=128)
     mode = models.CharField(max_length=8, choices=Mode.choices)
     status = models.CharField(max_length=32, choices=Status.choices, default=Status.CREATING)
+    # What the IBKR login is entitled to, as its user declared it. The child
+    # requests this type, and quotes are accepted only with the matching tick
+    # type: an account with real-time subscriptions is served real time even
+    # when it asks for delayed, so the declaration must match the entitlement.
+    market_data_type = models.CharField(
+        max_length=8, choices=MarketDataType.choices, default=MarketDataType.DELAYED, db_default=MarketDataType.DELAYED)
     child_container_id = models.CharField(max_length=160, blank=True)
     child_container_name = models.CharField(max_length=128, unique=True)
     internal_base_url = models.URLField(max_length=255, blank=True)
@@ -66,6 +76,9 @@ class BrokerGatewaySession(models.Model):
 
     def save(self, *args, **kwargs):
         self.mode = normalize_broker_mode(self.mode)
+        if self.mode == self.Mode.LIVE:
+            # The child refuses to start a live Gateway on delayed data.
+            self.market_data_type = self.MarketDataType.LIVE
         return super().save(*args, **kwargs)
 
     @property

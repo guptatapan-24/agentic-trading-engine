@@ -168,6 +168,55 @@ def test_creation_accepts_only_paper_live_encrypts_credentials_and_returns_no_se
     assert len(queued) == 2
 
 
+# IBKR serves real time to a subscribed login even when delayed is requested,
+# so the declared subscription, not the mode, picks the child's data type.
+@pytest.mark.parametrize("mode,declared,expected", [
+    ("paper", True, "LIVE"), ("paper", False, "DELAYED"), ("paper", None, "DELAYED"),
+    ("live", True, "LIVE"), ("live", None, "LIVE"),
+])
+def test_creation_stores_declared_market_data_type_and_passes_it_to_the_child(
+    client, monkeypatch, mode, declared, expected
+):
+    monkeypatch.setattr("apps.broker_gateway.views.provision_broker_session.delay", lambda session_id: None)
+    payload = {"display_name": "Data", "username": "user", "password": "pass", "mode": mode}
+    if declared is not None:
+        payload["market_data_subscription"] = declared
+    result = client.post("/api/v1/broker-sessions/", data=json.dumps(payload), content_type="application/json")
+    assert result.status_code == 202, result.json()
+    assert result.json()["data"]["market_data_type"] == expected
+    session = BrokerGatewaySession.objects.get()
+    assert gateway_environment(session, "user", "pass", "token", "vnc-pass")["IBKR_MARKET_DATA_TYPE"] == expected
+
+
+@pytest.mark.parametrize("declared", [False, "yes"])
+def test_creation_rejects_live_without_subscription_and_non_boolean_declarations(client, declared):
+    mode = "live" if declared is False else "paper"
+    result = client.post("/api/v1/broker-sessions/", data=json.dumps({
+        "display_name": "Bad", "username": "user", "password": "pass", "mode": mode,
+        "market_data_subscription": declared,
+    }), content_type="application/json")
+    assert result.status_code == 400
+    assert BrokerGatewaySession.objects.count() == 0
+
+
+def test_replacing_credentials_can_change_the_declared_market_data_type(
+    client, monkeypatch, django_capture_on_commit_callbacks
+):
+    session = make_session("Switch", status=BrokerGatewaySession.Status.CONNECTED)
+    assert session.market_data_type == "DELAYED"
+    monkeypatch.setattr("apps.broker_gateway.views.provision_broker_session.delay", lambda session_id: None)
+    monkeypatch.setattr("apps.broker_gateway.views.QCHBrokerClient",
+        lambda: SimpleNamespace(delete_container=lambda name: True))
+    with django_capture_on_commit_callbacks(execute=True):
+        result = client.post(f"/api/v1/broker-sessions/{session.pk}/credentials/", data=json.dumps({
+            "username": "new-user", "password": "new-password", "market_data_subscription": True,
+        }), content_type="application/json")
+    assert result.status_code == 202, result.json()
+    session.refresh_from_db()
+    assert session.market_data_type == "LIVE"
+    assert session.status == BrokerGatewaySession.Status.CREATING
+
+
 @pytest.mark.parametrize("field", [
     "image", "IBKR_GATEWAY_IMAGE", "registry_auth", "DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN",
 ])
@@ -348,11 +397,12 @@ def test_provision_consumes_secret_builds_required_environment_and_live_waits_fo
     assert set(environment) == {
         "DJANGO_SECRET_KEY", "IB_USERNAME", "IB_PASSWORD", "IBC_TRADING_MODE",
         "GATEWAY_SERVICE_TOKEN", "NOVNC_PASSWORD", "BROKER_ADAPTER", "PORT",
-        "GATEWAY_REMOTE_DESKTOP_ENABLED",
+        "GATEWAY_REMOTE_DESKTOP_ENABLED", "IBKR_MARKET_DATA_TYPE",
         "GATEWAY_CONTRACT_SEARCH_MAX_RESULTS",
         "GATEWAY_IBKR_REQUEST_TIMEOUT_SEARCH_CONTRACTS_SECONDS",
         "GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS",
     }
+    assert environment["IBKR_MARKET_DATA_TYPE"] == "LIVE"
     # This session parks in WAITING_FOR_2FA until a human completes the dialog
     # over the Backend's noVNC proxy, and the child gates x11vnc/websockify on
     # this variable, defaulting it to off. Managed children must opt in.
@@ -385,7 +435,7 @@ def test_invalid_configured_image_stops_before_credentials_are_decrypted(setting
 
 
 def test_gateway_environment_uses_an_ephemeral_unique_django_secret():
-    session = SimpleNamespace(mode="paper")
+    session = SimpleNamespace(mode="paper", market_data_type="DELAYED")
     first = gateway_environment(session, "user", "password", "token", "vnc-pass")
     second = gateway_environment(session, "user", "password", "token", "vnc-pass")
 
@@ -399,8 +449,8 @@ def test_gateway_environment_gives_each_session_its_own_postgres_database(settin
     settings.IB_GATEWAY_POSTGRES_DB = "IB_Gateway"
     settings.IB_GATEWAY_POSTGRES_USER = "admin"
     settings.IB_GATEWAY_POSTGRES_PASSWORD = "secret"
-    first = SimpleNamespace(mode="paper", pk=uuid.uuid4())
-    second = SimpleNamespace(mode="paper", pk=uuid.uuid4())
+    first = SimpleNamespace(mode="paper", market_data_type="DELAYED", pk=uuid.uuid4())
+    second = SimpleNamespace(mode="paper", market_data_type="DELAYED", pk=uuid.uuid4())
 
     env = gateway_environment(first, "user", "password", "token", "vnc-pass")
     other = gateway_environment(second, "user", "password", "token", "vnc-pass")
@@ -415,7 +465,7 @@ def test_gateway_environment_gives_each_session_its_own_postgres_database(settin
 
 def test_gateway_environment_keeps_sqlite_without_a_postgres_host(settings):
     settings.IB_GATEWAY_POSTGRES_HOST = ""
-    env = gateway_environment(SimpleNamespace(mode="paper", pk=uuid.uuid4()), "user", "password", "token", "vnc-pass")
+    env = gateway_environment(SimpleNamespace(mode="paper", market_data_type="DELAYED", pk=uuid.uuid4()), "user", "password", "token", "vnc-pass")
 
     assert not any(key.startswith("POSTGRES_") for key in env)
 

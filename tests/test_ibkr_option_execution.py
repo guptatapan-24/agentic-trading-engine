@@ -105,6 +105,33 @@ def test_live_accepts_realtime_quotes():
     assert len(_quote_rows("live", 5, 1)) == 1
 
 
+# A refused underlying quote must say which check refused it; the bare message
+# gave no way to tell a tick-type mismatch from a stale or zone-less stamp.
+def test_missing_underlying_quote_names_why_the_quote_was_refused():
+    gateway = SimpleNamespace(option_quotes=lambda contracts: {"mode": "paper", "rows": [{
+        "conid": 51497778, "observed_at": timezone.now().isoformat(), "market_data_type": 1, "last": 25000,
+    }]})
+    client = IBKROptionChainClient(SimpleNamespace(mode="paper"), gateway=gateway)
+    underlying = SimpleNamespace(broker_contract=SimpleNamespace(conid=51497778), asset_class="IND",
+        exchange="NSE", currency="INR")
+    with pytest.raises(IBKROptionDataUnavailable,
+            match="conid 51497778: IBKR tick type 1, the session is set to delayed data and requires 3; .*answer yes"):
+        client.chain(underlying, {}, date.today())
+
+
+# A subscribed paper login is served real time even when it asks for delayed,
+# so declaring the subscription is what lets its quotes through.
+def test_paper_session_declared_live_accepts_realtime_and_refuses_delayed():
+    def rows(data_type):
+        gateway = SimpleNamespace(option_quotes=lambda contracts: {"mode": "paper", "rows": [{
+            "observed_at": timezone.now().isoformat(), "market_data_type": data_type,
+        }]})
+        session = SimpleNamespace(mode="paper", market_data_type="LIVE")
+        return IBKROptionChainClient(session, gateway=gateway)._quotes([])
+    assert len(rows(1)) == 1
+    assert rows(3) == []
+
+
 def test_ibkr_chain_keeps_exact_multiplier_exchange_and_observed_greeks():
     underlying = _underlying()
     expiry = date.today() + timedelta(days=7)

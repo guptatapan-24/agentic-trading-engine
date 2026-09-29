@@ -64,6 +64,25 @@ def _bounded(value, field, maximum, *, required=True):
     return result
 
 
+def _market_data_type(payload, mode, current=None):
+    """The data type the login is entitled to, from its declared subscriptions.
+
+    Omitted keeps the session's current type, or for a new session the type
+    the mode used to imply, so older clients start sessions as before.
+    """
+    types = BrokerGatewaySession.MarketDataType
+    declared = payload.get("market_data_subscription")
+    if declared is None:
+        result = current or (types.LIVE if mode == BrokerGatewaySession.Mode.LIVE else types.DELAYED)
+    elif isinstance(declared, bool):
+        result = types.LIVE if declared else types.DELAYED
+    else:
+        raise ValueError("market_data_subscription must be true or false")
+    if mode == BrokerGatewaySession.Mode.LIVE and result != types.LIVE:
+        raise ValueError("Live sessions require a real-time IBKR market-data subscription")
+    return result
+
+
 def _reject_container_configuration(payload):
     if {str(name).casefold() for name in payload} & CONTAINER_CONFIGURATION_FIELDS:
         raise ValueError("The Gateway image and registry authentication are configured by the server")
@@ -122,6 +141,7 @@ def serialize_session(request, session, *, include_accounts=False):
         "display_name": session.display_name,
         "username_hint": session.username_hint,
         "mode": session.mode,
+        "market_data_type": session.market_data_type,
         "status": session.status,
         "connected": session.status == session.Status.CONNECTED,
         "commands_enabled": session.commands_enabled,
@@ -174,6 +194,7 @@ def sessions(request, session_id=None, action=None):
             username = _bounded(payload.get("username"), "username", 128)
             password = _bounded(payload.get("password"), "password", 512)
             mode = normalize_broker_mode(payload.get("mode"))
+            market_data_type = _market_data_type(payload, mode)
             gateway_token = generate_service_token()
             novnc_password = generate_novnc_password()
             with transaction.atomic():
@@ -181,6 +202,7 @@ def sessions(request, session_id=None, action=None):
                     display_name=display_name,
                     username_hint=mask_username(username),
                     mode=mode,
+                    market_data_type=market_data_type,
                     encrypted_gateway_token=encrypt_secret(gateway_token),
                     encrypted_novnc_password=encrypt_secret(novnc_password),
                     child_container_name="pending",
@@ -215,6 +237,7 @@ def sessions(request, session_id=None, action=None):
             _reject_container_configuration(payload)
             username = _bounded(payload.get("username"), "username", 128)
             password = _bounded(payload.get("password"), "password", 512)
+            market_data_type = _market_data_type(payload, session.mode, session.market_data_type)
             if session.status in {session.Status.STOPPING, session.Status.DELETED}:
                 raise ValueError("Deleted or stopping sessions cannot accept credentials")
             qch = QCHBrokerClient()
@@ -233,6 +256,9 @@ def sessions(request, session_id=None, action=None):
                     },
                 )
                 session.username_hint = mask_username(username)
+                # The replacement child is created with this type, so a new
+                # login can declare different subscriptions than the old one.
+                session.market_data_type = market_data_type
                 session.status = session.Status.CREATING
                 session.commands_enabled = False
                 session.last_qch_state = {}
@@ -241,7 +267,7 @@ def sessions(request, session_id=None, action=None):
                 session.deleted_at = None
                 session.lifecycle_version += 1
                 session.save(update_fields=[
-                    "username_hint", "status", "commands_enabled", "last_qch_state",
+                    "username_hint", "market_data_type", "status", "commands_enabled", "last_qch_state",
                     "last_gateway_state", "last_error", "deleted_at", "lifecycle_version", "updated_at",
                 ])
                 transaction.on_commit(lambda: provision_broker_session.delay(str(session.pk)))

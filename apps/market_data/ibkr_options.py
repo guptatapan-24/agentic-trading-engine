@@ -21,15 +21,20 @@ LIVE_TICK_TYPE = 1
 DELAYED_TICK_TYPE = 3
 
 
-def expected_tick_type(mode):
-    """The only tick type a session in this mode may act on.
+def expected_tick_type(session):
+    """The only tick type this session may act on.
 
-    The session mode is the decision. A paper session is entitled to IBKR's
-    delayed feed and a live session to real time; accepting the other in either
-    direction would either discard data the account paid for or authorize an
-    entry on provenance the mode never granted.
+    The session's declared market-data entitlement is the decision, and its
+    child requests exactly that type. IBKR serves real time to a subscribed
+    login even when delayed is requested, so a paper login with subscriptions
+    declares LIVE. Accepting the other type would authorize an entry on
+    provenance the session never declared. Without a declaration the mode
+    decides: paper reads delayed, live reads real time.
     """
-    return DELAYED_TICK_TYPE if str(mode).lower() == "paper" else LIVE_TICK_TYPE
+    declared = getattr(session, "market_data_type", None)
+    if declared:
+        return LIVE_TICK_TYPE if declared == "LIVE" else DELAYED_TICK_TYPE
+    return DELAYED_TICK_TYPE if str(session.mode).lower() == "paper" else LIVE_TICK_TYPE
 
 
 def decimal_value(value, *, positive=False):
@@ -57,17 +62,29 @@ class IBKROptionChainClient:
         if result.get("mode") != self.session.mode:
             raise IBKROptionDataUnavailable("IBKR quote mode differs from the portfolio gateway session")
         now = timezone.now()
-        tick_type = expected_tick_type(self.session.mode)
+        tick_type = expected_tick_type(self.session)
         max_age = (settings.OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS
                    if tick_type == DELAYED_TICK_TYPE else settings.OPTION_QUOTE_MAX_AGE_SECONDS)
         rows = []
+        # Why each row was discarded, so an empty result names its cause.
+        self.rejected_quotes = []
         for row in result.get("rows", []):
             stamp = parse_datetime(str(row.get("observed_at") or ""))
             if not stamp or timezone.is_naive(stamp):
+                self.rejected_quotes.append(f"conid {row.get('conid')}: observed_at {row.get('observed_at')!r} is missing or zone-less")
                 continue
-            if not 0 <= (now - stamp).total_seconds() <= max_age:
+            age = (now - stamp).total_seconds()
+            if not 0 <= age <= max_age:
+                self.rejected_quotes.append(f"conid {row.get('conid')}: observed {age:.0f}s ago, allowed 0-{max_age}s")
                 continue
             if row.get("market_data_type") != tick_type:
+                declared = "real-time" if tick_type == LIVE_TICK_TYPE else "delayed"
+                reason = (f"conid {row.get('conid')}: IBKR tick type {row.get('market_data_type')}, "
+                    f"the session is set to {declared} data and requires {tick_type}")
+                if row.get("market_data_type") == LIVE_TICK_TYPE:
+                    # Real time arriving on a delayed session means the login is subscribed.
+                    reason += "; the login has real-time subscriptions, so re-enter its credentials and answer yes"
+                self.rejected_quotes.append(reason)
                 continue
             rows.append(row)
         if not rows and result.get("errors"):
@@ -110,7 +127,8 @@ class IBKROptionChainClient:
     def chain(self, instrument, parameters, expiration):
         spot = self.underlying_price(instrument)
         if spot is None:
-            raise IBKROptionDataUnavailable("A fresh real-time IBKR underlying quote is required")
+            detail = "; ".join(getattr(self, "rejected_quotes", [])) or "IBKR returned no positive last price"
+            raise IBKROptionDataUnavailable(f"A fresh real-time IBKR underlying quote is required ({detail})")
         if self.definitions is None:
             self.expiries(instrument, parameters)
         chains = [row for row in self.definitions["chains"] if expiration.isoformat() in row["expirations"]]
