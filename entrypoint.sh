@@ -20,7 +20,7 @@ if [ "${cleanup_database_on_start}" = "true" ]; then
   echo "CLEANUP_DATABASE_ON_START=true: flushing existing required Kafka topic records..."
   python -u scripts/ensure_kafka_topics.py --flush-existing
   echo "CLEANUP_DATABASE_ON_START=true: deleting all database rows..."
-  python manage.py flush --noinput
+  python manage.py flush --noinput --traceback
   echo "Re-seeding built-in stock and option strategy definitions and default policies..."
   python manage.py seed_strategy_definitions
   echo "Database and streaming-state reset completed; the next Backend restart will repeat this cleanup while CLEANUP_DATABASE_ON_START=true."
