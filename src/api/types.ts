@@ -43,6 +43,8 @@ export interface GatewayStatus {
 }
 
 export type BrokerSessionMode = 'paper' | 'live'
+/** What the IBKR login is entitled to; the child requests exactly this type. */
+export type BrokerMarketDataType = 'LIVE' | 'DELAYED'
 export type BrokerSessionStatus = 'CREATING' | 'STARTING' | 'WAITING_FOR_LOGIN' | 'WAITING_FOR_2FA' | 'CONNECTED' | 'DISCONNECTED' | 'LOGIN_FAILED' | 'ERROR' | 'STOPPING' | 'DELETED'
 
 export interface BrokerSessionAccount extends BrokerAccount {
@@ -71,6 +73,7 @@ export interface BrokerGatewaySession {
   deleted_at: string | null
   needs_novnc: boolean
   novnc_url: string | null
+  market_data_type: BrokerMarketDataType
   accounts?: BrokerSessionAccount[]
   default_portfolio_id?: number | null
 }

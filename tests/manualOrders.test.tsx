@@ -48,6 +48,7 @@ const session: BrokerGatewaySession = {
   deleted_at: null,
   needs_novnc: false,
   novnc_url: null,
+  market_data_type: 'DELAYED',
 }
 const account: BrokerSessionAccount = {
   id: 1,

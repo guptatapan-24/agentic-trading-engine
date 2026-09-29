@@ -9,8 +9,8 @@ import {usePreferencesStore} from '../src/stores/preferences'
 
 const now='2026-07-20T06:00:00Z'
 const sessions=[
-  {id:'11111111-1111-1111-1111-111111111111',display_name:'Paper alpha',username_hint:'pa••er',mode:'paper',status:'CONNECTED',connected:true,commands_enabled:true,container_status:'RUNNING',account_count:1,last_error:'',last_gateway_state:{reconciled:true},created_at:now,updated_at:now,provisioned_at:now,connected_at:now,last_checked_at:now,deleted_at:null,needs_novnc:false,novnc_url:'http://backend/api/v1/broker-sessions/111/novnc/connect/#access_token=paper'},
-  {id:'22222222-2222-2222-2222-222222222222',display_name:'Live beta',username_hint:'li••ve',mode:'live',status:'WAITING_FOR_2FA',connected:false,commands_enabled:false,container_status:'RUNNING',account_count:1,last_error:'',last_gateway_state:{connected:false},created_at:now,updated_at:now,provisioned_at:now,connected_at:null,last_checked_at:now,deleted_at:null,needs_novnc:true,novnc_url:'http://backend/api/v1/broker-sessions/222/novnc/connect/#access_token=live'},
+  {id:'11111111-1111-1111-1111-111111111111',display_name:'Paper alpha',username_hint:'pa••er',mode:'paper',status:'CONNECTED',connected:true,commands_enabled:true,container_status:'RUNNING',account_count:1,last_error:'',last_gateway_state:{reconciled:true},created_at:now,updated_at:now,provisioned_at:now,connected_at:now,last_checked_at:now,deleted_at:null,needs_novnc:false,novnc_url:'http://backend/api/v1/broker-sessions/111/novnc/connect/#access_token=paper',market_data_type:'DELAYED'},
+  {id:'22222222-2222-2222-2222-222222222222',display_name:'Live beta',username_hint:'li••ve',mode:'live',status:'WAITING_FOR_2FA',connected:false,commands_enabled:false,container_status:'RUNNING',account_count:1,last_error:'',last_gateway_state:{connected:false},created_at:now,updated_at:now,provisioned_at:now,connected_at:null,last_checked_at:now,deleted_at:null,needs_novnc:true,novnc_url:'http://backend/api/v1/broker-sessions/222/novnc/connect/#access_token=live',market_data_type:'LIVE'},
 ]
 const accounts={
   [sessions[0].id]:[{id:1,account_id:'DU-PAPER',alias:'Paper account',base_currency:'USD',net_liquidation:100000,available_cash:50000,buying_power:200000,daily_pnl:50,is_reconciled:true,kill_switch:false,updated_at:now,available:true,last_seen_at:now,default_portfolio_id:10}],
@@ -49,7 +49,7 @@ afterEach(()=>vi.unstubAllGlobals())
 test('starts and manages multiple paper/live sessions without persisting passwords',async()=>{
   const user=userEvent.setup();render(<App />)
   expect(await screen.findByRole('heading',{name:'IBKR Sessions'})).toBeInTheDocument()
-  expect(screen.getAllByRole('radio')).toHaveLength(2)
+  expect(screen.getAllByRole('radio')).toHaveLength(4)
   expect(await screen.findByRole('heading',{name:'Paper alpha'})).toBeInTheDocument()
   expect(screen.getByRole('heading',{name:'Live beta'})).toBeInTheDocument()
   expect(screen.getByText('Open noVNC and complete IBKR 2FA.')).toBeInTheDocument()
@@ -60,9 +60,13 @@ test('starts and manages multiple paper/live sessions without persisting passwor
   await user.type(screen.getByLabelText('IBKR password'),'never-store-this')
   await user.click(screen.getByLabelText('Live'))
   const start=screen.getByRole('button',{name:'Start session'})
+  // The market-data question has no default, and live cannot answer "No".
+  expect(start).toBeDisabled()
+  expect(screen.getByLabelText('No, use delayed data')).toBeDisabled()
+  await user.click(screen.getByLabelText('Yes, use real-time data'))
   await waitFor(()=>expect(start).toBeEnabled())
   await user.click(start)
-  await waitFor(()=>expect(requests.some((item)=>item.path==='broker-sessions'&&item.method==='POST'&&item.body.mode==='live')).toBe(true))
+  await waitFor(()=>expect(requests.some((item)=>item.path==='broker-sessions'&&item.method==='POST'&&item.body.mode==='live'&&item.body.market_data_subscription===true)).toBe(true))
   expect(screen.getByLabelText('IBKR password')).toHaveValue('')
   expect(localStorage.getItem('finflock-broker-selection')).not.toContain('never-store-this')
 
@@ -74,6 +78,31 @@ test('starts and manages multiple paper/live sessions without persisting passwor
   expect(screen.getByText(/existing IBKR orders are not automatically cancelled/i)).toBeInTheDocument()
   await user.click(screen.getByRole('button',{name:'Delete session'}))
   await waitFor(()=>expect(requests.some((item)=>item.method==='DELETE')).toBe(true))
+})
+
+
+test('asks whether the login has market-data subscriptions and sends the answer',async()=>{
+  const user=userEvent.setup();render(<App />)
+  expect(await screen.findByRole('heading',{name:'Paper alpha'})).toBeInTheDocument()
+  expect(within(screen.getByRole('heading',{name:'Paper alpha'}).closest('article')!).getByText('Delayed')).toBeInTheDocument()
+  expect(within(screen.getByRole('heading',{name:'Live beta'}).closest('article')!).getByText('Real-time')).toBeInTheDocument()
+
+  // A paper login without subscriptions asks for IBKR's delayed feed.
+  await user.type(screen.getByLabelText('IBKR username'),'paper-user')
+  await user.type(screen.getByLabelText('IBKR password'),'paper-pass')
+  await user.click(screen.getByLabelText('No, use delayed data'))
+  await user.click(screen.getByRole('button',{name:'Start session'}))
+  await waitFor(()=>expect(requests.some((item)=>item.path==='broker-sessions'&&item.method==='POST'&&item.body.mode==='paper'&&item.body.market_data_subscription===false)).toBe(true))
+
+  // Re-entering credentials starts from the session's current answer and can change it.
+  const paper=screen.getByRole('heading',{name:'Paper alpha'}).closest('article')!
+  await user.click(within(paper).getByRole('button',{name:/Re-enter credentials/}))
+  expect(within(paper).getByLabelText('No, use delayed data')).toBeChecked()
+  await user.type(within(paper).getByLabelText('Replacement username for Paper alpha'),'subscribed-user')
+  await user.type(within(paper).getByLabelText('Replacement password for Paper alpha'),'subscribed-pass')
+  await user.click(within(paper).getByLabelText('Yes, use real-time data'))
+  await user.click(within(paper).getByRole('button',{name:'Submit credentials'}))
+  await waitFor(()=>expect(requests.some((item)=>item.path===`broker-sessions/${sessions[0].id}/credentials`&&item.body.market_data_subscription===true)).toBe(true))
 })
 
 

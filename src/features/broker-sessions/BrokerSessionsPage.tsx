@@ -8,7 +8,19 @@ import {ConfirmActionDialog, EmptyState, ErrorState, PageHeader, StatusBadge} fr
 import {formatDateTime, formatMoney} from '../../components/ui/format'
 import {usePreferencesStore} from '../../stores/preferences'
 
-interface StartPayload {display_name: string; username: string; password: string; mode: BrokerSessionMode}
+interface StartPayload {display_name: string; username: string; password: string; mode: BrokerSessionMode; market_data_subscription: boolean}
+
+// IBKR serves real-time data to a subscribed login even when delayed is
+// requested, and the backend accepts only the declared type, so the answer
+// must match the login's entitlement. A live Gateway never runs on delayed data.
+function MarketDataSubscriptionField({name,mode,value,onChange}:{name:string;mode:BrokerSessionMode;value:boolean|null;onChange:(value:boolean)=>void}) {
+  return <fieldset className="mode-control market-data-control">
+    <legend>Does this IBKR login have market-data subscriptions?</legend>
+    <label><input type="radio" name={name} checked={value===true} required onChange={()=>onChange(true)} />Yes, use real-time data</label>
+    <label><input type="radio" name={name} checked={value===false} disabled={mode==='live'} onChange={()=>onChange(false)} />No, use delayed data</label>
+    {mode==='live'&&<span className="field-hint">Live sessions require real-time subscriptions.</span>}
+  </fieldset>
+}
 
 export function BrokerSessionsPage() {
   const queryClient=useQueryClient()
@@ -23,9 +35,11 @@ export function BrokerSessionsPage() {
   const [username,setUsername]=useState('')
   const [password,setPassword]=useState('')
   const [mode,setMode]=useState<BrokerSessionMode>('paper')
+  const [marketDataSubscription,setMarketDataSubscription]=useState<boolean|null>(null)
   const [credentialsFor,setCredentialsFor]=useState<string|null>(null)
   const [replacementUsername,setReplacementUsername]=useState('')
   const [replacementPassword,setReplacementPassword]=useState('')
+  const [replacementSubscription,setReplacementSubscription]=useState<boolean|null>(null)
   const [deleteTarget,setDeleteTarget]=useState<BrokerGatewaySession|null>(null)
   const activeSession=(sessions.data||[]).find((item)=>item.id===selectedSessionId)||(sessions.data||[])[0]||null
   const accounts=useQuery(queries.brokerSessionAccounts(activeSession?.id))
@@ -54,8 +68,8 @@ export function BrokerSessionsPage() {
     onSuccess:refresh,
   })
   const replaceCredentials=useMutation({
-    mutationFn:({sessionId,username,password}:{sessionId:string;username:string;password:string})=>request<BrokerGatewaySession>(
-      `broker-sessions/${sessionId}/credentials/`,mutationOptions('POST',{username,password})),
+    mutationFn:({sessionId,username,password,marketDataSubscription}:{sessionId:string;username:string;password:string;marketDataSubscription:boolean})=>request<BrokerGatewaySession>(
+      `broker-sessions/${sessionId}/credentials/`,mutationOptions('POST',{username,password,market_data_subscription:marketDataSubscription})),
     onSuccess:async()=>{setCredentialsFor(null);setReplacementUsername('');setReplacementPassword('');await refresh()},
   })
   const remove=useMutation({
@@ -66,9 +80,10 @@ export function BrokerSessionsPage() {
 
   const submit=(event:React.FormEvent)=>{
     event.preventDefault()
-    if(!managedGatewayAvailable)return
-    create.mutate({display_name:displayName.trim()||`${mode==='live'?'Live':'Paper'} IBKR`,username,password,mode})
+    if(!managedGatewayAvailable||marketDataSubscription===null)return
+    create.mutate({display_name:displayName.trim()||`${mode==='live'?'Live':'Paper'} IBKR`,username,password,mode,market_data_subscription:marketDataSubscription})
   }
+  const chooseMode=(next:BrokerSessionMode)=>{setMode(next);if(next==='live'&&marketDataSubscription===false)setMarketDataSubscription(null)}
   const selectAccount=(account:BrokerSessionAccount)=>{setSelectedAccount(account.id);setSelectedPortfolio(account.default_portfolio_id,account.id)}
 
   return <div className="page-stack broker-sessions-page">
@@ -84,8 +99,9 @@ export function BrokerSessionsPage() {
         <label>Display name<input aria-label="Display name" value={displayName} maxLength={128} onChange={(event)=>setDisplayName(event.target.value)} placeholder="Primary live" /></label>
         <label>IBKR username<input aria-label="IBKR username" value={username} maxLength={128} required autoComplete="username" onChange={(event)=>setUsername(event.target.value)} /></label>
         <label>Password<input aria-label="IBKR password" type="password" value={password} maxLength={512} required autoComplete="new-password" onChange={(event)=>setPassword(event.target.value)} /></label>
-        <fieldset className="mode-control"><legend>Trading mode</legend><label><input type="radio" name="ibkr-mode" value="paper" checked={mode==='paper'} onChange={()=>setMode('paper')} />Paper</label><label><input type="radio" name="ibkr-mode" value="live" checked={mode==='live'} onChange={()=>setMode('live')} />Live</label></fieldset>
-        <button className="button-primary form-submit" type="submit" disabled={create.isPending||!managedGatewayAvailable}>{create.isPending?'Starting…':'Start session'}</button>
+        <fieldset className="mode-control"><legend>Trading mode</legend><label><input type="radio" name="ibkr-mode" value="paper" checked={mode==='paper'} onChange={()=>chooseMode('paper')} />Paper</label><label><input type="radio" name="ibkr-mode" value="live" checked={mode==='live'} onChange={()=>chooseMode('live')} />Live</label></fieldset>
+        <MarketDataSubscriptionField name="ibkr-market-data" mode={mode} value={marketDataSubscription} onChange={setMarketDataSubscription} />
+        <button className="button-primary form-submit" type="submit" disabled={create.isPending||!managedGatewayAvailable||marketDataSubscription===null}>{create.isPending?'Starting…':'Start session'}</button>
       </form>
       {create.isError&&<ErrorState title="Session was not started" error={create.error} compact />}
     </section>
@@ -94,19 +110,20 @@ export function BrokerSessionsPage() {
       !(sessions.data||[]).length?<EmptyState title="No IBKR sessions" description="Start a paper or live session above. Multiple child gateways can run concurrently." />:
       <section className="session-card-grid" aria-label="IBKR session list">{(sessions.data||[]).map((session)=><article key={session.id} className={`session-card ${session.id===activeSession?.id?'selected':''}`}>
         <header><div><h2>{session.display_name}</h2><p>{session.username_hint}</p></div><div className="badge-row"><StatusBadge status={session.mode}/><StatusBadge status={session.status}/></div></header>
-        <dl className="detail-list"><div><dt>Container</dt><dd>{session.container_status||'Pending'}</dd></div><div><dt>Accounts</dt><dd>{session.account_count}</dd></div><div><dt>Last check</dt><dd>{formatDateTime(session.last_checked_at)}</dd></div></dl>
+        <dl className="detail-list"><div><dt>Container</dt><dd>{session.container_status||'Pending'}</dd></div><div><dt>Market data</dt><dd>{session.market_data_type==='LIVE'?'Real-time':'Delayed'}</dd></div><div><dt>Accounts</dt><dd>{session.account_count}</dd></div><div><dt>Last check</dt><dd>{formatDateTime(session.last_checked_at)}</dd></div></dl>
         {session.mode==='live'&&!session.connected&&<p className="inline-warning session-2fa">Open noVNC and complete IBKR 2FA.</p>}
         {session.last_error&&<p className="session-error"><strong>Last error</strong>{session.last_error}</p>}
-        {credentialsFor===session.id?<form className="replacement-credentials" onSubmit={(event)=>{event.preventDefault();replaceCredentials.mutate({sessionId:session.id,username:replacementUsername,password:replacementPassword})}}>
+        {credentialsFor===session.id?<form className="replacement-credentials" onSubmit={(event)=>{event.preventDefault();if(replacementSubscription!==null)replaceCredentials.mutate({sessionId:session.id,username:replacementUsername,password:replacementPassword,marketDataSubscription:replacementSubscription})}}>
           <label>IBKR username<input aria-label={`Replacement username for ${session.display_name}`} value={replacementUsername} required onChange={(event)=>setReplacementUsername(event.target.value)} /></label>
           <label>Password<input aria-label={`Replacement password for ${session.display_name}`} type="password" value={replacementPassword} required autoComplete="new-password" onChange={(event)=>setReplacementPassword(event.target.value)} /></label>
-          <div><button className="button-primary" disabled={replaceCredentials.isPending}>Submit credentials</button><button className="button-quiet" type="button" onClick={()=>setCredentialsFor(null)}>Cancel</button></div>
+          <MarketDataSubscriptionField name={`market-data-${session.id}`} mode={session.mode} value={replacementSubscription} onChange={setReplacementSubscription} />
+          <div><button className="button-primary" disabled={replaceCredentials.isPending||replacementSubscription===null}>Submit credentials</button><button className="button-quiet" type="button" onClick={()=>setCredentialsFor(null)}>Cancel</button></div>
         </form>:null}
         <footer className="session-actions">
           <button className="button-secondary" onClick={()=>setSelectedSession(session.id)} disabled={session.id===activeSession?.id}>Select</button>
           {session.novnc_url?<a className="button-primary" href={session.novnc_url} target="_blank" rel="noreferrer">Open noVNC<ExternalLink /></a>:null}
           <button className="button-secondary" disabled={reconnect.isPending||!session.commands_enabled} onClick={()=>reconnect.mutate(session.id)}><RefreshCw />Reconnect</button>
-          <button className="button-secondary" onClick={()=>{setCredentialsFor(session.id);setReplacementUsername('');setReplacementPassword('')}}><KeyRound />Re-enter credentials</button>
+          <button className="button-secondary" onClick={()=>{setCredentialsFor(session.id);setReplacementUsername('');setReplacementPassword('');setReplacementSubscription(session.market_data_type==='LIVE')}}><KeyRound />Re-enter credentials</button>
           <button className="button-danger-subtle" onClick={()=>setDeleteTarget(session)}><Trash2 />Delete</button>
         </footer>
       </article>)}</section>}

@@ -178,6 +178,12 @@
 .replacement-credentials { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; padding: .7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-subtle); }
 .replacement-credentials label { display: grid; gap: .3rem; }
 .replacement-credentials > div { grid-column: 1 / -1; display: flex; gap: .4rem; }
+/* The market-data question spans the form, with the start button beside it. */
+.session-start-form .market-data-control { grid-column: 1 / span 4; }
+.replacement-credentials .market-data-control { grid-column: 1 / -1; }
+.market-data-control { flex-wrap: wrap; }
+.market-data-control label { display: flex; }
+.field-hint { color: var(--text-muted); font-size: .66rem; }
 .account-picker { display: grid; gap: .35rem; max-width: 420px; margin-bottom: .9rem; }
 .account-summary dt { color: var(--text-muted); font-size: .66rem; text-transform: uppercase; }
 .account-summary dd { margin: .4rem 0 0; font-family: "SFMono-Regular", Consolas, monospace; font-weight: 700; }

@@ -29,6 +29,7 @@ function gateway(mode: 'paper' | 'live'): BrokerGatewaySession {
     deleted_at: null,
     needs_novnc: false,
     novnc_url: null,
+    market_data_type: mode === 'live' ? 'LIVE' : 'DELAYED',
   }
 }
 

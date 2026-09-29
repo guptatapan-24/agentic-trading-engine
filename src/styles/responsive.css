@@ -15,6 +15,7 @@
 
 @media (max-width: 1024px) {
   .session-start-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .session-start-form .market-data-control { grid-column: 1 / -1; }
   .app-shell, .app-shell.sidebar-compact { display: block; }
   .sidebar { position: fixed; left: 0; transform: translateX(-102%); width: min(280px, 88vw); box-shadow: var(--shadow-lg); transition: transform .2s ease; }
   .sidebar-compact .brand { justify-content: flex-start; padding: 0 .68rem; }
