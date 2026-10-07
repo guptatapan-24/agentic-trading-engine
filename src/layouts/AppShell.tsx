@@ -17,7 +17,7 @@ const navigation = [
   {label: 'Operations', items: [
     {to: '/activity', label: 'Orders & Activity', icon: Activity},
     {to: '/ibkr-sessions', label: 'IBKR Sessions', icon: Server},
-    {to: '/intelligence/episodes', label: 'Intelligence', icon: Lightbulb},
+    {to: '/intelligence', label: 'Intelligence', icon: Lightbulb},
     {to: '/system', label: 'System', icon: ServerCog},
   ]},
 ]

@@ -124,3 +124,63 @@ export interface IntelligenceReview {
   suggestions: IntelligenceSuggestion[]
   needs_rereview: boolean
 }
+
+export interface LiveSnapshot {
+  id: number
+  observed_at: string
+  quote_freshness: string
+  marks: Record<string, {price: number | null; quality: string}>
+  mark_pnl: string | null
+  pnl_bps: string | null
+  pct_of_max_loss: string | null
+  pct_of_max_profit: string | null
+  mae_bps_so_far: string | null
+  mfe_bps_so_far: string | null
+  distances: Record<string, unknown> & {short_strikes?: {symbol: string; strike: number; right: string; distance_pct: number}[]}
+  material: boolean
+}
+
+export interface LiveAlertRow {
+  id: number
+  episode_id: number
+  rule_id: string
+  severity: 'LOW' | 'MEDIUM' | 'HIGH'
+  text: string
+  occurrences: number
+  first_seen: string
+  last_seen: string
+}
+
+export interface OpenEpisodeRow extends IntelligenceEpisode {
+  latest: LiveSnapshot | null
+  alerts: {total: number; high: number}
+}
+
+export interface EpisodeLive {
+  episode: IntelligenceEpisode
+  latest: LiveSnapshot | null
+  series: {t: string; mark_pnl: string | null}[]
+  alerts: LiveAlertRow[]
+  notes: string[]
+  is_open: boolean
+}
+
+export interface LiveCommentary {
+  commentary: string
+  watch_items: string[]
+  label: string
+  snapshot_id: number
+  model: string
+}
+
+export type ReportBlock =
+  | {type: 'kv'; rows: {label: string; value: string}[]}
+  | {type: 'table'; columns: string[]; rows: (string | number)[][]}
+  | {type: 'text'; text: string}
+  | {type: 'list'; items: string[]}
+
+export interface TradeReport {
+  episode_id: number
+  title: string
+  sections: {id: string; title: string; blocks: ReportBlock[]}[]
+}

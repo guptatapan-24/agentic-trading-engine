@@ -8,7 +8,7 @@ Source of truth for the plan: backend `docs/intelligence/PROGRESS.md` and `CLAUD
 | 1 Skeleton | **Done**: `src/features/intelligence/{types,queries}.ts` + 1 test; no screen, no existing file touched |
 | 2 Episodes | Not started |
 | 3 Reviews and suggestions | **Done**: ReviewPanel in the episode drawer |
-| 4 Live monitor and report | Not started |
+| 4 Live monitor and report | **Done**: Live trades page, report page, intent note |
 | 5 Learning feed | Not started |
 | 6 Advisory | Not started |
 

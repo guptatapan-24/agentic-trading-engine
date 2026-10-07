@@ -3,6 +3,8 @@ import {useQuery} from '@tanstack/react-query'
 import {ApiError} from '../../api/client'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {intelligenceQueries} from './queries'
+import {Link} from 'react-router-dom'
+import {IntelligenceTabs} from './IntelligenceTabs'
 import {ReviewPanel} from './ReviewPanel'
 import type {IntelligenceEpisode} from './types'
 
@@ -66,6 +68,7 @@ export function EpisodesPage() {
 
   return <>
     <PageHeader eyebrow="Intelligence" title="Trade episodes" description="Every round trip of every strategy, rebuilt from attributed fills. Advisory only: nothing here places or changes a trade." />
+    <IntelligenceTabs />
     {denied && <ErrorState title="Staff sign-in required" error={new Error('The intelligence API is staff-only. Sign in with a staff account to view trade episodes.')} />}
     {episodes.isError && !denied && <ErrorState title="Could not load episodes" error={episodes.error} onRetry={() => void episodes.refetch()} />}
     {episodes.isLoading && <Skeleton lines={6} height={320} />}
@@ -95,6 +98,7 @@ export function EpisodesPage() {
           <div><dt>Exit</dt><dd>{detail.data.exit_reason ? `${detail.data.exit_reason.replaceAll('_', ' ')}${detail.data.exit_subtype ? ` · ${detail.data.exit_subtype}` : ''}` : '—'}</dd></div>
           <div><dt>Evidence frozen</dt><dd className="mono">{detail.data.evidence_hash ? detail.data.evidence_hash.slice(0, 12) : 'not yet (trade open)'}</dd></div>
         </dl>
+        <p><Link className="button-secondary" to={`/intelligence/episodes/${detail.data.id}/report`}>Open the full report</Link></p>
         {detail.data.data_quality_flags.length > 0 && <TerminalPanel id="intelligence-episode-flags" title="Data-quality flags"><ul>{detail.data.data_quality_flags.map((flag) => <li key={flag}><StatusBadge status={flag} tone="warning" /> <span>{FLAG_HELP[flag] ?? ''}</span></li>)}</ul></TerminalPanel>}
         <TerminalPanel id="intelligence-episode-legs" title="Legs">
           <DataTable rows={detail.data.legs} getRowKey={(leg) => leg.symbol} caption="Episode legs" columns={[

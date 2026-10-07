@@ -25,11 +25,12 @@ interface Draft {
   priority: string
   riskPolicyId: string
   orderPolicyId: string
+  intentNote: string
 }
 
 const initialDraft: Draft = {
   ticker: '', exchange: 'SMART', name: '', definitionKey: '', timeframe: '', parameters: {},
-  targetWeight: '0.05', capitalShare: '1', priority: '100', riskPolicyId: '', orderPolicyId: '',
+  targetWeight: '0.05', capitalShare: '1', priority: '100', riskPolicyId: '', orderPolicyId: '', intentNote: '',
 }
 
 export function CreateStrategyPage() {
@@ -60,6 +61,7 @@ export function CreateStrategyPage() {
         risk_policy_id: draft.riskPolicyId ? Number(draft.riskPolicyId) : null,
         order_policy_id: draft.orderPolicyId ? Number(draft.orderPolicyId) : null,
         execution_mode: executionMode, qualify: false, activate,
+        ...(draft.intentNote.trim() ? {intent_note: draft.intentNote.trim().slice(0, 500)} : {}),
       }, true))
     },
     onSuccess: async (data) => {
@@ -100,6 +102,7 @@ export function CreateStrategyPage() {
       {step === 2 && <WizardParameters draft={draft} setDraft={setDraft} definition={definition} />}
       {step === 3 && <WizardExecution draft={draft} setDraft={setDraft} policies={policies.data} executionMode={executionMode} gatewayName={executionSession?.display_name} optionStrategy={isOptionDefinition} />}
       {step === 4 && <WizardReview draft={draft} definition={definition} resolution={resolution} portfolioName={portfolio?.name} executionMode={executionMode} gatewayName={executionSession?.display_name} />}
+      {step === 4 && <label className="field"><span>Intent note (optional)</span><textarea aria-label="Intent note" maxLength={500} value={draft.intentNote} onChange={(event) => setDraft({...draft, intentNote: event.target.value})} placeholder="Why are you running this? The intelligence layer keeps it with the run (plain text, never an instruction)." /></label>}
       {(validation || create.isError) && <ErrorState title={validation ? 'Complete this step' : 'Strategy validation failed'} error={validation ? new Error(validation) : create.error} compact />}
       <div className="wizard-footer">
         <button className="button-secondary" disabled={step === 0 || create.isPending} onClick={() => {setValidation(null); setStep((value) => Math.max(0, value - 1))}}><ArrowLeft />Back</button>
