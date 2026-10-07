@@ -1,5 +1,5 @@
 import {useIsFetching, useQuery, useQueryClient} from '@tanstack/react-query'
-import {Activity, BookOpen, Bot, ChevronRight, Gauge, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, X} from 'lucide-react'
+import {Activity, BookOpen, Bot, ChevronRight, Gauge, Lightbulb, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, X} from 'lucide-react'
 import {NavLink, Outlet, useLocation} from 'react-router-dom'
 import {queries} from '../api/queries'
 import {ErrorState, StatusBadge} from '../components/ui'
@@ -17,6 +17,7 @@ const navigation = [
   {label: 'Operations', items: [
     {to: '/activity', label: 'Orders & Activity', icon: Activity},
     {to: '/ibkr-sessions', label: 'IBKR Sessions', icon: Server},
+    {to: '/intelligence/episodes', label: 'Intelligence', icon: Lightbulb},
     {to: '/system', label: 'System', icon: ServerCog},
   ]},
 ]
