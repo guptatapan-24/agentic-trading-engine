@@ -28,3 +28,12 @@ def max_input_tokens():
 
 def max_output_tokens():
     return int(getattr(settings, "INTELLIGENCE_MAX_OUTPUT_TOKENS", 4096))
+
+
+def reviews_enabled():
+    """LLM post-trade reviews. Separate from `enabled()` so episodes can run alone (Phase 2) before any LLM call."""
+    return enabled() and bool(getattr(settings, "INTELLIGENCE_REVIEWS_ENABLED", False))
+
+
+def rereview_pnl_delta_pct():
+    return float(getattr(settings, "INTELLIGENCE_REREVIEW_PNL_DELTA_PCT", 20))

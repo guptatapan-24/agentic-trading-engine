@@ -573,3 +573,13 @@ if INTELLIGENCE_ENABLED:
         "intelligence-sweep-fills": {"task": "apps.intelligence.tasks.sweep_fills", "schedule": 30.0},
         "intelligence-sweep-expired": {"task": "apps.intelligence.tasks.sweep_expired", "schedule": 900.0},
     })
+
+# Phase 3: LLM post-trade reviews. Off until you decide; episodes (Phase 2) work without it.
+INTELLIGENCE_REVIEWS_ENABLED = os.getenv("INTELLIGENCE_REVIEWS_ENABLED", "false").lower() == "true"
+# A late commission correction re-reviews a closed trade only if net P&L moves by more than this percent.
+INTELLIGENCE_REREVIEW_PNL_DELTA_PCT = float(os.getenv("INTELLIGENCE_REREVIEW_PNL_DELTA_PCT", "20"))
+# Expensive endpoints (rerun) use a database counter because the engine has no shared cache (R7).
+INTELLIGENCE_RERUN_LIMIT_PER_MINUTE = int(os.getenv("INTELLIGENCE_RERUN_LIMIT_PER_MINUTE", "5"))
+# Optional JSON overrides for the rule analyzers, e.g. {"high_cost_bps": 40}
+import json as _json  # noqa: E402
+INTELLIGENCE_RULE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_RULE_THRESHOLDS", "") or "{}")

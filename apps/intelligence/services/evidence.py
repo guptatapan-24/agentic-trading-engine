@@ -14,7 +14,9 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 def sanitize_text(value, limit=120):
     text = _CONTROL.sub(" ", str(value or ""))
-    text = text.replace("```", "'''").strip()
+    for token in ("```", "<<<", ">>>"):
+        text = text.replace(token, "'''")
+    text = text.strip()
     return text[:limit]
 
 

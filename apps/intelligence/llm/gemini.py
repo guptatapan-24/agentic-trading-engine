@@ -9,6 +9,19 @@ from .base import LlmCircuitOpen, LlmClient, LlmError, LlmMalformedResponse, Llm
 from .circuit import gemini_breaker
 
 
+# Keywords the API rejected (HTTP 400) in a large nested schema on 2026-10-07. They are removed from the schema
+# SENT to Gemini only; callers re-validate every response locally against the full schema (R11).
+PROVIDER_UNSUPPORTED = {"maxItems", "minItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+
+
+def provider_schema(schema):
+    if isinstance(schema, dict):
+        return {k: provider_schema(v) for k, v in schema.items() if k not in PROVIDER_UNSUPPORTED}
+    if isinstance(schema, list):
+        return [provider_schema(v) for v in schema]
+    return schema
+
+
 class GeminiClient(LlmClient):
     provider = "gemini"
 
@@ -35,7 +48,7 @@ class GeminiClient(LlmClient):
         kwargs = {
             "system_instruction": system,
             "response_mime_type": "application/json",
-            "response_json_schema": schema,
+            "response_json_schema": provider_schema(schema),
             # thinking tokens bill as output, so this cap also bounds thinking cost
             "max_output_tokens": int(getattr(settings, "INTELLIGENCE_MAX_OUTPUT_TOKENS", 4096)),
         }

@@ -179,6 +179,9 @@ def _expire(episode):
         pack, digest = evidence.build_expiry_pack(episode)
         EpisodeEvidenceSnapshot.objects.create(episode=episode, pack=pack, evidence_hash=digest,
                                                builder_version=evidence.PACK_VERSION)
+        from .services.reviews import schedule_review
+
+        schedule_review(episode.pk)
     return True
 
 
@@ -200,3 +203,18 @@ def sweep_expired():
     except Exception:
         logger.exception("intelligence: sweep_expired failed")
     return {"closed": closed}
+
+
+@shared_task(name="apps.intelligence.tasks.run_trade_review")
+def run_trade_review(episode_id):
+    """LLM post-trade review of one closed episode. Idempotent; never raises (fails open to a fallback review)."""
+    if not conf.reviews_enabled():
+        return {"skipped": "reviews disabled"}
+    try:
+        from .services.reviews import review_episode
+
+        review = review_episode(episode_id)
+        return {"review": getattr(review, "pk", None), "fallback": bool(getattr(review, "is_fallback", False))}
+    except Exception:
+        logger.exception("intelligence: review failed for episode %s", episode_id)
+        return {"error": True}

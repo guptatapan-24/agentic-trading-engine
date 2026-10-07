@@ -202,3 +202,137 @@ class EpisodeEvidenceSnapshot(models.Model):
 
             raise ValidationError("EpisodeEvidenceSnapshot records are immutable")
         return super().save(*args, **kwargs)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 3: reviews, mistakes, suggestions. Only intel_ -> intel_ references use PROTECT.
+# ---------------------------------------------------------------------------------------------------
+MISTAKE_CATEGORIES = [
+    "ENTRY_TIMING", "EXIT_TIMING", "SIZING", "PARAMETER_MISFIT", "REGIME_MISMATCH", "EXECUTION_SLIPPAGE",
+    "COST_DRAG", "RULE_VIOLATION", "MODEL_MISCALIBRATION", "DATA_QUALITY", "MANUAL_INTERVENTION", "NONE",
+]
+
+
+class TradeReview(models.Model):
+    class Scope(models.TextChoices):
+        TRADE = "TRADE"
+        WEEKLY = "WEEKLY"
+        STRATEGY = "STRATEGY"
+
+    scope = models.CharField(max_length=10, choices=Scope.choices, default=Scope.TRADE)
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, null=True, blank=True, related_name="reviews")
+    # identity (denormalised)
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(db_index=True)
+    instance_name = models.CharField(max_length=128)
+    instrument_symbol = models.CharField(max_length=64)
+    currency = models.CharField(max_length=8)
+    execution_mode = models.CharField(max_length=16)
+    verdict = models.CharField(max_length=400, blank=True)
+    process_grade = models.CharField(max_length=1, blank=True)  # A-F, blank when not graded (fallback)
+    outcome_class = models.CharField(max_length=32, default="INCONCLUSIVE")
+    summary = models.TextField(blank=True)
+    confidence = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True)
+    is_fallback = models.BooleanField(default=False)
+    strengths = models.JSONField(default=list)
+    open_questions = models.JSONField(default=list)
+    lesson_proposals = models.JSONField(default=list)  # stored raw; ignored until Phase 5
+    rejected_items = models.JSONField(default=list)  # LLM items dropped by grounding, with reasons
+    llm_run = models.ForeignKey(LlmRunLog, on_delete=models.PROTECT, null=True, blank=True, related_name="reviews")
+    prompt_version = models.CharField(max_length=32, blank=True)
+    model = models.CharField(max_length=96, blank=True)
+    evidence_hash = models.CharField(max_length=64, blank=True)
+    net_pnl_at_review = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    sample_n = models.PositiveIntegerField(default=0)  # closed episodes of this instance and currency
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_trade_review"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["episode", "evidence_hash", "prompt_version", "model"], name="intel_review_once_per_input"),
+        ]
+        indexes = [models.Index(fields=["instance_id", "-created_at"], name="intel_review_instance_idx")]
+
+
+class MistakeFinding(models.Model):
+    class Source(models.TextChoices):
+        RULE = "RULE"
+        LLM = "LLM"
+
+    review = models.ForeignKey(TradeReview, on_delete=models.PROTECT, related_name="mistakes")
+    category = models.CharField(max_length=24)
+    severity = models.CharField(max_length=8)
+    description = models.TextField()
+    evidence_refs = models.JSONField(default=list)
+    source = models.CharField(max_length=4, choices=Source.choices)
+    rule_id = models.CharField(max_length=48, blank=True)
+    is_defect = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_mistake_finding"
+        indexes = [models.Index(fields=["category", "created_at"], name="intel_mistake_cat_idx")]
+
+
+class Suggestion(models.Model):
+    class Status(models.TextChoices):
+        PROPOSED = "PROPOSED"
+        ACKNOWLEDGED = "ACKNOWLEDGED"
+        ACCEPTED = "ACCEPTED"
+        REJECTED = "REJECTED"
+        APPLIED = "APPLIED"
+        EXPIRED = "EXPIRED"
+        SUPERSEDED = "SUPERSEDED"
+
+    review = models.ForeignKey(TradeReview, on_delete=models.PROTECT, related_name="suggestions")
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(db_index=True)
+    instance_name = models.CharField(max_length=128)
+    kind = models.CharField(max_length=10)  # PARAMETER SIZING RISK PROCESS DATA CODE
+    parameter_key = models.CharField(max_length=96, blank=True)
+    current_value = models.JSONField(null=True, blank=True)
+    proposed_value = models.JSONField(null=True, blank=True)
+    rationale = models.TextField(blank=True)
+    expected_effect = models.TextField(blank=True)
+    risk_of_change = models.TextField(blank=True)
+    confidence = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True)
+    evidence_needed = models.TextField(blank=True)
+    evidence_refs = models.JSONField(default=list)
+    is_hypothesis = models.BooleanField(default=True)
+    status = models.CharField(max_length=14, choices=Status.choices, default=Status.PROPOSED)
+    decided_by = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_reason = models.CharField(max_length=500, blank=True)
+    applied_version_id = models.BigIntegerField(null=True, blank=True)  # soft ref to StrategyVersion
+    idempotency_key = models.CharField(max_length=190, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_suggestion"
+        indexes = [models.Index(fields=["instance_id", "status"], name="intel_sugg_instance_status_idx")]
+
+
+class ReviewFeedback(models.Model):
+    review = models.ForeignKey(TradeReview, on_delete=models.PROTECT, related_name="feedback")
+    rating = models.SmallIntegerField()  # -1 wrong, 0 neutral, 1 useful
+    comment = models.CharField(max_length=500, blank=True)
+    created_by = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_review_feedback"
+
+
+class IdempotentRequest(models.Model):
+    """Replay record for state-changing intelligence endpoints (R4, R7): same key + same request replays
+    the stored response; same key + different request is a 409."""
+
+    key = models.CharField(max_length=190, unique=True)
+    request_hash = models.CharField(max_length=64)
+    status_code = models.PositiveSmallIntegerField(default=0)
+    response = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_idempotent_request"

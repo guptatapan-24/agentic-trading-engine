@@ -7,7 +7,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 0 Discovery and name map | **Done, approved by delegation ("you do the best")** | NAME_MAP.md, DESIGN.md, verify script + test |
 | 1 Skeleton, LLM client, infra tables | **Done** | see Session 2 |
 | 2 Episodes and deterministic metrics | **Done, enable on PAPER only after the human check** | see Session 3 |
-| 3 LLM review, mistakes, suggestions | Not started | |
+| 3 LLM review, mistakes, suggestions | **Done, reviews off by default** | see Session 4 |
 | 4 Capture, live monitor, report | Not started | |
 | 5 Learning loop | Not started | |
 | 6 Advisory, weekly, counterfactuals, evals | Not started | |
@@ -112,3 +112,43 @@ Verify 2-3 real PAPER trades by hand: P&L vs your broker statement, MAE/MFE vs a
 
 ### 6. Next: Phase 3 (LLM post-trade review, mistakes, suggestions)
 Evidence-pack-to-prompt builder, rule analyzers, PromptTemplate v1, grounded runner with FakeLLM tests, suggestion accept/reject with the R1 safety checks. Needs your choice of `INTELLIGENCE_MODEL_REVIEW` (suggested `gemini-3.6-flash`, verified working) and price variables.
+
+## Session 4: Phase 3 report (LLM post-trade review, mistakes, suggestions)
+
+### 1. What changed
+* Migration `0003_reviews_suggestions`: `intel_trade_review` (unique per episode + evidence hash + prompt version + model, R4), `intel_mistake_finding`, `intel_suggestion`, `intel_review_feedback`, and `intel_idempotent_request` (replay store for state-changing endpoints; an extra table beyond the 20 planned).
+* `analyzers/rules.py`: the 14 deterministic rules from CLAUDE.md (+ `MANUAL_INTERVENTION_PRESENT`), thresholds overridable via `INTELLIGENCE_RULE_THRESHOLDS`. Findings cite existing fact keys and run before the model; they are the whole review when the model is unavailable.
+* `services/facts.py`: flat, citable fact map built only from the frozen evidence snapshot (+ sample size, last 10 episodes, param-schema limits), trimmed to `INTELLIGENCE_MAX_INPUT_TOKENS`.
+* `services/prompts.py`: `trade_review` v1 (system prompt from CLAUDE.md plus data-not-instructions rules), output schema within Gemini's supported subset; template row is created on first use.
+* `services/grounding.py` (R3): cited keys must exist; every number in text must match a fact (0.1% / rounding tolerance; small ordinals 0-5 allowed); PARAMETER suggestions must exist in the strategy schema, match the real current value, differ from it, and pass the real `plugin.validate_configuration` (merges defaults, cross-field rules such as fast < slow). Item problems drop the item (recorded in `rejected_items`); a bad number in the verdict or summary is fatal: one repair retry, then the deterministic fallback review.
+* R5: a parameter suggestion without a defect finding and with fewer than `INTELLIGENCE_MIN_EPISODES_FOR_SUGGESTION` (8) closed trades is forced to `is_hypothesis=true` whatever the model says.
+* `services/reviews.py`: orchestration with idempotency, budget/circuit/timeout fallbacks (fail open, R2), AuditEvent on fallback, a fallback is replaced by a real review on the next run. Reviews are queued by `schedule_review` after the episode-close commit, only when `INTELLIGENCE_REVIEWS_ENABLED=true`.
+* `services/suggestions.py` (R1): accept/acknowledge/reject. Accept on a PARAMETER suggestion runs `update_instance` (the PATCH service) in a locked transaction and only when the instance is disabled, in FLAT/DISABLED/PAUSED, has no OPEN episode, no non-zero attributed position and no active orders; otherwise 409 `INSTANCE_NOT_SAFE_TO_CHANGE` with reasons. It never enables or activates anything; stale suggestions are refused (`SUGGESTION_STALE`).
+* API (staff-only, CSRF-protected, Idempotency-Key required on POST, audited): `GET episodes/<id>/review/`, `GET reviews/`, `POST episodes/<id>/review/rerun/` (DB-counter throttle, 202 queued / `UNCHANGED`), `POST reviews/<id>/feedback/`, `GET suggestions/`, `POST suggestions/<id>/accept|acknowledge|reject/`.
+* Gemini client: the schema sent to Gemini has `maxItems/minItems/minimum/maximum` removed (the API answered 400 INVALID_ARGUMENT for the full nested schema); the full schema is still enforced locally.
+* Frontend: `ReviewPanel` inside the episode drawer (grade, n, rule-based vs model findings, hypothesis badges, accept/acknowledge/reject with confirmation, plain-language refusal reasons, feedback).
+Engine files touched this session: `config/settings.py` (3 appended settings), `.env.example` (comments + 3 keys). Nothing else.
+
+### 2. Tests added
+Backend `tests/intelligence/test_reviews.py` (38): valid review, idempotent re-run (one model call), all fake modes, hallucinated number (repair then fallback; item-level drop), unknown evidence key, invalid parameter / constraint violation (fast >= slow) / wrong current value / unknown key, forced hypothesis vs defect, prompt-injection and secrets in the prompt, analyzer thresholds and citations, token trimming, budget exhausted, fallback replaced by real, trigger only when enabled, task never raises, accept on a safe instance (new version, still disabled), enabled/open-trade refusal, reject never applies, idempotency (replay, conflict, missing key), stale, CSRF and staff checks, read API, re-review threshold, rerun throttle, feedback, trading tables untouched.
+Backend suite on Python 3.10: **757 passed**, 3 skipped, 17 failed (research CRLF tests only; baseline range 17-18). Frontend: **89 passed**, 12 failed (the same 12 pre-existing), +5 new.
+
+### 3. Real-model check (not part of the test suite)
+With the project key, `gemini-3.1-flash-lite` reviewed the NIFTY iron-condor fixture: schema-valid on the first call (7.9k input tokens, 0.9k output, 8.5 s), grade C, 3 model findings next to 5 rule findings, and one PARAMETER suggestion (rps_threshold 60 -> 65) that passed the real plugin and was labelled hypothesis. Nothing was rejected. Model notes (2026-10-07): `gemini-3.6-flash` and `gemini-3.5-flash` returned 503/504 under load during this session, `gemini-3.8-flash` 503, and a burst of 10 calls hit 429 RESOURCE_EXHAUSTED: **the key has a small quota**. `gemini-1.5-*` no longer exists (404); `gemini-2.5-flash` is refused for new accounts. Use `INTELLIGENCE_MODEL_REVIEW=gemini-3.1-flash-lite` (stable, worked) and set `INTELLIGENCE_DAILY_BUDGET_USD` plus the price variables.
+
+### 4. Assumptions that turned out wrong
+* The documented JSON-Schema subset is not enough: `maxItems/minimum/maximum` caused HTTP 400 on a nested schema (handled, see above).
+* A single-use key per request is not enough inside a transaction: a duplicate-key insert poisons an enclosing atomic block, so `run_idempotent` uses a savepoint.
+* "1.5 model" requested: Gemini 1.5 is retired, so it cannot be used.
+
+### 5. Risks found
+* Quota/capacity: expect fallbacks (rule-based reviews) when Gemini is overloaded or the quota is spent; the next run replaces a fallback by a real review. Consider a retry beat for fallback reviews (not added, to avoid silent spend).
+* Facts are trimmed by dropping groups when over budget; the trimmed group names are not yet stored on the review.
+* Accepting a PARAMETER suggestion needs the instance disabled; on a running strategy the only action is acknowledge, by design (R1).
+* The key was pasted in chat: rotate it.
+
+### 6. Human check before relying on it (CLAUDE.md)
+Read 5 real reviews on PAPER trades; reject (feedback "Wrong or misleading") any that cite wrong numbers. Enable with `INTELLIGENCE_REVIEWS_ENABLED=true`, `INTELLIGENCE_LLM_PROVIDER=gemini`, `INTELLIGENCE_MODEL_REVIEW=...`, `GEMINI_API_KEY` in the real environment.
+
+### 7. Next: Phase 4 (parameter capture, live monitor, full report)
+`RunConfigSnapshot` hook on activation/version creation (additive try/except engine edit), deterministic live monitor with alerts, `GET episodes/<id>/report/`.

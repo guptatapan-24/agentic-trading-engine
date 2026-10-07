@@ -372,6 +372,9 @@ def _persist(instance, summary, ctx, exit_info, entry_info, flags, metrics, metr
             pack, digest = pack_builder(episode)
             EpisodeEvidenceSnapshot.objects.create(episode=episode, pack=pack, evidence_hash=digest,
                                                    builder_version=BUILDER_VERSION)
+            from .reviews import schedule_review
+
+            schedule_review(episode.pk)
     return episode
 
 
