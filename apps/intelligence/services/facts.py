@@ -67,6 +67,7 @@ def build_facts(episode, max_tokens):
     flatten(pack.get("execution") or {}, "execution", facts)
     metrics = {k: v for k, v in (pack.get("metrics") or {}).items() if k != "flags"}
     flatten(metrics, "metrics", facts)
+    flatten(pack.get("run_config") or {}, "run_config", facts)
     flatten(pack.get("data_quality_flags") or [], "data_quality_flags", facts)
     facts["sample.n_closed_same_instance_currency"] = sample_size(episode)
     facts["sample.min_for_parameter_advice"] = None  # filled by the caller from settings

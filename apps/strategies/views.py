@@ -472,6 +472,15 @@ def _get(pk):
     return _strategy_queryset(detail=True).get(pk=pk)
 
 
+def _intelligence_intent_note(instance,payload):
+    """Additive: keep the operator's optional free-text intent for the advisory layer. Never raises."""
+    try:
+        from apps.intelligence.services.capture import attach_intent_note
+        attach_intent_note(instance,payload.get("intent_note") if isinstance(payload,dict) else None)
+    except Exception:
+        pass
+
+
 def _request_actor(request):
     user = getattr(request, "user", None)
     if user and user.is_authenticated:
@@ -535,6 +544,7 @@ def instances(request, instance_id=None, options_only=False):
                 execution_mode=payload.get("execution_mode"),exchange=payload.get("exchange","SMART"),
                 currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
                 asset_class=payload.get("asset_class","STK"))
+            _intelligence_intent_note(item,payload)
             activate_requested=payload.get("activate",False)
             if activate_requested:
                 request_key=request.headers.get("Idempotency-Key") or str(uuid.uuid4())
@@ -617,6 +627,7 @@ def action(request, instance_id, action_name):
                 operation.attempt_count+=1;operation.completed_at=None
                 operation.save(update_fields=["status","last_error","retryable","attempt_count","completed_at"])
         if action_name=="enable":
+            _intelligence_intent_note(item,payload)
             item=enable_instance(item,action=operation)
             operation.refresh_from_db()
             row=_instance(_get(item.pk),True)

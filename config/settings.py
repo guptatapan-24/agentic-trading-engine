@@ -572,6 +572,8 @@ if INTELLIGENCE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "intelligence-sweep-fills": {"task": "apps.intelligence.tasks.sweep_fills", "schedule": 30.0},
         "intelligence-sweep-expired": {"task": "apps.intelligence.tasks.sweep_expired", "schedule": 900.0},
+        "intelligence-monitor-live": {"task": "apps.intelligence.tasks.monitor_live", "schedule": 20.0},
+        "intelligence-prune-live": {"task": "apps.intelligence.tasks.prune_live_snapshots", "schedule": 86400.0},
     })
 
 # Phase 3: LLM post-trade reviews. Off until you decide; episodes (Phase 2) work without it.
@@ -583,3 +585,6 @@ INTELLIGENCE_RERUN_LIMIT_PER_MINUTE = int(os.getenv("INTELLIGENCE_RERUN_LIMIT_PE
 # Optional JSON overrides for the rule analyzers, e.g. {"high_cost_bps": 40}
 import json as _json  # noqa: E402
 INTELLIGENCE_RULE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_RULE_THRESHOLDS", "") or "{}")
+
+# Optional JSON overrides for the live monitor thresholds, e.g. {"strike_proximity_medium_pct": 1.5}
+INTELLIGENCE_LIVE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_LIVE_THRESHOLDS", "") or "{}")

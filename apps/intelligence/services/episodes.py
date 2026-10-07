@@ -354,6 +354,10 @@ def _persist(instance, summary, ctx, exit_info, entry_info, flags, metrics, metr
         fill_count=len(summary["parts"]), fills_fingerprint=_fingerprint(summary["parts"], summary["closed"]),
         metrics_version_built=metrics_version,
     )
+    from .capture import snapshot_for
+
+    run_config = snapshot_for(instance.pk, summary["version_number"])
+    defaults["run_config_snapshot_id"] = run_config.pk if run_config is not None else None
     with transaction.atomic():
         episode = TradeEpisode.objects.filter(idempotency_key=key).first()
         merged_flags = sorted(set(flags) | set((episode.data_quality_flags if episode else []) or []))

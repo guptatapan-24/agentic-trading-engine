@@ -8,7 +8,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 1 Skeleton, LLM client, infra tables | **Done** | see Session 2 |
 | 2 Episodes and deterministic metrics | **Done, enable on PAPER only after the human check** | see Session 3 |
 | 3 LLM review, mistakes, suggestions | **Done, reviews off by default** | see Session 4 |
-| 4 Capture, live monitor, report | Not started | |
+| 4 Capture, live monitor, report | **Done, enabled in .env / .env.example** | see Session 5 |
 | 5 Learning loop | Not started | |
 | 6 Advisory, weekly, counterfactuals, evals | Not started | |
 
@@ -152,3 +152,36 @@ Read 5 real reviews on PAPER trades; reject (feedback "Wrong or misleading") any
 
 ### 7. Next: Phase 4 (parameter capture, live monitor, full report)
 `RunConfigSnapshot` hook on activation/version creation (additive try/except engine edit), deterministic live monitor with alerts, `GET episodes/<id>/report/`.
+
+## Session 5: Phase 4 report (parameter capture, live monitor, full report)
+
+### 1. What changed
+* **Configuration (done for you).** Local `.env` (git-ignored): layer, reviews, provider `gemini`, model `gemini-3.1-flash-lite`, budget 2 USD/day, list prices 0.25 / 1.50 USD per million tokens, key. `.env.example` (copied into the image): the same, enabled, with an empty key (set `GEMINI_API_KEY` in the deployment environment; without it you still get episodes, live monitoring, rule-based reviews and reports). `config/test_settings.py` pins every intelligence setting to a safe value so no developer or deployment setting can leak into tests or reach Gemini.
+* **Startup reset no longer crashes the container.** `entrypoint.sh` now SKIPS the destructive `CLEANUP_DATABASE_ON_START` reset (with a warning) when intelligence data exists and starts normally; a direct `manage.py flush` is still refused. (Phase 1 aborted the start instead.)
+* **A. Capture.** `RunConfigSnapshot` per (instance, version): data-source flags (remote feature DB, option chain provider, option pre-trade risk, delayed data), regime at activation (realised-vol percentile when at least 60 bars exist), parameter hash, activation log, `advisory_shown` (empty until Phase 6), and a sanitised `intent_note` (500 characters, control characters and delimiters removed; shown to a model only as quoted data and never a source of "allowed" numbers). Episodes link to the snapshot in force at entry, and the frozen evidence pack carries it.
+  Engine hooks (additive, try/except, savepoint, no-ops while disabled): `framework._create_version` and `activate_instance` call `_intelligence_capture`; `views.instances` (create) and `views.action` (enable) pass the optional `intent_note`.
+* **B. Live monitor** (`services/live.py`, beat every 20 s, queue `intelligence`): marks and P&L from stored reference prices only. Stale or missing quotes pause it and raise one deduplicated LOW alert. Snapshots are written at most once a minute, plus on a material change or a new alert. Stocks: distance to the exit rule (SMA gap, RSI vs exit threshold, Donchian lower). Options: per-leg marks, % of max profit/loss, underlying distance to each short strike, breakevens, DTE, and profit giveback from the running peak against the soft-exit level. Live IV is labelled `EVALUATION_TIME_ONLY`. Alerts are templated text with dedupe, cooldown and escalation: ADVERSE_EXCURSION, SHORT_STRIKE_PROXIMITY, SOFT_EXIT_PROXIMITY, IV_EXPANSION_AT_LAST_EVAL, QUOTE_STALENESS, HEDGE_LEG_UNFILLED, STAGE1_BLOCKED, UNEXPECTED_MANUAL_ORDER. Commentary is on demand only, grounded, number-checked, throttled, and labelled "not an alert and not advice". Old snapshots of closed trades are thinned after 30 days.
+  API: `GET episodes/<id>/live/`, `GET live/open-episodes/` (ETag), `GET live/alerts/?since=<cursor>`, `POST episodes/<id>/live-commentary/`.
+* **C. Report** (`services/report.py`, generic section/block structure plus a Markdown renderer): `GET episodes/<id>/report/` and `?format=markdown`. Sections: trade header, parameters with gate margins and neutral-substituted components, fact timeline (signal, sizing, risk, fills with reference prices, live extremes, alerts, exit), predicted vs actual, model commentary (labelled, with sample size and "insufficient evidence" below 8 trades), findings, strengths, suggestions with decision endpoints, what was learned (proposed lessons only until the learning loop exists), provenance.
+* **Frontend:** Live trades page (open trades, deterministic numbers, sparkline, strike distances, alerts, on-demand commentary), full report page with Markdown download, an Intelligence tab bar, a link from the episode drawer, and an optional "Intent note" in the strategy wizard (sent only when filled in, so existing payloads are unchanged).
+Engine files touched this session: `framework.py` (+14 lines), `views.py` (+11), `entrypoint.sh`, `config/settings.py` (beat entries, one setting), `config/test_settings.py`, `.env.example`. Frontend: `AppRoutes.tsx`, `AppShell.tsx`, `CreateStrategyPage.tsx`.
+
+### 2. Tests added
+Backend `tests/intelligence/test_phase4.py` (32): capture on version creation, change and activation (different hash per version); activation hook and version creation survive a capture crash and a database error inside an outer transaction; no-op when disabled; intent-note sanitising and the prompt-injection path; regime capture; a hand-computed option snapshot (mark P&L 252 = +260 unrealised - 8 commissions, 18.0% of max profit, breakevens 24,524 / 21,976); throttling and material-change snapshots; stale and missing quotes; all eight alert rules including dedupe and escalation; no gateway or network calls and no new leases; one failing episode does not stop the monitor; pruning; tasks; live API (ETag, cursor, auth); commentary gating, grounding, idempotency and throttle; NIFTY and AAPL reports (every section, Markdown, no secrets).
+Backend suite on Python 3.10: **788 passed**, 3 skipped, 18 failed (the same research CRLF tests). With the layer ENABLED the rest of the engine suite also passes (643 passed; one timing-based heartbeat test is flaky and passes alone in both modes). Frontend: **93 passed**, 12 failed (the same 12 pre-existing); 9 new.
+
+### 3. Assumptions that turned out wrong
+* The Phase 1 "refuse to start" behaviour of the flush guard would have taken the container down on the next restart once data existed; it is now skip-and-warn.
+* The plugin's own peak P&L is not guaranteed in `state_data`, so giveback uses the monitor's own running peak and shows the plugin value only when present.
+
+### 4. Risks found
+* The layer is now ON by default in `.env.example` (as requested). Until you have read a few real reviews, treat its output as unverified. Without `GEMINI_API_KEY` it degrades to rule-based output, never to an error.
+* The live monitor needs fresh `InstrumentMarketState` prices; if the engine's leases lapse it shows "waiting for fresh prices" and a LOW alert, not numbers.
+* Alert thresholds are first guesses (50% / 80% of max risk, 1.0% / 0.3% from a short strike, 80% of the soft giveback); tune with `INTELLIGENCE_LIVE_THRESHOLDS` after watching a paper trade.
+* The Gemini key was pasted into chat: rotate it.
+
+### 5. Human check (CLAUDE.md)
+Watch one PAPER trade live and read its report. Compare the mark P&L with your broker's unrealised P&L and the strike distances with a chart.
+
+### 6. Next: Phase 5 (learning loop, no model training)
+Predicate DSL, lesson evaluator and lifecycle (HYPOTHESIS -> SUPPORTED -> ESTABLISHED, forward-only confirmation), per-currency performance and calibration stats, learning feed, `export_intelligence_dataset`.

@@ -15,8 +15,14 @@ python manage.py migrate --noinput
 cleanup_database_on_start="$(python -c 'import os; from dotenv import load_dotenv; load_dotenv("/app/.env", override=False); print(os.getenv("CLEANUP_DATABASE_ON_START", "false").strip().lower())')"
 echo "CLEANUP_DATABASE_ON_START=${cleanup_database_on_start}"
 if [ "${cleanup_database_on_start}" = "true" ]; then
-  echo "Checking that cleanup would not destroy intelligence data..."
-  python manage.py check_intelligence_flush_guard
+  # Intelligence data (lessons, reviews, statistics) must survive restarts. If any exists, skip the destructive
+  # reset for this start and carry on: trading and streaming start exactly as they would without the reset.
+  if ! python manage.py check_intelligence_flush_guard; then
+    echo "WARNING: CLEANUP_DATABASE_ON_START=true was SKIPPED because intelligence data exists." >&2
+    cleanup_database_on_start=false
+  fi
+fi
+if [ "${cleanup_database_on_start}" = "true" ]; then
   echo "CLEANUP_DATABASE_ON_START=true: canceling required Flink jobs before cleanup..."
   python -u scripts/ensure_flink_jobs.py --cancel-required
   echo "CLEANUP_DATABASE_ON_START=true: flushing existing required Kafka topic records..."

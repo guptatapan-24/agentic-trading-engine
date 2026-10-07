@@ -106,8 +106,19 @@ def create_instance(*, name, definition_key, portfolio, timeframe, parameters, t
 
 def _create_version(instance):
     snapshot=configuration_snapshot(instance)
-    return StrategyVersion.objects.create(strategy_instance=instance,version=instance.version,
+    version=StrategyVersion.objects.create(strategy_instance=instance,version=instance.version,
         configuration_snapshot=snapshot,parameter_hash=_json_hash(snapshot))
+    _intelligence_capture(instance,version,"VERSION")
+    return version
+
+
+def _intelligence_capture(instance,version,trigger):
+    """Additive hook: record what this version is run with for the advisory intelligence layer. Never raises."""
+    try:
+        from apps.intelligence.services.capture import capture_run_config
+        capture_run_config(instance,version,trigger)
+    except Exception:
+        pass
 
 
 @transaction.atomic
@@ -480,6 +491,7 @@ def activate_instance(instance_id, *, gateway=None, action_id=None, construction
         StrategyVersion.objects.filter(pk=version.pk,activated_at__isnull=True).update(
             activated_at=timezone.now())
         instance=StrategyInstance.objects.get(pk=instance_id)
+        _intelligence_capture(instance,version,"ACTIVATION")
         if subscription.state in {"ACTIVE","DEGRADED"}:
             from apps.market_streams.services import refresh_strategy_warmup_state
             refresh_strategy_warmup_state(instance)

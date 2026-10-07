@@ -115,10 +115,24 @@ def build_pack(episode, instance, summary, ctx, entry_info, exit_info, metrics):
                       "realized_pnl": str(leg["realized"])} for leg in summary["legs"].values()],
         },
         "metrics": _jsonable(metrics),
+        "run_config": _run_config_block(instance.pk, summary["version_number"]),
         "data_quality_flags": sorted(episode.data_quality_flags or []),
     }
     digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return pack, digest
+
+
+def _run_config_block(instance_id, version):
+    from .capture import snapshot_for
+
+    snap = snapshot_for(instance_id, version)
+    if snap is None:
+        return {}
+    block = {"data_source_flags": snap.data_source_flags, "regime_at_activation": snap.regime_at_activation,
+             "parameter_hash": snap.parameter_hash}
+    if snap.intent_note:  # untrusted operator text: sanitised, only ever shown to a model as quoted data (R8)
+        block["intent_note"] = sanitize_text(snap.intent_note, 500)
+    return _jsonable(block)
 
 
 def build_expiry_pack(episode):

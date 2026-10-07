@@ -336,3 +336,72 @@ class IdempotentRequest(models.Model):
 
     class Meta:
         db_table = "intel_idempotent_request"
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 4: parameter capture, live monitor, alerts
+# ---------------------------------------------------------------------------------------------------
+class RunConfigSnapshot(models.Model):
+    """What a strategy version was run with, beyond StrategyVersion.configuration_snapshot (which already holds the
+    parameters): data-source flags, regime at activation, advisory shown, operator intent note."""
+
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(db_index=True)
+    instance_name = models.CharField(max_length=128)
+    strategy_version = models.PositiveIntegerField()
+    strategy_version_ref = _soft_fk("strategies.StrategyVersion")
+    parameter_hash = models.CharField(max_length=64, blank=True)
+    execution_mode = models.CharField(max_length=16, blank=True)
+    data_source_flags = models.JSONField(default=dict)
+    regime_at_activation = models.JSONField(default=dict)
+    advisory_shown = models.JSONField(null=True, blank=True)  # filled in Phase 6
+    intent_note = models.CharField(max_length=500, blank=True)  # untrusted operator text (R8)
+    activation_log = models.JSONField(default=list)
+    idempotency_key = models.CharField(max_length=190, unique=True)
+    captured_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_run_config_snapshot"
+        indexes = [models.Index(fields=["instance_id", "strategy_version"], name="intel_runcfg_instance_idx")]
+
+
+class EpisodeLiveSnapshot(models.Model):
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, related_name="live_snapshots")
+    observed_at = models.DateTimeField()
+    quote_freshness = models.CharField(max_length=12)  # FRESH | STALE | UNAVAILABLE
+    marks = models.JSONField(default=dict)
+    mark_pnl = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    pnl_bps = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    pct_of_max_loss = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
+    pct_of_max_profit = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
+    mae_bps_so_far = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    mfe_bps_so_far = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    distances = models.JSONField(default=dict)
+    flags = models.JSONField(default=list)
+    material = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "intel_episode_live_snapshot"
+        indexes = [models.Index(fields=["episode", "-observed_at"], name="intel_live_episode_time_idx")]
+
+
+class LiveAlert(models.Model):
+    """Templated text only: no model writes an alert."""
+
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, related_name="alerts")
+    rule_id = models.CharField(max_length=48)
+    severity = models.CharField(max_length=8)  # LOW | MEDIUM | HIGH
+    text = models.CharField(max_length=400)
+    dedupe_key = models.CharField(max_length=120)
+    details = models.JSONField(default=dict)
+    occurrences = models.PositiveIntegerField(default=1)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    acknowledged_by = models.CharField(max_length=150, blank=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "intel_live_alert"
+        constraints = [models.UniqueConstraint(fields=["episode", "dedupe_key"], name="intel_alert_episode_dedupe_uniq")]
+        indexes = [models.Index(fields=["severity", "last_seen"], name="intel_alert_severity_idx")]

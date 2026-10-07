@@ -41,9 +41,9 @@ def allowed_numbers(facts):
         if abs(value) >= 1:
             allowed.add(abs(value) / 100.0)
 
-    for value in facts.values():
-        if isinstance(value, bool) or value is None:
-            continue
+    for key, value in facts.items():
+        if isinstance(value, bool) or value is None or key == "run_config.intent_note":
+            continue  # operator free text must never make a number "allowed"
         if isinstance(value, (int, float)):
             add(float(value))
         else:

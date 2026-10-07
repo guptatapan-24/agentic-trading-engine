@@ -19,3 +19,19 @@ BROKER_SESSION_ENCRYPTION_KEY = "backend-test-encryption-key"
 # process, not the database. Tests roll the database back between cases but the
 # process survives, so a throttled second case would find no row. 0 disables it.
 EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS = 0
+
+# The test suite must never depend on, or leak into, a developer's real intelligence settings or reach Gemini (R9).
+INTELLIGENCE_ENABLED = False
+INTELLIGENCE_REVIEWS_ENABLED = False
+INTELLIGENCE_LLM_PROVIDER = "fake"
+GEMINI_API_KEY = ""
+INTELLIGENCE_MODEL_REVIEW = ""
+INTELLIGENCE_MODEL_DEEP = ""
+INTELLIGENCE_DAILY_BUDGET_USD = "0"
+INTELLIGENCE_PRICE_INPUT_PER_MTOK_USD = "0"
+INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD = "0"
+INTELLIGENCE_THINKING_LEVEL = ""
+INTELLIGENCE_THINKING_BUDGET = None
+INTELLIGENCE_TEMPERATURE = None
+INTELLIGENCE_RULE_THRESHOLDS = {}
+INTELLIGENCE_LIVE_THRESHOLDS = {}

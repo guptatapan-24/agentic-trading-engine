@@ -218,3 +218,30 @@ def run_trade_review(episode_id):
     except Exception:
         logger.exception("intelligence: review failed for episode %s", episode_id)
         return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.monitor_live")
+def monitor_live():
+    """Deterministic live monitor of OPEN episodes (no LLM, no gateway calls). Never raises."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services.live import monitor_open_episodes
+
+        return {"snapshots": monitor_open_episodes()}
+    except Exception:
+        logger.exception("intelligence: live monitor failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.prune_live_snapshots")
+def prune_live_snapshots():
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services.live import prune_snapshots
+
+        return {"removed": prune_snapshots()}
+    except Exception:
+        logger.exception("intelligence: snapshot pruning failed")
+        return {"error": True}
