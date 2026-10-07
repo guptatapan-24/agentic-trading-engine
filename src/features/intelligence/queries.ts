@@ -1,6 +1,6 @@
 import {queryOptions} from '@tanstack/react-query'
 import {request, withQuery} from '../../api/client'
-import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth} from './types'
+import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview} from './types'
 
 // Kept separate from the trading queries so an intelligence failure can never affect them.
 export const intelligenceQueries = {
@@ -16,6 +16,12 @@ export const intelligenceQueries = {
     queryFn: () => request<IntelligenceEpisode[]>(withQuery('intelligence/episodes/', {status: filters.status, currency: filters.currency, limit: filters.limit ?? 100})),
     retry: false,
     refetchInterval: 20_000,
+  }),
+  review: (episodeId?: number | null) => queryOptions({
+    queryKey: ['intelligence', 'review', episodeId ?? 'none'],
+    queryFn: () => request<IntelligenceReview>(`intelligence/episodes/${episodeId}/review/`),
+    enabled: Boolean(episodeId),
+    retry: false,
   }),
   episode: (id?: number | null) => queryOptions({
     queryKey: ['intelligence', 'episode', id ?? 'none'],

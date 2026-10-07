@@ -3,6 +3,7 @@ import {useQuery} from '@tanstack/react-query'
 import {ApiError} from '../../api/client'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {intelligenceQueries} from './queries'
+import {ReviewPanel} from './ReviewPanel'
 import type {IntelligenceEpisode} from './types'
 
 const FLAG_HELP: Record<string, string> = {
@@ -104,6 +105,7 @@ export function EpisodesPage() {
             {id: 'pnl', header: 'Realised', align: 'right' as const, className: 'mono', cell: (leg) => formatNumber(leg.realized_pnl, 2)},
           ]} />
         </TerminalPanel>
+        {detail.data.status !== 'OPEN' && <ReviewPanel episodeId={detail.data.id} />}
         <TerminalPanel id="intelligence-episode-metrics" title={`Deterministic metrics (v${detail.data.metrics_version ?? '?'})`} defaultOpen={false}>
           <table className="data-table"><tbody>{Object.entries(detail.data.metrics).filter(([key]) => key !== 'flags').sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => <tr key={key}><td className="mono">{key}</td><td className="mono" style={{textAlign: 'right'}}>{String(value)}</td></tr>)}</tbody></table>
         </TerminalPanel>

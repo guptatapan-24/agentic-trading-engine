@@ -69,3 +69,58 @@ export interface EpisodeFilters {
   currency?: string
   limit?: number
 }
+
+export type SuggestionStatus = 'PROPOSED' | 'ACKNOWLEDGED' | 'ACCEPTED' | 'REJECTED' | 'APPLIED' | 'EXPIRED' | 'SUPERSEDED'
+
+export interface IntelligenceSuggestion {
+  id: number
+  review_id: number
+  instance_id: number
+  instance_name: string
+  kind: 'PARAMETER' | 'SIZING' | 'RISK' | 'PROCESS' | 'DATA' | 'CODE'
+  parameter_key: string
+  current_value: unknown
+  proposed_value: unknown
+  rationale: string
+  expected_effect: string
+  risk_of_change: string
+  confidence: string | null
+  evidence_needed: string
+  evidence_refs: string[]
+  is_hypothesis: boolean
+  status: SuggestionStatus
+  decided_by: string
+  decision_reason: string
+  applied_version_id: number | null
+}
+
+export interface IntelligenceMistake {
+  id: number
+  category: string
+  severity: 'LOW' | 'MEDIUM' | 'HIGH'
+  description: string
+  evidence_refs: string[]
+  source: 'RULE' | 'LLM'
+  rule_id: string
+  is_defect: boolean
+}
+
+export interface IntelligenceReview {
+  id: number
+  episode_id: number
+  verdict: string
+  process_grade: string
+  outcome_class: string
+  summary: string
+  confidence: string | null
+  is_fallback: boolean
+  prompt_version: string
+  model: string
+  sample_n: number
+  strengths: {description: string; evidence_refs: string[]}[]
+  open_questions: string[]
+  rejected_items: unknown[]
+  mistakes: IntelligenceMistake[]
+  suggestions: IntelligenceSuggestion[]
+  needs_rereview: boolean
+}

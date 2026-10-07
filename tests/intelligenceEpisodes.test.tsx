@@ -17,6 +17,7 @@ function mockApi(list: unknown[], status = 200) {
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const path = new URL(input, 'http://localhost').pathname
     if (status !== 200) return new Response(JSON.stringify({ok: false, data: null, error: {code: 'ADMIN_REQUIRED', message: 'staff only', details: {}}, meta: {}}), {status})
+    if (/review\/?$/.test(path)) return new Response(JSON.stringify({ok: false, data: null, error: {code: 'REVIEW_NOT_FOUND', message: 'none', details: {}}, meta: {}}), {status: 404})
     if (/episodes\/\d+\/?$/.test(path)) {
       return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: {...episode(), metrics: {'outcome.net_pnl': 248, flags: ['X']}, metrics_version: '1', evidence_hash: 'abcdef1234567890', legs: [{symbol: 'AAPL', right: '', strike: null, expiration: null, entry_side: 'BUY', entry_quantity: '50', entry_avg_price: '200.05', exit_quantity: '50', exit_avg_price: '205.05', realized_pnl: '250', commission: '2', entry_slippage_bps: '2.5', exit_slippage_bps: null}]}}))
     }
