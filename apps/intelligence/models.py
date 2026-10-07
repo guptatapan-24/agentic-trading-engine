@@ -71,3 +71,134 @@ class IntelCursor(models.Model):
 
     class Meta:
         db_table = "intel_cursor"
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 2: trade episodes. References into the engine are soft (R12): plain ids or DO_NOTHING FKs with
+# db_constraint=False, plus denormalised identity columns so a row stays readable after a strategy delete
+# or a database flush resets engine ids.
+# ---------------------------------------------------------------------------------------------------
+def _soft_fk(model):
+    return models.ForeignKey(model, on_delete=models.DO_NOTHING, db_constraint=False, null=True,
+                             blank=True, related_name="+")
+
+
+class TradeEpisode(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "OPEN"
+        CLOSED = "CLOSED"
+        EXPIRED = "EXPIRED"
+
+    # identity (denormalised)
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(db_index=True)
+    instance_name = models.CharField(max_length=128)
+    strategy_version = models.PositiveIntegerField(default=0)
+    portfolio_id = models.BigIntegerField(null=True, blank=True)
+    instrument_id = models.BigIntegerField(null=True, blank=True)
+    instrument_symbol = models.CharField(max_length=64)
+    asset_family = models.CharField(max_length=8)  # STOCK | OPTION
+    execution_mode = models.CharField(max_length=16)  # PAPER | LIVE (engine style)
+    currency = models.CharField(max_length=8)
+    direction = models.CharField(max_length=16)  # LONG | SHORT | NET_CREDIT | NET_DEBIT
+    # soft references
+    strategy_instance = _soft_fk("strategies.StrategyInstance")
+    strategy_version_ref = _soft_fk("strategies.StrategyVersion")
+    entry_run = _soft_fk("strategies.StrategyRun")
+    option_selection_snapshot = _soft_fk("strategies.OptionSelectionSnapshot")
+    run_config_snapshot_id = models.BigIntegerField(null=True, blank=True)  # Phase 4
+    # lifecycle
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.OPEN)
+    opened_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    # money (realised to date while OPEN)
+    gross_pnl = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    commissions = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    net_pnl = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    pnl_basis = models.CharField(max_length=24, default="FILLS")  # FILLS | ESTIMATED_AT_EXPIRY
+    return_on_risk = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    hold_seconds = models.BigIntegerField(null=True, blank=True)
+    exit_reason = models.CharField(max_length=24, blank=True)
+    exit_subtype = models.CharField(max_length=64, blank=True)
+    data_quality_flags = models.JSONField(default=list)
+    first_fill_execution_id = models.CharField(max_length=140)
+    last_fill_execution_id = models.CharField(max_length=140, blank=True)
+    fill_count = models.PositiveIntegerField(default=0)
+    fills_fingerprint = models.CharField(max_length=64, blank=True)
+    metrics_version_built = models.CharField(max_length=16, blank=True)
+    idempotency_key = models.CharField(max_length=255, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_trade_episode"
+        indexes = [
+            models.Index(fields=["instance_id", "opened_at"], name="intel_ep_instance_open_idx"),
+            models.Index(fields=["status", "closed_at"], name="intel_ep_status_close_idx"),
+            models.Index(fields=["currency", "closed_at"], name="intel_ep_currency_close_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(currency=""), name="intel_ep_currency_nonempty"),
+            models.CheckConstraint(
+                condition=models.Q(closed_at__isnull=True) | models.Q(closed_at__gte=models.F("opened_at")),
+                name="intel_ep_closed_after_open"),
+        ]
+
+
+class TradeEpisodeLeg(models.Model):
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, related_name="legs")
+    instrument_id = models.BigIntegerField()
+    symbol = models.CharField(max_length=64)
+    role = models.CharField(max_length=32, blank=True)
+    right = models.CharField(max_length=1, blank=True)
+    strike = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    expiration = models.DateField(null=True, blank=True)
+    multiplier = models.DecimalField(max_digits=20, decimal_places=8, default=1)
+    entry_side = models.CharField(max_length=4)
+    entry_quantity = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    entry_avg_price = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    exit_quantity = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    exit_avg_price = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    realized_pnl = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    commission = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    entry_reference_price = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    exit_reference_price = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    entry_slippage_bps = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    exit_slippage_bps = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    first_fill_at = models.DateTimeField(null=True, blank=True)
+    last_fill_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "intel_trade_episode_leg"
+        constraints = [models.UniqueConstraint(fields=["episode", "instrument_id"], name="intel_leg_episode_instr_uniq")]
+
+
+class EpisodeMetrics(models.Model):
+    episode = models.OneToOneField(TradeEpisode, on_delete=models.PROTECT, related_name="metrics_row")
+    metrics = models.JSONField(default=dict)
+    metrics_version = models.CharField(max_length=16)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_episode_metrics"
+        indexes = [models.Index(fields=["metrics_version"], name="intel_metrics_version_idx")]
+
+
+class EpisodeEvidenceSnapshot(models.Model):
+    """Frozen at episode close; immutable (the engine's own evidence may be compacted or flushed)."""
+
+    episode = models.OneToOneField(TradeEpisode, on_delete=models.PROTECT, related_name="evidence_snapshot")
+    pack = models.JSONField(default=dict)
+    evidence_hash = models.CharField(max_length=64)
+    builder_version = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_episode_evidence_snapshot"
+
+    def save(self, *args, **kwargs):
+        if self.pk and EpisodeEvidenceSnapshot.objects.filter(pk=self.pk).exists():
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError("EpisodeEvidenceSnapshot records are immutable")
+        return super().save(*args, **kwargs)

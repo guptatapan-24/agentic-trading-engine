@@ -566,3 +566,10 @@ INTELLIGENCE_THINKING_LEVEL = os.getenv("INTELLIGENCE_THINKING_LEVEL", "").strip
 # USD per million tokens for the chosen models (cost accounting; 0 = unknown).
 INTELLIGENCE_PRICE_INPUT_PER_MTOK_USD = os.getenv("INTELLIGENCE_PRICE_INPUT_PER_MTOK_USD", "0")
 INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD = os.getenv("INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD", "0")
+
+# Beat entries exist only while the layer is enabled, so a disabled deployment schedules nothing extra.
+if INTELLIGENCE_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "intelligence-sweep-fills": {"task": "apps.intelligence.tasks.sweep_fills", "schedule": 30.0},
+        "intelligence-sweep-expired": {"task": "apps.intelligence.tasks.sweep_expired", "schedule": 900.0},
+    })

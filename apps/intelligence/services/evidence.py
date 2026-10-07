@@ -1,0 +1,147 @@
+"""Frozen evidence pack (R6, R8). Built field by field from an explicit whitelist; there is no model_to_dict.
+
+Never included: broker account ids, contract ids (conid), gateway session ids, tokens, raw broker events,
+engine idempotency keys, session-prefixed execution ids. Free text (names, symbols, reasons) is sanitised and
+capped so it cannot carry instructions to a model (prompt-injection hardening; tests cover it).
+"""
+import hashlib
+import json
+import re
+
+PACK_VERSION = "1"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def sanitize_text(value, limit=120):
+    text = _CONTROL.sub(" ", str(value or ""))
+    text = text.replace("```", "'''").strip()
+    return text[:limit]
+
+
+def _jsonable(value):
+    return json.loads(json.dumps(value, default=str))
+
+
+def _option_snapshot_block(snapshot):
+    if snapshot is None:
+        return None
+    source = snapshot.source_snapshot or {}
+    rankings = []
+    for row in (snapshot.candidate_rankings or [])[:6]:
+        if isinstance(row, dict):
+            rankings.append({k: row.get(k) for k in (
+                "strategy_key", "strategy", "eligible", "tqs", "tqs_factor_coverage", "tqs_unmeasured_factors",
+                "decision_band", "size_multiplier", "pop", "net_expected_pnl", "expected_pnl", "max_profit",
+                "max_loss", "upper_breach_probability", "lower_breach_probability", "rejection_reason",
+                "entry_signal", "factors", "gate_failures") if k in row})
+    return {
+        "selected_strategy": sanitize_text(snapshot.selected_strategy, 64),
+        "model_version": sanitize_text(snapshot.model_version, 64),
+        "entry_score": str(snapshot.entry_score), "spot": str(snapshot.spot),
+        "atr_value": str(snapshot.atr_value), "expiration": snapshot.expiration.isoformat(),
+        "rankings": rankings,
+        "rps_observation": source.get("rps_observation") or {},
+        "selection_evidence": source.get("selection_evidence") or {},
+        "entry_threshold": source.get("entry_threshold"),
+        "entry_score_weights": source.get("entry_score_weights"),
+        "exit_baseline": source.get("exit_baseline"),
+    }
+
+
+def build_pack(episode, instance, summary, ctx, entry_info, exit_info, metrics):
+    from apps.risk.models import RiskCheckResult
+
+    entry_run, snapshot, _linked = entry_info
+    fills = []
+    for index, part in enumerate(summary["parts"], start=1):
+        intent = None
+        fill = ctx["fills"].get(part.get("origin_execution_id") or part["execution_id"])
+        if fill is not None:
+            intent = fill.order.intent
+        fills.append({
+            "n": index, "symbol": sanitize_text(part["symbol"], 64), "quantity": str(part["quantity"]),
+            "price": str(part["price"]), "commission": str(part["commission"]),
+            "executed_at": part["time"].isoformat(), "currency": part["currency"],
+            "order_type": getattr(intent, "order_type", None), "origin": getattr(intent, "origin", None),
+            "reference_price": str(intent.reference_price) if intent and intent.reference_price else None,
+        })
+    risk = []
+    intents = [i for i in {summary["first_intent"], summary["last_intent"]} if i is not None]
+    for row in RiskCheckResult.objects.filter(order_intent__in=intents).order_by("pk")[:30]:
+        risk.append({"check": row.check_name, "decision": row.decision, "reason": sanitize_text(row.reason, 200),
+                     "requested": str(row.requested_quantity), "approved": str(row.approved_quantity)})
+    sizing = None
+    first = summary["first_intent"]
+    try:
+        decision = first.sizing_decision if first is not None else None
+    except Exception:
+        decision = None
+    if decision is not None:
+        sizing = {"binding_constraint": decision.binding_constraint, "target_quantity": str(decision.target_quantity),
+                  "approved_quantity": str(decision.approved_quantity), "risk_budget": str(decision.risk_budget),
+                  "entry_price": str(decision.entry_price),
+                  "stop_price": str(decision.stop_price) if decision.stop_price is not None else None}
+    entry_signal = getattr(entry_run, "signal", None) if entry_run is not None else None
+    pack = {
+        "pack_version": PACK_VERSION,
+        "episode": {
+            "strategy_key": instance.definition.key, "strategy_version": summary["version_number"],
+            "instance_name": sanitize_text(instance.name, 64), "instrument": sanitize_text(instance.instrument.symbol, 32),
+            "asset_family": summary["family"], "execution_mode": instance.execution_mode,
+            "currency": summary["currency"], "direction": summary["direction"], "timeframe": instance.timeframe,
+            "opened_at": summary["opened_at"].isoformat(),
+            "closed_at": summary["closed_at"].isoformat() if summary["closed_at"] else None,
+            "gross_pnl": str(summary["gross"]), "commissions": str(summary["commissions"]),
+            "net_pnl": str(summary["net"]), "exit_reason": exit_info[0], "exit_subtype": sanitize_text(exit_info[1], 64),
+        },
+        "params": _jsonable(instance.parameters or {}),
+        "param_schema": _jsonable(instance.definition.parameter_schema or {}),
+        "decision_evidence": {
+            "entry_signal_type": getattr(entry_signal, "signal_type", None),
+            "entry_reason": sanitize_text(getattr(entry_signal, "reason", ""), 200),
+            "entry_context": _jsonable({
+                "indicators": ((entry_run.context_snapshot or {}).get("indicators") if entry_run else None),
+                "previous_indicators": ((entry_run.context_snapshot or {}).get("previous_indicators") if entry_run else None),
+                "close": (((entry_run.context_snapshot or {}).get("bar") or {}).get("close") if entry_run else None),
+            }),
+            "option_selection": _jsonable(_option_snapshot_block(snapshot)),
+        },
+        "execution": {
+            "fills": fills, "sizing": sizing, "risk_checks": risk,
+            "legs": [{"symbol": sanitize_text(leg["symbol"], 64), "entry_side": leg["entry_side"],
+                      "entry_qty": str(leg["entry_qty"]), "exit_qty": str(leg["exit_qty"]),
+                      "realized_pnl": str(leg["realized"])} for leg in summary["legs"].values()],
+        },
+        "metrics": _jsonable(metrics),
+        "data_quality_flags": sorted(episode.data_quality_flags or []),
+    }
+    digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return pack, digest
+
+
+def build_expiry_pack(episode):
+    """Minimal frozen pack for an episode closed by the expiry sweeper (no closing fill exists)."""
+    metrics = getattr(episode, "metrics_row", None)
+    legs = [{"symbol": sanitize_text(leg.symbol, 64), "right": leg.right,
+             "strike": str(leg.strike) if leg.strike is not None else None,
+             "expiration": leg.expiration.isoformat() if leg.expiration else None,
+             "entry_side": leg.entry_side, "entry_qty": str(leg.entry_quantity),
+             "exit_qty": str(leg.exit_quantity), "entry_avg_price": str(leg.entry_avg_price)}
+            for leg in episode.legs.all()]
+    pack = {
+        "pack_version": PACK_VERSION,
+        "episode": {
+            "strategy_key": episode.strategy_key, "strategy_version": episode.strategy_version,
+            "instance_name": sanitize_text(episode.instance_name, 64),
+            "instrument": sanitize_text(episode.instrument_symbol, 32), "asset_family": episode.asset_family,
+            "execution_mode": episode.execution_mode, "currency": episode.currency, "direction": episode.direction,
+            "opened_at": episode.opened_at.isoformat(), "closed_at": episode.closed_at.isoformat(),
+            "gross_pnl": str(episode.gross_pnl), "commissions": str(episode.commissions),
+            "net_pnl": str(episode.net_pnl), "exit_reason": episode.exit_reason, "pnl_basis": episode.pnl_basis,
+        },
+        "execution": {"legs": legs},
+        "metrics": _jsonable(metrics.metrics if metrics is not None else {}),
+        "data_quality_flags": sorted(episode.data_quality_flags or []),
+    }
+    digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return pack, digest

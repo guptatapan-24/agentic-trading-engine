@@ -1,3 +1,202 @@
-"""Celery tasks for the intelligence layer. Every task is routed to queue `intelligence` (settings
-INTELLIGENCE_TASK_ROUTES). Phase 1 defines none; Phase 2 adds the fill sweep and episode builder.
-Tasks must catch their own errors: intelligence never affects trading (R2)."""
+"""Celery tasks for the intelligence layer, all on queue `intelligence` (settings INTELLIGENCE_TASK_ROUTES).
+
+Every task catches its own errors and returns quietly: intelligence must never affect trading or readiness (R2).
+"""
+import logging
+from datetime import datetime, time, timezone as dt_timezone
+from decimal import Decimal
+
+from celery import shared_task
+from django.utils import timezone
+
+from . import conf
+
+logger = logging.getLogger(__name__)
+FILL_CURSOR = "fills"
+SWEEP_BATCH = 200
+
+
+def _rebuild(instance_ids):
+    from .services.episodes import build_or_update_episodes
+
+    done = 0
+    for instance_id in sorted(set(instance_ids)):
+        try:
+            build_or_update_episodes(instance_id)
+            done += 1
+        except Exception:
+            logger.exception("intelligence: episode build failed for instance %s", instance_id)
+    return done
+
+
+@shared_task(name="apps.intelligence.tasks.process_fill")
+def process_fill(fill_id):
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services.episodes import instances_for_fill
+
+        return {"instances": _rebuild(instances_for_fill(fill_id))}
+    except Exception:
+        logger.exception("intelligence: process_fill failed for fill %s", fill_id)
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.sweep_fills")
+def sweep_fills():
+    """Recovery path: advances a cursor over new fills and also re-checks instances with OPEN episodes
+    (which catches late commission corrections, since those do not create new fills)."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from apps.execution.models import Fill
+
+        from .models import IntelCursor, TradeEpisode
+        from .services.episodes import instances_for_fill
+
+        cursor, _ = IntelCursor.objects.get_or_create(name=FILL_CURSOR)
+        rows = list(Fill.objects.filter(pk__gt=cursor.last_id).order_by("pk").values_list("pk", flat=True)[:SWEEP_BATCH])
+        instance_ids = set(TradeEpisode.objects.filter(status="OPEN").values_list("instance_id", flat=True))
+        for fill_id in rows:
+            instance_ids.update(instances_for_fill(fill_id))
+        built = _rebuild(instance_ids)
+        if rows:
+            cursor.last_id = rows[-1]
+            cursor.save(update_fields=["last_id", "updated_at"])
+        return {"fills": len(rows), "instances": built}
+    except Exception:
+        logger.exception("intelligence: sweep_fills failed")
+        return {"error": True}
+
+
+# ------------------------------------------------------------------------------------------------
+# expiry sweeper
+# ------------------------------------------------------------------------------------------------
+def _calendar_for(episode):
+    return "XNSE" if episode.currency == "INR" else "XNYS"
+
+
+def _market_today(calendar):
+    from .services.metrics import _zone
+
+    return timezone.now().astimezone(_zone(calendar)).date()
+
+
+def _broker_holds(episode, open_legs):
+    """True if the latest completed broker snapshot still shows any leg, False if flat or absent,
+    None if there is no usable snapshot (then we wait and never guess)."""
+    from apps.broker_gateway.models import BrokerPositionSnapshot
+    from apps.instruments.models import BrokerContract
+    from apps.portfolios.models import TradingPortfolio
+
+    portfolio = TradingPortfolio.objects.filter(pk=episode.portfolio_id).first()
+    if portfolio is None:
+        return None
+    snap = (BrokerPositionSnapshot.objects.filter(broker_account_id=portfolio.account_id, complete=True,
+                                                  status="COMPLETED").order_by("-received_at").first())
+    if snap is None or snap.received_at < episode.opened_at:
+        return None
+    conids = set(BrokerContract.objects.filter(instrument_id__in=[leg.instrument_id for leg in open_legs])
+                 .values_list("conid", flat=True))
+    for row in snap.positions or []:
+        if not isinstance(row, dict):
+            continue
+        conid = row.get("conid") or row.get("con_id")
+        qty = row.get("position", row.get("quantity", 0))
+        try:
+            if conid is not None and int(conid) in conids and Decimal(str(qty)) != 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _settlement_price(episode, expiry_end):
+    from apps.market_streams.models import MarketBar
+
+    bar = (MarketBar.objects.filter(instrument_id=episode.instrument_id, processing_mode__in=["LIVE", "WARMUP"],
+                                    window_end__lte=expiry_end).order_by("-window_end", "-version").first())
+    return bar.close if bar is not None else None
+
+
+def _expire(episode):
+    """Close one OPTION episode whose legs expired without a closing fill. Returns True if closed."""
+    from .models import EpisodeEvidenceSnapshot, TradeEpisode
+    from .services import evidence
+    from .services.episodes import (
+        EXPIRED_BROKER_STILL_HOLDS, EXPIRY_SETTLEMENT_UNKNOWN, PNL_ESTIMATED_AT_EXPIRY,
+    )
+    from .services.metrics import _zone
+
+    legs = list(episode.legs.all())
+    open_legs = [leg for leg in legs if leg.entry_quantity - leg.exit_quantity != 0]
+    if not open_legs or any(leg.expiration is None for leg in open_legs):
+        return False
+    calendar = _calendar_for(episode)
+    last_expiry = max(leg.expiration for leg in open_legs)
+    if last_expiry >= _market_today(calendar):
+        return False
+    held = _broker_holds(episode, open_legs)
+    if held is None:
+        return False
+    flags = set(episode.data_quality_flags or [])
+    if held:
+        if EXPIRED_BROKER_STILL_HOLDS not in flags:
+            episode.data_quality_flags = sorted(flags | {EXPIRED_BROKER_STILL_HOLDS})
+            episode.save(update_fields=["data_quality_flags", "updated_at"])
+        return False
+    expiry_end = datetime.combine(last_expiry, time(23, 59, 59), tzinfo=_zone(calendar)).astimezone(dt_timezone.utc)
+    last_fill = max((leg.last_fill_at for leg in legs if leg.last_fill_at), default=episode.opened_at)
+    settle = _settlement_price(episode, expiry_end)
+    gross = episode.gross_pnl
+    if settle is None:
+        flags.add(EXPIRY_SETTLEMENT_UNKNOWN)
+    else:
+        flags.add(PNL_ESTIMATED_AT_EXPIRY)
+        for leg in open_legs:
+            remaining = leg.entry_quantity - leg.exit_quantity
+            signed = remaining if leg.entry_side == "BUY" else -remaining
+            intrinsic = max(Decimal(0), (settle - leg.strike) if leg.right == "C" else (leg.strike - settle))
+            gross += (intrinsic - leg.entry_avg_price) * signed * leg.multiplier
+    episode.status = TradeEpisode.Status.EXPIRED
+    episode.exit_reason = "EXPIRED_NO_FILL"
+    episode.closed_at = max(last_fill, expiry_end)
+    episode.hold_seconds = int((episode.closed_at - episode.opened_at).total_seconds())
+    episode.gross_pnl = gross
+    episode.net_pnl = gross - episode.commissions
+    episode.pnl_basis = "FILLS" if settle is None else "ESTIMATED_AT_EXPIRY"
+    episode.data_quality_flags = sorted(flags)
+    episode.save()
+    metrics = getattr(episode, "metrics_row", None)
+    if metrics is not None:
+        data = dict(metrics.metrics)
+        data.update({"exit.reason": "EXPIRED_NO_FILL", "outcome.is_closed": True,
+                     "outcome.gross_pnl": float(episode.gross_pnl), "outcome.net_pnl": float(episode.net_pnl),
+                     "outcome.hold_seconds": episode.hold_seconds, "flags": sorted(flags)})
+        metrics.metrics = data
+        metrics.save(update_fields=["metrics", "updated_at"])
+    if not EpisodeEvidenceSnapshot.objects.filter(episode=episode).exists():
+        pack, digest = evidence.build_expiry_pack(episode)
+        EpisodeEvidenceSnapshot.objects.create(episode=episode, pack=pack, evidence_hash=digest,
+                                               builder_version=evidence.PACK_VERSION)
+    return True
+
+
+@shared_task(name="apps.intelligence.tasks.sweep_expired")
+def sweep_expired():
+    """Close OPTION episodes whose legs are past expiry, flat at the broker, and never closed by a fill
+    (engine edge case: an ERROR-state instance never fires the expiry exit)."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    closed = 0
+    try:
+        from .models import TradeEpisode
+
+        for episode in TradeEpisode.objects.filter(status="OPEN", asset_family="OPTION"):
+            try:
+                closed += 1 if _expire(episode) else 0
+            except Exception:
+                logger.exception("intelligence: expiry sweep failed for episode %s", episode.pk)
+    except Exception:
+        logger.exception("intelligence: sweep_expired failed")
+    return {"closed": closed}

@@ -6,7 +6,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 |---|---|---|
 | 0 Discovery and name map | **Done, approved by delegation ("you do the best")** | NAME_MAP.md, DESIGN.md, verify script + test |
 | 1 Skeleton, LLM client, infra tables | **Done** | see Session 2 |
-| 2 Episodes and deterministic metrics | Not started | |
+| 2 Episodes and deterministic metrics | **Done, enable on PAPER only after the human check** | see Session 3 |
 | 3 LLM review, mistakes, suggestions | Not started | |
 | 4 Capture, live monitor, report | Not started | |
 | 5 Learning loop | Not started | |
@@ -74,3 +74,41 @@ Frontend: tsc clean; vitest 81 passed, 12 failed (same 12 pre-existing).
 
 ### 5. Next: Phase 2 (episodes and deterministic metrics)
 Plan, for your OK: `TradeEpisode`, `TradeEpisodeLeg`, `EpisodeMetrics`, `EpisodeEvidenceSnapshot` models/migration; `services/episodes.py` built on `reporting.attributed_fills`; `Fill` post_save signal (enqueue on commit) + 30 s sweep using `intel_cursor` + expiry sweeper; `services/metrics.py` with the metric catalogue in DESIGN.md; `backfill_episodes`; read API; fixtures for AAPL SMA and the NIFTY iron condor; `apply_execution` benchmark.
+
+## Session 3: Phase 2 report (episodes and deterministic metrics)
+
+### 1. What changed
+* Migration `0002_trade_episodes`: `intel_trade_episode`, `intel_trade_episode_leg`, `intel_episode_metrics`, `intel_episode_evidence_snapshot` (immutable). All engine references are soft (R12) with denormalised identity columns.
+* `services/episodes.py`: episodes rebuilt idempotently from the engine's own `reporting.attributed_fills` with the same weighted-average arithmetic (`reporting._apply`), key `episode:{instance}:{version}:{first_fill_execution_id}`, stock sign-flip splitting, option multi-leg episodes, exit-reason and entry-snapshot resolution, data-quality flags.
+* `services/metrics.py` (catalogue in METRICS.md), `services/evidence.py` (whitelist pack frozen at close, sanitised free text, no account/conid/execution ids).
+* `apps.py`: `post_save(Fill)` handler that, only when `INTELLIGENCE_ENABLED=true`, registers `transaction.on_commit` -> `process_fill.apply_async(retry=False)`; any failure is swallowed (sweep recovers).
+* `tasks.py`: `process_fill`, `sweep_fills` (30 s, cursor `intel_cursor`, also re-checks instances with OPEN episodes to catch late commission), `sweep_expired` (15 min). Beat entries are added only when the layer is enabled.
+* Read API (staff only): `GET /api/v1/intelligence/episodes/` (filters, limit/offset, `meta.total`) and `episodes/<id>/`.
+* `backfill_episodes --portfolio --instance --since --dry-run --force`.
+* Frontend: `/intelligence/episodes` page (per-currency summary with n, list, detail drawer with legs, flags, frozen-evidence hash, metrics) + nav item.
+
+Engine files touched in this session: `config/settings.py` (beat entries only when enabled; no behavioural change when off). Frontend: `AppRoutes.tsx`, `AppShell.tsx` (one route + one nav item) and `tests/app.test.tsx` (its hard-coded nav list gained "Intelligence").
+
+### 2. Tests added
+Backend `tests/intelligence/test_episodes.py` (29) + `test_hot_path_benchmark.py` (1): hand-computed AAPL (50 sh @200.05, commission 1: gross 250, net 248, slippage 2.5 bps), reconciliation with `strategy_pnl` (stock, flip, condor), scale-in/partial exit, sign flip, NIFTY iron condor (credit 24 x 65 = 1,560, exit pnl 845, net 829, TQS/POP/margins/flags), unlinked snapshot, duplicate replay, late commission with frozen evidence, immutable snapshot, expiry (estimated P&L 1,560, no snapshot -> wait, broker still holds -> flagged, no bar -> unknown), signal hook (enabled/disabled, broker down, crashing builder never reaches the engine), sweep cursor, manual fills, secrets/prompt-injection sanitising, backfill idempotency, API auth/pagination/filters, MAE/MFE by hand.
+Backend suite on Python 3.10: **718 passed**, 3 skipped, 18 failed = exactly the baseline research CRLF tests (unrelated). Frontend: 84 passed, 12 failed (the same 12 as the baseline); 4 new tests.
+`apply_execution` before/after (60 fills x2 rounds, SQLite): 8.07 ms disabled vs 7.82 ms enabled = no measurable overhead (noise).
+
+### 3. Assumptions that turned out wrong
+* The "stable Pro model" gap: `gemini-2.5-flash` is refused for new accounts, so older ids cannot be assumed; use ids verified against the key (DESIGN section 11).
+* Option episodes have no explicit order -> snapshot link; the time fallback exists and is flagged `OPTION_SNAPSHOT_UNLINKED` (confirmed in code and covered by a test).
+* `StrategyInstance.version` is not the version in force at the first fill after a PATCH; the key uses the attributed `StrategyVersion.version` instead.
+
+### 4. Risks found
+* Exit reason is inferred from the nearest earlier strategy run (the engine has no order -> run link); in a burst of runs it can mislabel an operator exit. `UNKNOWN` is used rather than guessing when nothing matches.
+* The expiry sweeper trusts `BrokerPositionSnapshot.positions` rows having `conid` and `position`/`quantity`; with another shape it waits (never closes wrongly). Verify against a real snapshot on PAPER.
+* A closing fill arriving after an episode was closed as EXPIRED is ignored by the builder (expiry-owned episodes are skipped). Logged as a known edge.
+* Option episodes cannot have MAE/MFE until live snapshots exist (Phase 4); flagged, not guessed.
+* Full-history rebuild per fill is O(fills of that instance): fine at current volumes, optimise (resume from the last closed episode) if an instance reaches thousands of fills.
+* The Gemini key was pasted into chat. It is stored only in the git-ignored `Backend/trading-engine/.env`. Consider rotating it, because chat transcripts are not secret stores.
+
+### 5. Human check before enabling (CLAUDE.md)
+Verify 2-3 real PAPER trades by hand: P&L vs your broker statement, MAE/MFE vs a chart, exit reason. Then set `INTELLIGENCE_ENABLED=true` on PAPER only. Run `python manage.py backfill_episodes --dry-run` first on the real database.
+
+### 6. Next: Phase 3 (LLM post-trade review, mistakes, suggestions)
+Evidence-pack-to-prompt builder, rule analyzers, PromptTemplate v1, grounded runner with FakeLLM tests, suggestion accept/reject with the R1 safety checks. Needs your choice of `INTELLIGENCE_MODEL_REVIEW` (suggested `gemini-3.6-flash`, verified working) and price variables.
