@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "apps.portfolio_optimization",
     "apps.portfolio_construction",
     "apps.research",
+    "apps.intelligence",
 ]
 
 MIDDLEWARE = [
@@ -496,11 +497,15 @@ EXECUTION_TASK_ROUTES = {
     "apps.execution.tasks.dispatch_broker_commands": {"queue": "broker_commands"},
     "apps.execution.tasks.recover_broker_commands": {"queue": "broker_commands"},
 }
+INTELLIGENCE_TASK_ROUTES = {
+    "apps.intelligence.tasks.*": {"queue": "intelligence"},
+}
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
     **STRATEGY_EVALUATION_TASK_ROUTES,
     **REBALANCING_TASK_ROUTES,
     **EXECUTION_TASK_ROUTES,
+    **INTELLIGENCE_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -530,3 +535,34 @@ OPTION_QUOTE_MAX_AGE_SECONDS = 30
 OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS = 900 + OPTION_QUOTE_MAX_AGE_SECONDS
 GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS = 45
 GATEWAY_COMMAND_TIMEOUT_OPTION_CHAIN_SECONDS = 45
+
+
+# ---------------------------------------------------------------------------
+# Intelligence layer (advisory only; see docs/intelligence and CLAUDE.md).
+# Off by default. None of this is read by the order path or by readiness checks.
+# ---------------------------------------------------------------------------
+def _optional_float(name):
+    raw = os.getenv(name, "").strip()
+    return float(raw) if raw else None
+
+
+INTELLIGENCE_ENABLED = os.getenv("INTELLIGENCE_ENABLED", "false").lower() == "true"
+INTELLIGENCE_LLM_PROVIDER = os.getenv("INTELLIGENCE_LLM_PROVIDER", "fake").strip().lower()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# Stable model ids come from the environment only; there are deliberately no defaults.
+INTELLIGENCE_MODEL_REVIEW = os.getenv("INTELLIGENCE_MODEL_REVIEW", "").strip()
+INTELLIGENCE_MODEL_DEEP = os.getenv("INTELLIGENCE_MODEL_DEEP", "").strip()
+INTELLIGENCE_DAILY_BUDGET_USD = os.getenv("INTELLIGENCE_DAILY_BUDGET_USD", "0")
+INTELLIGENCE_MAX_INPUT_TOKENS = int(os.getenv("INTELLIGENCE_MAX_INPUT_TOKENS", "24000"))
+INTELLIGENCE_MAX_OUTPUT_TOKENS = int(os.getenv("INTELLIGENCE_MAX_OUTPUT_TOKENS", "4096"))
+INTELLIGENCE_MIN_EPISODES_FOR_SUGGESTION = int(os.getenv("INTELLIGENCE_MIN_EPISODES_FOR_SUGGESTION", "8"))
+INTELLIGENCE_LLM_TIMEOUT_SECONDS = float(os.getenv("INTELLIGENCE_LLM_TIMEOUT_SECONDS", "60"))
+INTELLIGENCE_LLM_MAX_ATTEMPTS = int(os.getenv("INTELLIGENCE_LLM_MAX_ATTEMPTS", "3"))
+INTELLIGENCE_LLM_RETRY_BASE_SECONDS = float(os.getenv("INTELLIGENCE_LLM_RETRY_BASE_SECONDS", "1"))
+# Optional generation controls: unset means "use the model's own default".
+INTELLIGENCE_TEMPERATURE = _optional_float("INTELLIGENCE_TEMPERATURE")
+INTELLIGENCE_THINKING_BUDGET = _optional_float("INTELLIGENCE_THINKING_BUDGET")
+INTELLIGENCE_THINKING_LEVEL = os.getenv("INTELLIGENCE_THINKING_LEVEL", "").strip()
+# USD per million tokens for the chosen models (cost accounting; 0 = unknown).
+INTELLIGENCE_PRICE_INPUT_PER_MTOK_USD = os.getenv("INTELLIGENCE_PRICE_INPUT_PER_MTOK_USD", "0")
+INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD = os.getenv("INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD", "0")
