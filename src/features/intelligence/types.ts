@@ -184,3 +184,71 @@ export interface TradeReport {
   title: string
   sections: {id: string; title: string; blocks: ReportBlock[]}[]
 }
+
+export type LessonStatus = 'HYPOTHESIS' | 'SUPPORTED' | 'ESTABLISHED' | 'REFUTED' | 'RETIRED'
+
+export interface LessonCondition {metric: string; op: string; value: unknown}
+
+export interface IntelligenceLesson {
+  id: number
+  strategy_key: string
+  statement: string
+  status: LessonStatus
+  predicate: Record<string, LessonCondition[]>
+  expected_effect: {outcome_metric: string; direction: 'positive' | 'negative'}
+  supporting_trades: number
+  contradicting_trades: number
+  n: number
+  forward_trades: number
+  posterior_mean: number
+  effect_size_bps: number | null
+  effect_ci_low: number | null
+  effect_ci_high: number | null
+  last_matched_at: string | null
+  created_at: string
+  evidence?: {episode_id: number; verdict: string; outcome_value: number | null; weight: number; forward: boolean; origin: boolean}[]
+  note?: string
+}
+
+export interface LearningEventRow {
+  id: number
+  type: string
+  episode_id: number | null
+  lesson_id: number | null
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+export interface PerformanceRow {
+  strategy_key: string
+  strategy_version: number | null
+  instrument: string
+  regime: string
+  structure: string
+  mode: string
+  currency: string
+  n: number
+  wins: number
+  mean_return_bps: number | null
+  ci_low_bps: number | null
+  ci_high_bps: number | null
+  sum_net_pnl: string
+}
+
+export interface CalibrationRow {
+  metric: string
+  strategy_key: string
+  bin: string
+  n: number
+  predicted_mean: number | null
+  observed_rate: number | null
+  brier: number | null
+}
+
+export interface LearningDigest {
+  window_days: number
+  closed_trades: {total: number; per_currency: Record<string, {n: number; wins: number; net_pnl: number}>}
+  lessons: {created: string[]; promoted: {statement: string; to: string}[]; retired_or_refuted: {statement: string; to: string}[]; reinforced: number; contradicted: number; by_status: Record<string, number>}
+  open_suggestions: number
+  notes: string[]
+}

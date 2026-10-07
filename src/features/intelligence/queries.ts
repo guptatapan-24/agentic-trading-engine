@@ -1,6 +1,6 @@
 import {queryOptions} from '@tanstack/react-query'
 import {request, withQuery} from '../../api/client'
-import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport} from './types'
+import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport, IntelligenceLesson, LearningEventRow, PerformanceRow, CalibrationRow, LearningDigest} from './types'
 
 // Kept separate from the trading queries so an intelligence failure can never affect them.
 export const intelligenceQueries = {
@@ -40,6 +40,41 @@ export const intelligenceQueries = {
     queryKey: ['intelligence', 'report', episodeId ?? 'none'],
     queryFn: () => request<TradeReport>(`intelligence/episodes/${episodeId}/report/`),
     enabled: Boolean(episodeId),
+    retry: false,
+  }),
+  lessons: (status = '') => queryOptions({
+    queryKey: ['intelligence', 'lessons', status],
+    queryFn: () => request<IntelligenceLesson[]>(withQuery('intelligence/lessons/', {status, limit: 100})),
+    retry: false,
+    refetchInterval: 60_000,
+  }),
+  lesson: (id?: number | null) => queryOptions({
+    queryKey: ['intelligence', 'lesson', id ?? 'none'],
+    queryFn: () => request<IntelligenceLesson>(`intelligence/lessons/${id}/`),
+    enabled: Boolean(id),
+    retry: false,
+  }),
+  learningFeed: () => queryOptions({
+    queryKey: ['intelligence', 'feed'],
+    queryFn: () => request<LearningEventRow[]>('intelligence/learning-feed/?limit=200'),
+    retry: false,
+    refetchInterval: 60_000,
+  }),
+  performance: (currency = '') => queryOptions({
+    queryKey: ['intelligence', 'performance', currency],
+    queryFn: () => request<PerformanceRow[]>(withQuery('intelligence/performance/', {currency})),
+    retry: false,
+    refetchInterval: 60_000,
+  }),
+  calibration: () => queryOptions({
+    queryKey: ['intelligence', 'calibration'],
+    queryFn: () => request<CalibrationRow[]>('intelligence/calibration/'),
+    retry: false,
+    refetchInterval: 60_000,
+  }),
+  digest: (days = 7) => queryOptions({
+    queryKey: ['intelligence', 'digest', days],
+    queryFn: () => request<LearningDigest>(withQuery('intelligence/digest/', {days})),
     retry: false,
   }),
   episode: (id?: number | null) => queryOptions({

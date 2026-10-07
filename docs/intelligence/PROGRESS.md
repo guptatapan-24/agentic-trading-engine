@@ -9,7 +9,7 @@ Source of truth for the plan: backend `docs/intelligence/PROGRESS.md` and `CLAUD
 | 2 Episodes | Not started |
 | 3 Reviews and suggestions | **Done**: ReviewPanel in the episode drawer |
 | 4 Live monitor and report | **Done**: Live trades page, report page, intent note |
-| 5 Learning feed | Not started |
+| 5 Learning feed | **Done**: Learning tab (feed, lessons, performance, calibration) |
 | 6 Advisory | Not started |
 
 Engine/app files touched in Phase 0: none. New files: `docs/intelligence/FRONTEND_NOTES.md`, `docs/intelligence/PROGRESS.md`.
