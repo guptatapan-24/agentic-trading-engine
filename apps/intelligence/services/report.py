@@ -94,6 +94,29 @@ def _timeline(episode, pack, snapshots, alerts):
     return table(["Time (UTC)", "Event", "Detail"], [list(e) for e in events])
 
 
+def _learned_blocks(episode, review):
+    from apps.intelligence.models import LearningEvent
+
+    events = list(LearningEvent.objects.filter(episode=episode).order_by("pk"))
+    blocks = []
+    created = [e.payload.get("statement") for e in events if e.type == "LESSON_CREATED"]
+    reinforced = [e.payload for e in events if e.type == "LESSON_REINFORCED"]
+    contradicted = [e.payload for e in events if e.type == "LESSON_CONTRADICTED"]
+    if created:
+        blocks += [text("New lesson hypotheses proposed by this trade (tested on later trades, not yet evidence):"), bullets(created)]
+    if reinforced:
+        blocks += [text("Existing lessons this trade supported:"),
+                   bullets(f"{p.get('statement')} (now {p.get('status')}, n = {p.get('n')})" for p in reinforced)]
+    if contradicted:
+        blocks += [text("Existing lessons this trade contradicted:"),
+                   bullets(f"{p.get('statement')} (now {p.get('status')}, n = {p.get('n')})" for p in contradicted)]
+    if not blocks:
+        blocks.append(text("Nothing was learned that changes a lesson: no lesson matched this trade and none was proposed."
+                           if review is not None else "The learning loop runs after the trade is closed and reviewed."))
+    blocks.append(text("A lesson only counts as established after many trades, confirmed on later trades; one trade is never proof."))
+    return blocks
+
+
 def build_report(episode):
     """Return {"episode_id", "title", "sections": [...]} for a closed or open episode."""
     snapshot = getattr(episode, "evidence_snapshot", None)
@@ -154,10 +177,7 @@ def build_report(episode):
                  f"POST /api/v1/intelligence/suggestions/{s.pk}/accept/ | /acknowledge/ | /reject/"] for s in review.suggestions.all().order_by("pk")]
         sections.append({"id": "suggestions", "title": "Suggestions (proposals only; nothing is applied automatically)", "blocks": [
             table(["Id", "Kind", "Parameter", "Change", "Evidence level", "Status", "Why", "Decide"], sugg) if sugg else text("No suggestions.")]})
-        lessons = review.lesson_proposals or []
-        sections.append({"id": "learned", "title": "What the system learned from this trade", "blocks": [
-            text("Lessons are only counted as established after enough trades (the learning loop evaluates them in a later phase)."),
-            bullets(l.get("statement", "") for l in lessons) if lessons else text("This trade proposed no lessons.")]})
+    sections.append({"id": "learned", "title": "What the system learned from this trade", "blocks": _learned_blocks(episode, review)})
     sections.append({"id": "provenance", "title": "Provenance", "blocks": [kv([
         ("Metrics version", getattr(getattr(episode, "metrics_row", None), "metrics_version", None)),
         ("Evidence hash", snapshot.evidence_hash[:16] if snapshot else "not frozen yet (trade open)"),

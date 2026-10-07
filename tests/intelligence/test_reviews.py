@@ -71,7 +71,7 @@ def test_valid_review_is_stored_with_grounded_items_and_proposed_suggestion():
     strat, episode = closed_stock()
     review, client = run(episode, good_response())
     assert review.is_fallback is False and review.process_grade == "B" and review.sample_n == 1
-    assert review.prompt_version == "trade_review:v1" and review.model == MODEL
+    assert review.prompt_version == "trade_review:v3" and review.model == MODEL
     assert PromptTemplate.objects.get(name="trade_review").active
     log = LlmRunLog.objects.get()
     assert log.status == "OK" and log.scope == "TRADE_REVIEW" and log.episode_id == episode.pk

@@ -574,6 +574,7 @@ if INTELLIGENCE_ENABLED:
         "intelligence-sweep-expired": {"task": "apps.intelligence.tasks.sweep_expired", "schedule": 900.0},
         "intelligence-monitor-live": {"task": "apps.intelligence.tasks.monitor_live", "schedule": 20.0},
         "intelligence-prune-live": {"task": "apps.intelligence.tasks.prune_live_snapshots", "schedule": 86400.0},
+        "intelligence-daily-learning": {"task": "apps.intelligence.tasks.daily_learning", "schedule": 86400.0},
     })
 
 # Phase 3: LLM post-trade reviews. Off until you decide; episodes (Phase 2) work without it.
@@ -588,3 +589,5 @@ INTELLIGENCE_RULE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_RULE_THRESHOL
 
 # Optional JSON overrides for the live monitor thresholds, e.g. {"strike_proximity_medium_pct": 1.5}
 INTELLIGENCE_LIVE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_LIVE_THRESHOLDS", "") or "{}")
+# Optional JSON overrides for the learning-loop thresholds, e.g. {"min_n_supported": 10}
+INTELLIGENCE_LEARNING_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_LEARNING_THRESHOLDS", "") or "{}")

@@ -448,7 +448,7 @@ def test_report_for_the_nifty_condor_has_every_section_and_renders_markdown():
     assert "SHORT_STRIKE_PROXIMITY" not in md and "Alert MEDIUM" in md and "0.80% from the short C strike" in md
     assert "best open mark P&L 300" in md and "worst open mark P&L -50" in md
     assert "Fill" in md and "commission 2" in md and "MKT order" in md
-    assert "No suggestions." in md and "proposed no lessons" in md
+    assert "No suggestions." in md and "Nothing was learned" in md
 
 
 def test_report_for_an_aapl_stock_trade_lists_suggestions_with_decision_links():

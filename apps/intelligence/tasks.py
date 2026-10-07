@@ -182,6 +182,9 @@ def _expire(episode):
         from .services.reviews import schedule_review
 
         schedule_review(episode.pk)
+        from .services.learning import schedule_learning
+
+        schedule_learning(episode.pk)
     return True
 
 
@@ -244,4 +247,39 @@ def prune_live_snapshots():
         return {"removed": prune_snapshots()}
     except Exception:
         logger.exception("intelligence: snapshot pruning failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.learn_from_episode")
+def learn_from_episode(episode_id):
+    """Update lessons, statistics and calibration after an episode closes. Idempotent; never raises."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .models import TradeEpisode
+        from .services import analytics, learning
+
+        episode = TradeEpisode.objects.filter(pk=episode_id).select_related("metrics_row").first()
+        if episode is None or episode.status == TradeEpisode.Status.OPEN:
+            return {"skipped": "not closed"}
+        return {"lessons": learning.evaluate_episode(episode), "performance_rows": analytics.refresh_performance(),
+                "calibration_rows": analytics.refresh_calibration()}
+    except Exception:
+        logger.exception("intelligence: learning failed for episode %s", episode_id)
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.daily_learning")
+def daily_learning():
+    """Retire stale lessons, resolve suggestion outcomes, write the digest to the log. Never raises."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services import analytics, digest, learning
+
+        result = {"retired": learning.retire_stale_lessons(), "outcomes": analytics.resolve_suggestion_outcomes()}
+        logger.info("intelligence daily digest: %s", digest.to_text(digest.build_digest(days=1)))
+        return result
+    except Exception:
+        logger.exception("intelligence: daily learning failed")
         return {"error": True}

@@ -379,6 +379,9 @@ def _persist(instance, summary, ctx, exit_info, entry_info, flags, metrics, metr
             from .reviews import schedule_review
 
             schedule_review(episode.pk)
+            from .learning import schedule_learning
+
+            schedule_learning(episode.pk)
     return episode
 
 

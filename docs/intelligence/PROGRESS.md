@@ -9,7 +9,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 2 Episodes and deterministic metrics | **Done, enable on PAPER only after the human check** | see Session 3 |
 | 3 LLM review, mistakes, suggestions | **Done, reviews off by default** | see Session 4 |
 | 4 Capture, live monitor, report | **Done, enabled in .env / .env.example** | see Session 5 |
-| 5 Learning loop | Not started | |
+| 5 Learning loop | **Done** | see Session 6 |
 | 6 Advisory, weekly, counterfactuals, evals | Not started | |
 
 ## Session 1: Phase 0 report
@@ -185,3 +185,40 @@ Watch one PAPER trade live and read its report. Compare the mark P&L with your b
 
 ### 6. Next: Phase 5 (learning loop, no model training)
 Predicate DSL, lesson evaluator and lifecycle (HYPOTHESIS -> SUPPORTED -> ESTABLISHED, forward-only confirmation), per-currency performance and calibration stats, learning feed, `export_intelligence_dataset`.
+
+## Session 6: Phase 5 report (learning loop, no model training)
+
+### 1. What changed
+* **Migration `0005_learning_loop`:** `intel_lesson`, `intel_lesson_evidence`, `intel_performance_stat`, `intel_calibration_stat`, `intel_learning_event`, `intel_suggestion_outcome`.
+* **Predicate DSL** (`services/dsl.py`): `{"all"|"any": [{"metric","op","value"}]}`, up to 5 conditions, ops `< <= > >= == != in`, validated with jsonschema. Only EpisodeMetrics keys are accepted (exact keys plus the `entry.`, `entry.prev.` and `exit.` indicator patterns). Unknown metrics and operators are rejected, and so are money-valued metrics (R5: no cross-currency money; use bps and ratios). A missing metric makes a predicate "not applicable", never false. Duplicate detection without embeddings: identical normalised predicate, or the same metrics and operators with thresholds within 10%.
+* **Lessons from reviews:** prompt template is now v3 and teaches the DSL with a worked example (the first real Gemini attempt proposed an invalid metric `tqs` and a malformed effect; the validator rejected it and recorded why; with the example the next real call produced a valid lesson). A proposal becomes a lesson only if it validates, matches the trade it came from, is not a duplicate, and the weekly cap (default 5) is not reached.
+* **Evaluator on every closed episode** (`services/learning.py`): deterministic and idempotent, counts are recomputed from the evidence rows, never incremented. The trade that proposed a lesson is stored with weight 0 and never counts for it. PAPER and delayed-data trades count at half weight. Beta posterior over weighted evidence; effect size with a seeded bootstrap interval. Lifecycle: HYPOTHESIS -> SUPPORTED (n >= 8 + log2(1 + lessons under test), posterior >= 0.8, effect has the expected sign) -> ESTABLISHED (n >= 20 and >= 8 FORWARD trades, opened after promotion, with posterior >= 0.8; historical trades can never establish a lesson); REFUTED (posterior <= 0.3, or forward posterior <= 0.4 after 8 forward trades, including a previously supported or established lesson); RETIRED after 180 days without a matching trade.
+* **Statistics:** `PerformanceStat` per currency and per slice (strategy, version, instrument, regime, structure, mode) with n, wins, mean bps and a 95% bootstrap interval (none when n < 2); `CalibrationStat` for the model's probability of profit (bins and Brier score). Shift events (`STAT_SHIFT`, `CALIBRATION_SHIFT`) fire only for well-sampled data (n >= 8, or n >= 20 overall and >= 10 in the bin). `SuggestionOutcome` (HELPED / HURT / INCONCLUSIVE with n and interval) after >= 8 trades on the new version.
+* **Events and feed:** `LearningEvent` after every episode (created, reinforced, contradicted, promoted, retired or refuted, stat shift, calibration shift, suggestion resolved), deduplicated, cursor = id. Daily task retires stale lessons, resolves suggestion outcomes and logs the digest.
+* **Prompts now see what was learned:** the evidence facts for the next review include the applicable lessons (with status and n) and the strategy's track record (n, mean, interval); the report's "what the system learned" section lists lessons created, supported or contradicted by that trade.
+* **API (staff-only):** `GET learning-feed/?since=`, `GET lessons/`, `GET lessons/<id>/` (with evidence), `GET performance/`, `GET calibration/`, `GET digest/?days=&format=text`. **Export:** `manage.py export_intelligence_dataset --out DIR [--include-evidence]` writes JSONL per table plus a manifest with row counts and SHA-256 (backup and offline analysis; nothing trains on it).
+* **Frontend:** Learning tab (digest, feed in plain language, lessons with status, n and interval, a lesson drawer that shows the evidence and says the origin trade does not count, per-currency performance, calibration).
+Engine files touched this session: `config/settings.py` and `config/test_settings.py` (a daily beat entry and one threshold setting). Nothing else.
+
+### 2. Tests added
+Backend `tests/intelligence/test_learning.py` (43): DSL validation and normalisation, evaluation semantics, equivalence, effect parsing; lesson creation (matching, invalid, non-matching, duplicate, weekly cap, fallback); lifecycle on synthetic streams (supported only with enough agreeing trades, forward-only establishment, a supported lesson later refuted, refuted from the start, PAPER and delayed down-weighting, idempotent reprocessing, the multiple-testing guard, retirement); performance per currency with n and intervals; shift and calibration events never on tiny samples; suggestion outcomes (helped, hurt, inconclusive, waits for enough trades); prompt upgrade; end-to-end review -> lesson -> report -> next prompt; tasks; API; digest; export (checksums, no secrets); flush guard.
+Backend suite on Python 3.10: **831 passed**, 3 skipped, 18 failed (the same research CRLF tests). Frontend: **97 passed**, 12 failed (the same 12 pre-existing); 4 new.
+
+### 3. Real-model check
+`gemini-3.1-flash-lite` with prompt v3 on the NIFTY condor fixture: valid review, one parameter hypothesis, and one lesson (`opt.tqs < 60 AND opt.decision_band == WATCH`) accepted into the lesson table as a HYPOTHESIS. The model chose `direction: positive` for a statement that says "avoid", i.e. it contradicted itself. The prompt now says what `direction` means, but this shows why lessons are only hypotheses: the evaluator decides from the data, and a lesson whose direction is wrong will simply collect contradicting evidence. Read new lessons before trusting them.
+
+### 4. Assumptions that turned out wrong
+* The documented DSL was not enough for the model; a worked example and an explanation of `direction` were needed (prompt v3).
+* "ESTABLISHED needs forward trades" cannot be judged on history: promotion time is the clock, so a lesson that is promoted from a large back-catalogue is deliberately not established until later trades confirm it.
+
+### 5. Risks found
+* **Expectation (by design):** with roughly one entry per expiry per instance, lessons stay HYPOTHESIS or SUPPORTED for a long time. That is correct behaviour, not a bug. Performance intervals will be wide; the digest says so.
+* Bootstrap intervals on 8 to 20 trades are rough guides only.
+* Lesson statements come from a model and are put back into later prompts after sanitising, labelled by status and n; a poor lesson that reaches SUPPORTED by chance is possible at small n, which is why the bar rises with the number of lessons under test.
+* All current trades are PAPER, so evidence counts at half weight until live trades exist.
+
+### 6. Human check (CLAUDE.md)
+Replay history (`backfill_episodes`, then let reviews run) and confirm lessons promote and refute sensibly; read the first dozen lesson statements against their predicates.
+
+### 7. Next: Phase 6 (pre-trade advisory, weekly review, counterfactuals, evals, operations)
+`PreTradeAdvisory` on create / change / activation (never blocks), weekly deep review, counterfactual sweeps, `run_intelligence_evals` (a new prompt must beat the active one), Prometheus gauges, `RUNBOOK.md`, security and redaction tests.

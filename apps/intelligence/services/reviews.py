@@ -186,8 +186,15 @@ def review_episode(episode_id, *, client=None):
     if rejected:
         LlmRunLog.objects.filter(pk=log.pk).update(validation_errors=[str(r)[:300] for r in rejected][:30])
     try:
-        return _persist(episode, instance, template, model, log, clean, findings, rejected, is_fallback=False,
-                        sample_n=sample_n, snapshot=snapshot)
+        review = _persist(episode, instance, template, model, log, clean, findings, rejected, is_fallback=False,
+                          sample_n=sample_n, snapshot=snapshot)
+        try:
+            from . import learning
+
+            learning.process_proposals(review)
+        except Exception:
+            logger.exception("intelligence: lesson proposals failed for review %s", review.pk)
+        return review
     except IntegrityError:
         return TradeReview.objects.filter(episode=episode, evidence_hash=snapshot.evidence_hash,
                                           prompt_version=prompt_version, model=model).first()

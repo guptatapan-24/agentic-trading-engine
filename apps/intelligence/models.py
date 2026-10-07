@@ -405,3 +405,149 @@ class LiveAlert(models.Model):
         db_table = "intel_live_alert"
         constraints = [models.UniqueConstraint(fields=["episode", "dedupe_key"], name="intel_alert_episode_dedupe_uniq")]
         indexes = [models.Index(fields=["severity", "last_seen"], name="intel_alert_severity_idx")]
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 5: learning loop. "Learning" = validated lessons and statistics stored here and fed into prompts.
+# There is no model training anywhere (R14).
+# ---------------------------------------------------------------------------------------------------
+class Lesson(models.Model):
+    class Status(models.TextChoices):
+        HYPOTHESIS = "HYPOTHESIS"
+        SUPPORTED = "SUPPORTED"
+        ESTABLISHED = "ESTABLISHED"
+        REFUTED = "REFUTED"
+        RETIRED = "RETIRED"
+
+    scope = models.CharField(max_length=16, default="STRATEGY")
+    strategy_key = models.CharField(max_length=64)
+    statement = models.CharField(max_length=400)
+    predicate = models.JSONField(default=dict)  # DSL, normalised
+    predicate_hash = models.CharField(max_length=64)
+    expected_effect = models.JSONField(default=dict)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.HYPOTHESIS)
+    support_n = models.PositiveIntegerField(default=0)       # episodes that supported it (origin excluded)
+    contradict_n = models.PositiveIntegerField(default=0)
+    support_weight = models.FloatField(default=0.0)          # PAPER / delayed-data episodes count less
+    contradict_weight = models.FloatField(default=0.0)
+    beta_alpha = models.FloatField(default=1.0)
+    beta_beta = models.FloatField(default=1.0)
+    n_forward = models.PositiveIntegerField(default=0)
+    forward_alpha = models.FloatField(default=1.0)
+    forward_beta = models.FloatField(default=1.0)
+    effect_size = models.FloatField(null=True, blank=True)   # mean outcome (matching) minus mean outcome (others)
+    effect_ci_low = models.FloatField(null=True, blank=True)
+    effect_ci_high = models.FloatField(null=True, blank=True)
+    supported_at = models.DateTimeField(null=True, blank=True)
+    established_at = models.DateTimeField(null=True, blank=True)
+    last_matched_at = models.DateTimeField(null=True, blank=True)
+    last_evaluated_at = models.DateTimeField(null=True, blank=True)
+    created_from_review = models.ForeignKey(TradeReview, on_delete=models.PROTECT, null=True, blank=True, related_name="lessons")
+    origin_episode_id = models.BigIntegerField(null=True, blank=True)  # soft
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_lesson"
+        constraints = [models.UniqueConstraint(fields=["strategy_key", "predicate_hash"], name="intel_lesson_predicate_uniq")]
+        indexes = [models.Index(fields=["strategy_key", "status"], name="intel_lesson_status_idx")]
+
+
+class LessonEvidence(models.Model):
+    class Verdict(models.TextChoices):
+        SUPPORTS = "SUPPORTS"
+        CONTRADICTS = "CONTRADICTS"
+
+    lesson = models.ForeignKey(Lesson, on_delete=models.PROTECT, related_name="evidence")
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, related_name="lesson_evidence")
+    verdict = models.CharField(max_length=12, choices=Verdict.choices)
+    outcome_value = models.FloatField(null=True, blank=True)
+    weight = models.FloatField(default=1.0)
+    forward_only = models.BooleanField(default=False)
+    is_origin = models.BooleanField(default=False)  # the trade that proposed the lesson never counts for it
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_lesson_evidence"
+        constraints = [models.UniqueConstraint(fields=["lesson", "episode"], name="intel_lessonev_uniq")]
+
+
+class PerformanceStat(models.Model):
+    """Per-currency statistics (R5): money is never summed across currencies; every row carries n and a CI."""
+
+    strategy_key = models.CharField(max_length=64, blank=True)
+    strategy_version = models.PositiveIntegerField(default=0)   # 0 = all versions
+    instrument = models.CharField(max_length=64, blank=True)
+    regime = models.CharField(max_length=24, blank=True)
+    structure = models.CharField(max_length=48, blank=True)
+    mode = models.CharField(max_length=16, blank=True)
+    currency = models.CharField(max_length=8)
+    n = models.PositiveIntegerField(default=0)
+    wins = models.PositiveIntegerField(default=0)
+    mean_return_bps = models.FloatField(null=True, blank=True)
+    ci_low = models.FloatField(null=True, blank=True)
+    ci_high = models.FloatField(null=True, blank=True)
+    sum_net_pnl = models.DecimalField(max_digits=24, decimal_places=8, default=0)
+    as_of = models.DateTimeField()
+
+    class Meta:
+        db_table = "intel_performance_stat"
+        constraints = [models.UniqueConstraint(
+            fields=["strategy_key", "strategy_version", "instrument", "regime", "structure", "mode", "currency"],
+            name="intel_perf_dims_uniq")]
+
+
+class CalibrationStat(models.Model):
+    metric = models.CharField(max_length=24)           # POP
+    strategy_key = models.CharField(max_length=64, blank=True)
+    bin = models.CharField(max_length=16)              # "0.6-0.7" or "ALL"
+    n = models.PositiveIntegerField(default=0)
+    predicted_mean = models.FloatField(null=True, blank=True)
+    observed_rate = models.FloatField(null=True, blank=True)
+    brier = models.FloatField(null=True, blank=True)   # only on the ALL row
+    as_of = models.DateTimeField()
+
+    class Meta:
+        db_table = "intel_calibration_stat"
+        constraints = [models.UniqueConstraint(fields=["metric", "strategy_key", "bin"], name="intel_calib_uniq")]
+
+
+class LearningEvent(models.Model):
+    class Type(models.TextChoices):
+        LESSON_CREATED = "LESSON_CREATED"
+        LESSON_REINFORCED = "LESSON_REINFORCED"
+        LESSON_CONTRADICTED = "LESSON_CONTRADICTED"
+        LESSON_PROMOTED = "LESSON_PROMOTED"
+        LESSON_RETIRED = "LESSON_RETIRED"
+        STAT_SHIFT = "STAT_SHIFT"
+        CALIBRATION_SHIFT = "CALIBRATION_SHIFT"
+        SUGGESTION_RESOLVED = "SUGGESTION_RESOLVED"
+
+    type = models.CharField(max_length=24, choices=Type.choices)
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, null=True, blank=True, related_name="learning_events")
+    lesson = models.ForeignKey(Lesson, on_delete=models.PROTECT, null=True, blank=True, related_name="events")
+    payload = models.JSONField(default=dict)
+    dedupe_key = models.CharField(max_length=190, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)  # the feed cursor is the primary key
+
+    class Meta:
+        db_table = "intel_learning_event"
+        indexes = [models.Index(fields=["type", "created_at"], name="intel_event_type_idx")]
+
+
+class SuggestionOutcome(models.Model):
+    class Result(models.TextChoices):
+        HELPED = "HELPED"
+        HURT = "HURT"
+        INCONCLUSIVE = "INCONCLUSIVE"
+
+    suggestion = models.OneToOneField(Suggestion, on_delete=models.PROTECT, related_name="outcome")
+    result = models.CharField(max_length=14, choices=Result.choices)
+    n_before = models.PositiveIntegerField(default=0)
+    n_after = models.PositiveIntegerField(default=0)
+    delta_bps = models.FloatField(null=True, blank=True)
+    ci_low = models.FloatField(null=True, blank=True)
+    ci_high = models.FloatField(null=True, blank=True)
+    evaluated_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "intel_suggestion_outcome"

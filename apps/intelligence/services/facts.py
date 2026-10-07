@@ -53,6 +53,32 @@ def recent_summary(episode, limit=10):
              "direction": r["direction"]} for r in rows]
 
 
+def _learning_facts(episode, metrics, facts):
+    """Validated lessons that apply to this trade and the strategy's track record, with n (Phase 5)."""
+    from apps.intelligence.models import PerformanceStat
+
+    from .evidence import sanitize_text
+    from .learning import applicable_lessons
+
+    lessons = applicable_lessons(episode.strategy_key, {**metrics, "asset_family": episode.asset_family})
+    facts["retrieved_lessons.count"] = len(lessons)
+    for index, lesson in enumerate(lessons):
+        base = f"retrieved_lessons[{index}]"
+        facts[f"{base}.statement"] = sanitize_text(lesson.statement, 300)
+        facts[f"{base}.status"] = lesson.status
+        facts[f"{base}.supporting_trades"] = lesson.support_n
+        facts[f"{base}.contradicting_trades"] = lesson.contradict_n
+    stat = PerformanceStat.objects.filter(strategy_key=episode.strategy_key, strategy_version=0, instrument="", regime="",
+                                          structure="", mode="", currency=episode.currency).first()
+    facts["strategy_stats.available"] = stat is not None
+    if stat is not None:
+        facts["strategy_stats.n"] = stat.n
+        facts["strategy_stats.wins"] = stat.wins
+        facts["strategy_stats.mean_return_bps"] = None if stat.mean_return_bps is None else round(stat.mean_return_bps, 2)
+        facts["strategy_stats.ci_low_bps"] = None if stat.ci_low is None else round(stat.ci_low, 2)
+        facts["strategy_stats.ci_high_bps"] = None if stat.ci_high is None else round(stat.ci_high, 2)
+
+
 def build_facts(episode, max_tokens):
     """Return (facts, analyzer_findings, trimmed_groups). `facts` fits in `max_tokens` (estimated)."""
     from apps.intelligence.analyzers.rules import analyze
@@ -72,8 +98,7 @@ def build_facts(episode, max_tokens):
     facts["sample.n_closed_same_instance_currency"] = sample_size(episode)
     facts["sample.min_for_parameter_advice"] = None  # filled by the caller from settings
     flatten(recent_summary(episode), "recent", facts)
-    facts["strategy_stats.available"] = False  # Phase 5
-    facts["retrieved_lessons.count"] = 0  # Phase 5
+    _learning_facts(episode, metrics, facts)
     facts.pop("sample.min_for_parameter_advice")
 
     findings = analyze(facts)
