@@ -98,7 +98,7 @@ export function SystemPage() {
         <div className="danger-zone"><div><ShieldAlert /><div><strong>Global trading halt</strong><p>Requires a reason and explicit confirmation. This control does not weaken any account, portfolio, or strategy-level checks.</p></div></div>{globalSwitch ? <button className="button-secondary" onClick={() => setKillAction({enabled: false, title: 'Release global kill switch?', confirm: 'Release kill switch'})}><Power />Release</button> : <button className="button-danger" onClick={() => setKillAction({enabled: true, title: 'Confirm global trading halt', confirm: 'Engage kill switch'})}><ShieldAlert />Engage global</button>}</div>
         {risk.isError ? <ErrorState error={risk.error} onRetry={() => void risk.refetch()} compact /> : <DataTable rows={risk.data?.decisions || []} columns={riskColumns} getRowKey={(item) => item.id} emptyTitle="No risk decisions" />}
       </TerminalPanel>
-      {system.data?.is_admin && <IngestionCard />}
+      <IngestionCard />
       <TerminalPanel id="audit-log" title="Audit log" description="Persisted operator, strategy, OMS, and broker facts." className="system-wide" defaultOpen={false}>
         {audit.isError ? <ErrorState error={audit.error} onRetry={() => void audit.refetch()} compact /> : <DataTable rows={audit.data || []} columns={auditColumns} getRowKey={(item) => item.id} emptyTitle="No audit events" />}
       </TerminalPanel>

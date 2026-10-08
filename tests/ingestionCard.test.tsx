@@ -108,8 +108,9 @@ describe('polling', () => {
 })
 
 describe('System page wiring', () => {
-  it('renders the card only for administrators and keeps it out of the page refresh', () => {
-    expect(page).toMatch(/system\.data\?\.is_admin && <IngestionCard \/>/)
+  it('always renders the card (the backend decides who may use it) and keeps it out of the page refresh', () => {
+    expect(page).toMatch(/^\s*<IngestionCard \/>\s*$/m)
+    expect(page).not.toMatch(/is_admin && <IngestionCard/)
     const refresh = page.split('\n').find((line) => line.includes('const refresh')) || ''
     expect(refresh).not.toMatch(/ingestion/)
   })
