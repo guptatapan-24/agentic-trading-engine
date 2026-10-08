@@ -107,6 +107,8 @@ MODEL_MAP = [
     ("OutboxEvent", "audit", "OutboxEvent",
      ["topic", "event_type", "aggregate_type", "aggregate_id", "payload", "idempotency_key",
       "status"]),
+    ("BrokerPositionSnapshot", "broker_gateway", "BrokerPositionSnapshot",
+     ["broker_account", "snapshot_key", "complete", "status", "positions", "received_at"]),
     ("ReconciliationRun", "reconciliation", "ReconciliationRun",
      ["gateway_session", "broker_account", "trigger", "status", "started_at"]),
     ("ReconciliationBreak", "reconciliation", "ReconciliationBreak",
@@ -150,6 +152,10 @@ FUNCTION_MAP = [
     ("apps.execution.readiness", "REQUIRED_WORKER_ROLES"),
     ("apps.execution.readiness", "record_worker_heartbeat"),
     ("apps.execution.modes", "ExecutionMode"),
+    ("apps.strategies.input_identity", "indicator_output_name"),
+    ("apps.strategies.deletion", "ACTIVE_ORDER_STATES"),
+    ("apps.strategies.framework", "retire_version"),
+    ("streaming.flink.jobs.processing", "compute_indicator"),
 ]
 
 # (dotted settings name) the layer reads or extends.

@@ -575,6 +575,7 @@ if INTELLIGENCE_ENABLED:
         "intelligence-monitor-live": {"task": "apps.intelligence.tasks.monitor_live", "schedule": 20.0},
         "intelligence-prune-live": {"task": "apps.intelligence.tasks.prune_live_snapshots", "schedule": 86400.0},
         "intelligence-daily-learning": {"task": "apps.intelligence.tasks.daily_learning", "schedule": 86400.0},
+        "intelligence-weekly-reviews": {"task": "apps.intelligence.tasks.weekly_reviews", "schedule": 86400.0},
     })
 
 # Phase 3: LLM post-trade reviews. Off until you decide; episodes (Phase 2) work without it.
@@ -591,3 +592,10 @@ INTELLIGENCE_RULE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_RULE_THRESHOL
 INTELLIGENCE_LIVE_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_LIVE_THRESHOLDS", "") or "{}")
 # Optional JSON overrides for the learning-loop thresholds, e.g. {"min_n_supported": 10}
 INTELLIGENCE_LEARNING_THRESHOLDS = _json.loads(os.getenv("INTELLIGENCE_LEARNING_THRESHOLDS", "") or "{}")
+
+# Phase 6 operations. The metrics token lets a Prometheus scraper read /api/v1/intelligence/metrics/ without a staff session.
+INTELLIGENCE_METRICS_TOKEN = os.getenv("INTELLIGENCE_METRICS_TOKEN", "")
+INTELLIGENCE_BUDGET_ALARM_PCT = float(os.getenv("INTELLIGENCE_BUDGET_ALARM_PCT", "80"))
+# Informational only: a HIGH pre-trade advisory can ask for an acknowledgement but never blocks anything.
+INTELLIGENCE_ADVISORY_REQUIRE_ACK = os.getenv("INTELLIGENCE_ADVISORY_REQUIRE_ACK", "false").lower() == "true"
+INTELLIGENCE_REPLAY_COST_BPS = float(os.getenv("INTELLIGENCE_REPLAY_COST_BPS", "5"))

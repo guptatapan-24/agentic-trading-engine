@@ -85,6 +85,8 @@ def reviews(request):
     query = TradeReview.objects.all()
     if request.GET.get("instance_id", "").isdigit():
         query = query.filter(instance_id=int(request.GET["instance_id"]))
+    if request.GET.get("scope") in {"TRADE", "WEEKLY", "STRATEGY"}:
+        query = query.filter(scope=request.GET["scope"])
     if request.GET.get("fallback") in {"true", "false"}:
         query = query.filter(is_fallback=request.GET["fallback"] == "true")
     total = query.count()

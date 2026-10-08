@@ -13,6 +13,15 @@ from .models import TradeEpisode
 MAX_LIMIT = 200
 
 
+def _extras():
+    try:
+        from .services.ops import health_extras
+
+        return health_extras()
+    except Exception:
+        return None
+
+
 @staff_required
 def health(request):
     """Intelligence health. Deliberately NOT part of execution readiness (R2)."""
@@ -31,6 +40,7 @@ def health(request):
         "circuit_breaker": gemini_breaker.state,
         "limits": {"max_input_tokens": conf.max_input_tokens(), "max_output_tokens": conf.max_output_tokens()},
         "rows": intel_row_counts(),
+        "operations": _extras(),
     })
 
 

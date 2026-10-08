@@ -472,6 +472,15 @@ def _get(pk):
     return _strategy_queryset(detail=True).get(pk=pk)
 
 
+def _intelligence_advisory(instance,trigger):
+    """Additive: advisory context for the operator (never blocks anything). None on any problem."""
+    try:
+        from apps.intelligence.services.advisory import advisory_for_instance
+        return advisory_for_instance(instance,trigger)
+    except Exception:
+        return None
+
+
 def _intelligence_intent_note(instance,payload):
     """Additive: keep the operator's optional free-text intent for the advisory layer. Never raises."""
     try:
@@ -571,6 +580,8 @@ def instances(request, instance_id=None, options_only=False):
                     # created resource with its exact blocker and retryability.
                     pass
             row=_instance(_get(item.pk),True);row["qualification_command"]=qualification
+            advisory=_intelligence_advisory(item,"ACTIVATION" if activate_requested else "CREATE")
+            if advisory:row["advisory"]=advisory
             if activate_requested and row["activation_operation"]["status"]=="PROCESSING":
                 return response(row,status=202)
             return response(row,status=201)
@@ -585,7 +596,10 @@ def instances(request, instance_id=None, options_only=False):
                 changes["instrument"]=resolve_instrument(instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),
                     exchange=payload.get("exchange","SMART"),currency=payload.get("currency","USD"),qualify=False)[0]
             updated=update_instance(item,changes)
-            return response(_instance(_get(updated.pk),True))
+            row=_instance(_get(updated.pk),True)
+            advisory=_intelligence_advisory(updated,"CHANGE") if ("parameters" in changes or "definition" in changes) else None
+            if advisory:row["advisory"]=advisory
+            return response(row)
         return response(status=405,error={"code":"METHOD_NOT_ALLOWED","message":"Unsupported method","details":{}})
     except StrategyDeletionError as exc:
         return response(status=exc.status,error={"code":exc.code,"message":str(exc),"details":exc.details})
@@ -633,6 +647,8 @@ def action(request, instance_id, action_name):
             row=_instance(_get(item.pk),True)
             row["action_id"]=operation.pk
             row["activation_operation_status"]=operation.status
+            advisory=_intelligence_advisory(item,"ACTIVATION")
+            if advisory:row["advisory"]=advisory
             return response(row,status=202 if operation.status=="PROCESSING" else 200)
         if action_name=="pause":
             item=pause_instance(item)

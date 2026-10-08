@@ -8,6 +8,7 @@ from apps.intelligence.llm.runner import run_llm
 from apps.intelligence.models import EpisodeLiveSnapshot, LiveAlert, LlmRunLog
 
 from . import grounding
+from .evidence import sanitize_values
 from .facts import flatten
 
 SYSTEM = (
@@ -41,7 +42,7 @@ def _facts(episode, snapshot, alerts):
              "mfe_bps_so_far": str(snapshot.mfe_bps_so_far)}, "live", facts)
     flatten(snapshot.distances, "distances", facts)
     flatten([{"rule": a.rule_id, "severity": a.severity, "text": a.text} for a in alerts], "alerts", facts)
-    return facts
+    return sanitize_values(facts)
 
 
 def comment_on(episode, client=None):

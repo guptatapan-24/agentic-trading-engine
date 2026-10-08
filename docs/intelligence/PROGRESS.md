@@ -10,7 +10,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 3 LLM review, mistakes, suggestions | **Done, reviews off by default** | see Session 4 |
 | 4 Capture, live monitor, report | **Done, enabled in .env / .env.example** | see Session 5 |
 | 5 Learning loop | **Done** | see Session 6 |
-| 6 Advisory, weekly, counterfactuals, evals | Not started | |
+| 6 Advisory, weekly, counterfactuals, evals | **Done** | see Session 7 |
 
 ## Session 1: Phase 0 report
 
@@ -222,3 +222,37 @@ Replay history (`backfill_episodes`, then let reviews run) and confirm lessons p
 
 ### 7. Next: Phase 6 (pre-trade advisory, weekly review, counterfactuals, evals, operations)
 `PreTradeAdvisory` on create / change / activation (never blocks), weekly deep review, counterfactual sweeps, `run_intelligence_evals` (a new prompt must beat the active one), Prometheus gauges, `RUNBOOK.md`, security and redaction tests.
+
+## Session 7: Phase 6 report (advisory, weekly review, counterfactuals, evals, operations, security)
+
+### 1. What changed
+* **Migration `0006_advisory_evals`:** `intel_pre_trade_advisory` (the 20th planned table) and `eval_scores` on `intel_prompt_template`.
+* **Pre-trade advisory** (`services/advisory.py`). Built on create, parameter change and activation, and by `POST advisories/preview/` for unsaved settings (no writes). It contains: lessons that held up and can apply (a lesson whose pattern is ruled out by the proposed parameters is excluded; hypotheses appear only when they clearly apply, labelled "not evidence yet"), the strategy's per-currency track record with n and intervals, open suggestions, a calibration warning (only with n >= 20), and a comparison with past runs of the same strategy (what changed in the parameters, and how that run did, with n and interval; HIGH if the very same settings lost over >= 8 trades). It is returned as an additive `advisory` field on the strategy create, PATCH (parameter changes only) and enable responses, recorded once per instance, parameters, trigger and day, and remembered as `advisory_shown` on the run-config snapshot. It never blocks and never raises into the caller (tested with a crashing builder). The optional acknowledgement for HIGH is off (`INTELLIGENCE_ADVISORY_REQUIRE_ACK=false`) and informational even when on.
+* **Weekly / per-strategy review** (`services/weekly.py`, daily sweep, `POST strategies/<KEY>/weekly-review/`). Aggregated facts only (counts, intervals, lesson states, finding frequencies, calibration). Below 8 closed trades no model is called and the review says "Insufficient data". Otherwise the model must cite keys, quote only numbers from the facts, and give each hypothesis a test plan; ungrounded items are dropped; a bad headline falls back to a deterministic summary. Uses `INTELLIGENCE_MODEL_DEEP`, or the review model when that is unset.
+* **Counterfactuals** (`services/counterfactuals.py`, hypotheses only). (a) Option filter sweep on stored evidence: RPS, IV score, TQS cutoff, breach ceiling, WATCH exclusion; reports the number of comparisons and an interval corrected for them (`holds_after_correction`), and states that filters can only be tightened. (b) Stock replay: runs the real plugin `evaluate()` over persisted bars using the engine's own indicator code (`streaming.flink.jobs.processing.compute_indicator`, so the Cutler RSI and the Donchian channel excluding the current bar match live trading) with a flat cost model; its `fidelity` list says what is not modelled (sizing, risk, order types, real commissions, delayed data, fills at signal close). Option strategies are refused.
+* **Evals** (`services/evals.py`, `run_intelligence_evals`). Five golden cases scored on schema validity, grounded-item rate, invented-number rate, parameter validity, agreement with the analyzers, and advice discipline (a one-trade parameter change presented as fact fails). A candidate prompt must not regress any hard metric and must have a strictly better composite. **A newer prompt defined in code is now only an inactive candidate**; it replaces the active one solely through `run_intelligence_evals --prompt-version N --activate`. Scores are stored on the templates.
+* **Operations.** `GET metrics/` (Prometheus text; staff session or bearer `INTELLIGENCE_METRICS_TOKEN`): reviews pending, failures by status, spend, budget and alarm, circuit breaker, lessons by status, suggestion reject rate, Brier score, open episodes, HIGH alerts. Health now includes `operations` (pending reviews, failures, budget alarm, last model review). A budget alarm AuditEvent is written once a day when spend passes 80% (`INTELLIGENCE_BUDGET_ALARM_PCT`). `docs/intelligence/RUNBOOK.md`: health, switching off, re-running, rotating prompts, spend control, backup and the cleanup flag, Gemini egress and data-handling, known limits.
+* **Security.** Every string in a frozen evidence pack (names, symbols, parameters, signal and risk reasons, exit subtype, engine JSON) is now sanitised recursively, and so are the commentary, weekly and advisory payloads; the advisory also echoes sanitised parameters. Redaction tests prove that no account id, contract id, session token, execution id, idempotency key or API key reaches any prompt; injection tests put hostile text into every free-text field that can reach a prompt and check the data block, markers, control characters and lengths. All new POST endpoints are staff-only, CSRF-protected, idempotent where state changes, and rate-limited with database counters.
+* **Frontend:** advice banner in the strategy wizard review step and in the edit panel (renders nothing if the API errors or returns something unexpected); Learning tab gained Weekly (reviews, "review now") and What-if (filter sweep with the number of comparisons and the warnings).
+Engine files touched this session: `apps/strategies/views.py` (+17 lines, additive advisory field via a try/except helper), `config/settings.py` and `config/test_settings.py` (settings, one beat entry). Frontend: `CreateStrategyPage.tsx`, `EditStrategyPanel.tsx` (one banner line each).
+
+### 2. Tests added
+Backend `tests/intelligence/test_phase6.py` (28): advisory content rules, API hooks on create/PATCH, failure isolation, disabled no-op, dedupe, preview/list/acknowledge; weekly review (insufficient data without a model call, grounding, idempotency, deep model, fallbacks, sweep, API); option sweep and stock replay (engine indicator code used, costs, fidelity notes, option strategies refused); evals (scoring, reckless advice punished, promotion rules, hard-metric regression, command); metrics endpoint and token, budget alarm, health; redaction and injection across every prompt; staff-only and CSRF on all new endpoints.
+Backend suite on Python 3.10: **860 passed**, 3 skipped, 17 failed (the same research CRLF tests). With the layer enabled the other 644 engine tests also pass. Frontend: **101 passed**, 12 failed (the same 12 pre-existing); 4 new.
+
+### 3. Real-model check
+Weekly review of 12 synthetic trades with `gemini-3.1-flash-lite`: valid, labelled "insufficient data" by the model itself, with one finding accepted and two ungrounded items dropped by the validator. `gemini-2.5-pro` no longer exists, and `gemini-pro-latest` / `gemini-3.1-pro-preview` answer 429 on this key, so `INTELLIGENCE_MODEL_DEEP` stays empty and weekly reviews use the review model.
+
+### 4. Assumptions that turned out wrong
+* The first advisory banner crashed existing wizard tests when the API returned an unexpected payload; advice components must tolerate any response, now enforced.
+* The budget guard silently did nothing for a while in testing because a Decimal times float error was swallowed by the "never raise" wrapper: found by test, fixed; the lesson is that fail-open code needs tests that assert the positive effect.
+* The stock replay first found no trades because indicator roles live in the input parameters, not in the role field; replay now reads them the way the engine does.
+
+### 5. Risks found
+* Deep-model reviews need a Pro-tier model your key cannot use today; the weekly review is therefore as good as the Flash-Lite model.
+* Counterfactuals are easy to over-read. The UI and API repeat the comparison count and the "hypotheses only" warnings; keep it that way.
+* Prompts are now frozen to the active version until a candidate wins the golden evals; the golden set is small (5 cases) and synthetic. Add real anonymised cases as trades accumulate.
+* Free-tier Gemini quotas are tiny (429 after a handful of calls). Real use needs a paid key with data-handling terms you have read (RUNBOOK section 7).
+
+### 6. Status
+All six phases are implemented and committed on `feature/intelligence-layer` in both repos. Remaining work is operational: provide a Gemini key with adequate quota in the deployment environment, run `backfill_episodes --dry-run` on the real database, enable on PAPER, read the first reviews, and merge after your review.

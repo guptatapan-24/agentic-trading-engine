@@ -283,3 +283,35 @@ def daily_learning():
     except Exception:
         logger.exception("intelligence: daily learning failed")
         return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.run_weekly_review")
+def run_weekly_review(strategy_key):
+    """Aggregated review of one strategy. Fails open to a deterministic summary; never raises."""
+    if not conf.enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services.weekly import weekly_review
+
+        review = weekly_review(strategy_key)
+        return {"review": getattr(review, "pk", None), "fallback": bool(getattr(review, "is_fallback", False))}
+    except Exception:
+        logger.exception("intelligence: weekly review failed for %s", strategy_key)
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.weekly_reviews")
+def weekly_reviews():
+    """Daily check: review every strategy whose last weekly review is older than six days."""
+    if not conf.reviews_enabled():
+        return {"skipped": "reviews disabled"}
+    try:
+        from .services.weekly import due_strategies
+
+        keys = due_strategies()
+        for key in keys:
+            run_weekly_review(key)
+        return {"strategies": len(keys)}
+    except Exception:
+        logger.exception("intelligence: weekly review sweep failed")
+        return {"error": True}

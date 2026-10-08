@@ -20,6 +20,23 @@ def sanitize_text(value, limit=120):
     return text[:limit]
 
 
+def sanitize_tree(value, limit=300):
+    """Sanitise EVERY string in a structure (values and keys): names, symbols, reasons, parameters, engine JSON.
+    Nothing that reaches a model prompt may carry control characters, code fences or our data-block markers."""
+    if isinstance(value, str):
+        return sanitize_text(value, limit)
+    if isinstance(value, dict):
+        return {sanitize_text(k, 96): sanitize_tree(v, limit) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_tree(v, limit) for v in value]
+    return value
+
+
+def sanitize_values(mapping, limit=300):
+    """Flat fact maps keep their (engine-defined) keys; only the values are sanitised."""
+    return {k: sanitize_tree(v, limit) for k, v in mapping.items()}
+
+
 def _jsonable(value):
     return json.loads(json.dumps(value, default=str))
 
@@ -118,6 +135,7 @@ def build_pack(episode, instance, summary, ctx, entry_info, exit_info, metrics):
         "run_config": _run_config_block(instance.pk, summary["version_number"]),
         "data_quality_flags": sorted(episode.data_quality_flags or []),
     }
+    pack = sanitize_tree(pack)
     digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return pack, digest
 
@@ -159,5 +177,6 @@ def build_expiry_pack(episode):
         "metrics": _jsonable(metrics.metrics if metrics is not None else {}),
         "data_quality_flags": sorted(episode.data_quality_flags or []),
     }
+    pack = sanitize_tree(pack)
     digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return pack, digest

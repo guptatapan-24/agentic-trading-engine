@@ -9,6 +9,8 @@ class PromptTemplate(models.Model):
     output_schema = models.JSONField(default=dict)
     active = models.BooleanField(default=False)
     notes = models.CharField(max_length=500, blank=True)
+    # Result of `run_intelligence_evals`; a template may only replace the active one after beating it (Phase 6).
+    eval_scores = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -551,3 +553,45 @@ class SuggestionOutcome(models.Model):
 
     class Meta:
         db_table = "intel_suggestion_outcome"
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 6: pre-trade advisory (never blocks anything)
+# ---------------------------------------------------------------------------------------------------
+class PreTradeAdvisory(models.Model):
+    class Trigger(models.TextChoices):
+        CREATE = "CREATE"
+        CHANGE = "CHANGE"
+        ACTIVATION = "ACTIVATION"
+        PREVIEW = "PREVIEW"
+
+    class Severity(models.TextChoices):
+        INFO = "INFO"
+        WARNING = "WARNING"
+        HIGH = "HIGH"
+
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    instance_name = models.CharField(max_length=128, blank=True)
+    instrument_symbol = models.CharField(max_length=64, blank=True)
+    currency = models.CharField(max_length=8, blank=True)
+    execution_mode = models.CharField(max_length=16, blank=True)
+    trigger = models.CharField(max_length=12, choices=Trigger.choices)
+    parameters = models.JSONField(default=dict)
+    lessons = models.JSONField(default=list)
+    stats = models.JSONField(default=list)
+    open_suggestion_ids = models.JSONField(default=list)
+    calibration_warnings = models.JSONField(default=list)
+    compared_snapshot_ids = models.JSONField(default=list)
+    comparisons = models.JSONField(default=list)
+    severity = models.CharField(max_length=8, choices=Severity.choices, default=Severity.INFO)
+    summary = models.TextField(blank=True)
+    requires_ack = models.BooleanField(default=False)   # informational: an advisory never blocks activation
+    acknowledged_by = models.CharField(max_length=150, blank=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=190, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_pre_trade_advisory"
+        indexes = [models.Index(fields=["instance_id", "-created_at"], name="intel_adv_instance_idx")]

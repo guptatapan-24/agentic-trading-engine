@@ -99,3 +99,19 @@ def attach_intent_note(instance, note):
 
 def snapshot_for(instance_id, version):
     return RunConfigSnapshot.objects.filter(instance_id=instance_id, strategy_version=version).first()
+
+
+def attach_advisory(instance, summary):
+    """Remember which advisory was shown for the current version (R: advisory_shown on the run-config snapshot)."""
+    if not conf.enabled():
+        return None
+    try:
+        with transaction.atomic():
+            snapshot = capture_run_config(instance, None, "ADVISORY")
+            if snapshot is not None:
+                snapshot.advisory_shown = summary
+                snapshot.save(update_fields=["advisory_shown", "updated_at"])
+            return snapshot
+    except Exception:
+        logger.exception("intelligence: could not attach advisory to snapshot")
+        return None

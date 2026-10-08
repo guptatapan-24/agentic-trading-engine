@@ -80,4 +80,8 @@ def run_llm(*, client, scope, idempotency_key, system, user, schema, model, prom
     errors = validate_against_schema(result.parsed, schema)
     if errors:
         return finish(LlmRunLog.Status.SCHEMA_INVALID, validation_errors=errors[:50], **common)
-    return finish(LlmRunLog.Status.OK, parsed_output=result.parsed, **common)
+    row = finish(LlmRunLog.Status.OK, parsed_output=result.parsed, **common)
+    from apps.intelligence.services.ops import check_budget_alarm
+
+    check_budget_alarm()
+    return row

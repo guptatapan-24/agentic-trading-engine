@@ -84,20 +84,24 @@ def output_schema():
 
 
 def get_active_template():
-    """Return the active trade_review template. The code-defined version is created on first use; when the code
-    defines a newer version than the active one, the new version is created and made active (the old one stays,
-    so earlier reviews keep pointing at what produced them)."""
-    template = PromptTemplate.objects.filter(name=TEMPLATE_NAME, active=True).first()
-    if template is not None and template.version >= TEMPLATE_VERSION:
-        return template
+    """Return the active trade_review template.
+
+    First use creates the code-defined version as the active one. When the code later defines a NEWER version, it is
+    created as an inactive CANDIDATE and the active template keeps being used: a new prompt replaces the active one only
+    after it beats it on the golden set (`manage.py run_intelligence_evals --prompt-version N --activate`)."""
+    active = PromptTemplate.objects.filter(name=TEMPLATE_NAME, active=True).order_by("-version").first()
+    if active is not None and active.version >= TEMPLATE_VERSION:
+        return active
     with transaction.atomic():
-        PromptTemplate.objects.filter(name=TEMPLATE_NAME, active=True).update(active=False)
-        template, _ = PromptTemplate.objects.get_or_create(
+        candidate, _ = PromptTemplate.objects.get_or_create(
             name=TEMPLATE_NAME, version=TEMPLATE_VERSION,
             defaults={"system_prompt": SYSTEM_PROMPT, "output_schema": output_schema(), "active": False,
                       "notes": "Lesson predicate DSL with a worked example"})
-        PromptTemplate.objects.filter(pk=template.pk).update(active=True)
-    return PromptTemplate.objects.get(pk=template.pk)
+        if active is None:
+            PromptTemplate.objects.filter(pk=candidate.pk).update(active=True)
+            candidate.active = True
+            return candidate
+    return active
 
 
 def build_user_prompt(facts, findings_note=""):

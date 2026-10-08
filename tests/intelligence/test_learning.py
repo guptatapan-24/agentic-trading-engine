@@ -433,12 +433,15 @@ def test_suggestion_outcome_noisy_data_is_inconclusive():
 # =====================================================================================================
 # integration: pipeline, prompt, facts, report, tasks
 # =====================================================================================================
-def test_prompt_template_upgrades_to_v2_and_keeps_v1_for_history():
+def test_a_newer_code_prompt_is_only_a_candidate_until_it_beats_the_active_one():
     PromptTemplate.objects.create(name="trade_review", version=1, system_prompt="old", active=True)
     active = prompts.get_active_template()
-    assert active.version == 3 and "predicate" in active.system_prompt and "DSL" in active.system_prompt
-    assert PromptTemplate.objects.get(name="trade_review", version=1).active is False
-    assert PromptTemplate.objects.filter(name="trade_review", active=True).count() == 1
+    assert active.version == 1 and active.active                       # the active prompt keeps being used
+    candidate = PromptTemplate.objects.get(name="trade_review", version=prompts.TEMPLATE_VERSION)
+    assert candidate.active is False and "DSL" in candidate.system_prompt and "predicate" in candidate.system_prompt
+    assert prompts.get_active_template().version == 1                  # idempotent
+    PromptTemplate.objects.all().delete()
+    assert prompts.get_active_template().version == prompts.TEMPLATE_VERSION   # first use activates the code version
 
 
 def test_end_to_end_review_creates_a_lesson_and_the_report_and_next_prompt_use_it():
