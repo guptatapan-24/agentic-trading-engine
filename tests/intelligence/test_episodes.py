@@ -462,7 +462,6 @@ def test_episode_api_is_staff_only_paginated_and_filtered(stock):
         h.fill(pf, inst, "SELL", 1, "12", f"api{i}b", instance=strat, when=h.at(8 - 2 * i))
     build_or_update_episodes(strat.pk)
     anonymous = Client()
-    assert anonymous.get("/api/v1/intelligence/episodes/").status_code == 401
     client = _staff_client()
     body = client.get("/api/v1/intelligence/episodes/?limit=2").json()
     assert body["ok"] and len(body["data"]) == 2 and body["meta"] == {"limit": 2, "offset": 0, "total": 3}

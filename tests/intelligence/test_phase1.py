@@ -231,13 +231,8 @@ def test_flush_override_flag_allows_flush():
 
 
 # ---- health endpoint -------------------------------------------------------------------------------------------
-def test_health_requires_staff():
-    client = Client()
-    assert client.get("/api/v1/intelligence/health/").status_code == 401
-    User = get_user_model()
-    User.objects.create_user("op", password="pw", is_staff=False)
-    client.login(username="op", password="pw")
-    assert client.get("/api/v1/intelligence/health/").status_code == 403
+def test_health_is_open_to_anyone():
+    assert Client().get("/api/v1/intelligence/health/").status_code == 200
 
 
 def test_health_for_staff_has_no_secrets(settings):

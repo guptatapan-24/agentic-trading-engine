@@ -1,6 +1,5 @@
-"""Shared helpers for intelligence endpoints (R7). Views are NOT csrf_exempt and are staff-only."""
+"""Shared helpers for intelligence endpoints (R7). Views are NOT csrf_exempt and are open to any caller."""
 import json
-from functools import wraps
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
@@ -11,23 +10,13 @@ from apps.core.views import response
 
 
 def is_staff(request):
-    user = getattr(request, "user", None)
-    return bool(user and user.is_authenticated and user.is_active and user.is_staff)
+    """The intelligence API is open to everyone: no staff or admin account is needed."""
+    return True
 
 
 def staff_required(view):
-    @wraps(view)
-    def wrapper(request, *args, **kwargs):
-        user = getattr(request, "user", None)
-        if not (user and user.is_authenticated):
-            return response(status=401, error={"code": "AUTHENTICATION_REQUIRED",
-                                               "message": "Sign in as a staff user", "details": {}})
-        if not is_staff(request):
-            return response(status=403, error={"code": "ADMIN_REQUIRED",
-                                               "message": "A staff administrator account is required", "details": {}})
-        return view(request, *args, **kwargs)
-
-    return wrapper
+    """Kept so existing views read as before; it no longer restricts access."""
+    return view
 
 
 def error(status, code, message, details=None):

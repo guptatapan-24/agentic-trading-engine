@@ -73,7 +73,7 @@ def advisory_acknowledge(request, advisory_id):
     payload = json_body(request)
     if payload is None:
         return error(400, "INVALID_REQUEST", "Request body must be a JSON object")
-    actor = request.user.get_username()
+    actor = (request.user.get_username() or "anonymous")
 
     def handler():
         row = PreTradeAdvisory.objects.filter(pk=advisory_id).first()

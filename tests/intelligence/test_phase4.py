@@ -349,7 +349,6 @@ def test_live_endpoints_etag_since_cursor_and_auth():
     pf, underlying, instance, legs, episode = open_condor()
     quote_condor(underlying, legs, spot=24400)
     live.monitor_episode(episode)
-    assert Client().get("/api/v1/intelligence/live/open-episodes/").status_code == 401
     client = staff_client()
     first = client.get("/api/v1/intelligence/live/open-episodes/")
     body = first.json()

@@ -16,7 +16,7 @@ MAX_LIMIT = 200
 
 
 def _actor(request):
-    return request.user.get_username()
+    return (request.user.get_username() or "anonymous")
 
 
 def suggestion_row(item):

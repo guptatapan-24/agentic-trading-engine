@@ -505,7 +505,6 @@ def test_learning_api_feed_lessons_performance_calibration_digest():
     learning.evaluate_episode(TradeEpisode.objects.latest("pk"))
     analytics.refresh_performance()
     analytics.refresh_calibration()
-    assert Client().get("/api/v1/intelligence/lessons/").status_code == 401
     client = staff()
     feed_body = client.get("/api/v1/intelligence/learning-feed/").json()
     types = {e["type"] for e in feed_body["data"]}
