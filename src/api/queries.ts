@@ -40,6 +40,8 @@ import type {
   PortfolioBuilderReadiness,
   RecommendationBatch,
   ExecutionDiagnostics,
+  IngestionRun,
+  IngestionStatus,
 } from './types'
 
 const POLL_INTERVAL = 15_000
@@ -291,5 +293,23 @@ export const queries = {
     queryFn: () => request<RecommendationBatch>(`portfolio-construction/recommendation-batches/${batchId}/`),
     enabled: Boolean(batchId),
     refetchInterval: (query) => ['QUEUED', 'RUNNING'].includes(query.state.data?.status || '') ? 1_000 : false,
+  }),
+  // NFO ingestion card. Own keys; polls every 10 s while idle and every 2.5 s while a run is active.
+  ingestionStatus: () => queryOptions({
+    queryKey: ['ingestion-status'],
+    queryFn: () => request<IngestionStatus>('ingestion/status/'),
+    retry: false,
+    refetchInterval: (query) => {
+      const status = (query.state.error as {status?: number} | null)?.status
+      if (status === 401 || status === 403 || status === 503) return false  // signed out or feature off: stop asking
+      return query.state.data?.active_run ? 2_500 : 10_000
+    },
+  }),
+  ingestionRun: (runId?: number | null, active = false) => queryOptions({
+    queryKey: ['ingestion-run', runId ?? 'none'],
+    queryFn: async () => (await request<{run: IngestionRun}>(`ingestion/runs/${runId}/`)).run,
+    enabled: Boolean(runId),
+    retry: false,
+    refetchInterval: active ? 2_500 : false,
   }),
 }

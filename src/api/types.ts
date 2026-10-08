@@ -1422,3 +1422,70 @@ export interface PortfolioConstructionRun {
   started_at: string | null
   completed_at: string | null
 }
+
+// NFO data ingestion (backend: apps/ingestion). Field names follow docs/ingestion_agent_contract.md exactly.
+export type IngestionRunStatus = 'PENDING' | 'CLAIMED' | 'PREFLIGHT' | 'DOWNLOADING' | 'INGESTING' | 'VERIFYING' | 'COMPLETED' | 'NOTHING_TO_DO' | 'FAILED' | 'UNCERTAIN'
+
+export interface IngestionCheck {
+  ok: boolean
+  detail: string
+  checked_at: string
+  latency_ms: number | null
+}
+
+export interface IngestionProgress {
+  session_index?: number
+  session_total?: number
+  session?: string
+  phase?: string
+  fraction?: number
+  rows?: number | null
+}
+
+export interface IngestionRunEvent {
+  seq: number
+  level: 'INFO' | 'WARN' | 'ERROR'
+  step: string
+  message: string
+  data: Record<string, unknown>
+  ts: string
+}
+
+export interface IngestionRunSummary {
+  dates_ingested?: string[]
+  dates_skipped?: string[]
+  rows_by_date?: Record<string, number>
+  db_latest_after?: string | null
+}
+
+export interface IngestionRun {
+  id: number
+  status: IngestionRunStatus
+  requested_by: string
+  claimed_by: string
+  attempt_count: number
+  lease_expires_at: string | null
+  progress: IngestionProgress
+  summary: IngestionRunSummary
+  error_code: string
+  message: string
+  late_completion: boolean
+  created_at: string
+  claimed_at: string | null
+  finished_at: string | null
+  updated_at: string
+  events?: IngestionRunEvent[]
+}
+
+export interface IngestionStatus {
+  enabled: boolean
+  runner: {online: boolean; last_heartbeat_at: string | null; runner_id: string | null; version: string | null}
+  checks: Partial<Record<'netbird' | 'tws' | 'dropbox' | 'disk', IngestionCheck>>
+  latest_db_date: string | null
+  pending_dates: string[]
+  dropbox_newest_date: string | null
+  can_start: boolean
+  blocked_reasons: string[]
+  active_run: IngestionRun | null
+  last_run: IngestionRun | null
+}
