@@ -35,3 +35,9 @@ dist/
 *.swp
 *.swo
 
+
+# NFO ingestion runner: local secrets and runtime data only (the runner source IS committed)
+ingestion_runner/.env*
+!ingestion_runner/.env.example
+ingestion_runner/work/
+ingestion_runner/quarantine/

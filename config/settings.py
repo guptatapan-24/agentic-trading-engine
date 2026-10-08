@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "apps.portfolio_construction",
     "apps.research",
     "apps.intelligence",
+    "apps.ingestion",
 ]
 
 MIDDLEWARE = [
@@ -599,3 +600,12 @@ INTELLIGENCE_BUDGET_ALARM_PCT = float(os.getenv("INTELLIGENCE_BUDGET_ALARM_PCT",
 # Informational only: a HIGH pre-trade advisory can ask for an acknowledgement but never blocks anything.
 INTELLIGENCE_ADVISORY_REQUIRE_ACK = os.getenv("INTELLIGENCE_ADVISORY_REQUIRE_ACK", "false").lower() == "true"
 INTELLIGENCE_REPLAY_COST_BPS = float(os.getenv("INTELLIGENCE_REPLAY_COST_BPS", "5"))
+
+# NFO data ingestion (apps/ingestion). Off by default: every ingestion endpoint then answers 503 INGESTION_DISABLED.
+# The backend only records what the separate ingestion runner reports; it never touches the remote DB, TWS or Dropbox.
+INGESTION_ENABLED = os.getenv("INGESTION_ENABLED", "false").lower() == "true"
+INGESTION_RUNNER_TOKEN = os.getenv("INGESTION_RUNNER_TOKEN", "")  # empty rejects every runner request
+INGESTION_HEARTBEAT_MAX_AGE_SECONDS = int(os.getenv("INGESTION_HEARTBEAT_MAX_AGE_SECONDS", "30"))
+INGESTION_LEASE_SECONDS = int(os.getenv("INGESTION_LEASE_SECONDS", "120"))
+INGESTION_MAX_ATTEMPTS = int(os.getenv("INGESTION_MAX_ATTEMPTS", "3"))
+INGESTION_PENDING_TIMEOUT_SECONDS = int(os.getenv("INGESTION_PENDING_TIMEOUT_SECONDS", "600"))

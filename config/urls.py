@@ -46,6 +46,7 @@ new_api = [
     path("strategy-policies/",strategy_views.policies),path("instruments/search/",strategy_views.search_instruments),path("instruments/resolve/",strategy_views.resolve),
     path("instruments/options/chain/",strategy_views.instrument_option_chain),path("instruments/options/resolve/",strategy_views.resolve_option),
     path("intelligence/", include("apps.intelligence.urls")),
+    path("ingestion/", include("apps.ingestion.urls")),
     path("streaming/health/",streaming_views.health),path("streaming/topics/",streaming_views.topics),
     path("execution/readiness/",execution_views.readiness),
     path("execution/diagnostics/",execution_views.diagnostics),

@@ -11,3 +11,4 @@ config/test_settings.py
 gateway/
 .env.*
 !.env.example
+ingestion_runner/
