@@ -226,3 +226,12 @@ def test_nothing_outside_the_app_imports_it():
             if pattern.search(path.read_text(encoding="utf-8", errors="ignore")):
                 offenders.append(rel)
     assert offenders == []
+
+
+def test_paths_without_a_trailing_slash_work_like_the_ui_calls_them(db, staff_client, runner_client):
+    heartbeat(runner_client)
+    assert staff_client.get("/api/v1/ingestion/status").status_code == 200
+    response = staff_client.post("/api/v1/ingestion/runs", data="{}", content_type="application/json",
+                                 HTTP_IDEMPOTENCY_KEY="no-slash")
+    assert response.status_code == 202
+    assert staff_client.get(f"/api/v1/ingestion/runs/{response.json()['data']['run']['id']}").status_code == 200
