@@ -838,7 +838,7 @@ test('uses the API and application base path contracts', async () => {
   await waitFor(() => expect(fetch).toHaveBeenCalled())
   expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/api/v1/')
   expect(appBasename()).toBe('/')
-  expect(normalizeBasename('/trading_eng_frontend/')).toBe('/trading_eng_frontend')
+  expect(normalizeBasename('/ai_trading_engine_frontend/')).toBe('/ai_trading_engine_frontend')
 })
 
 test('responsive navigation has an accessible mobile toggle', async () => {

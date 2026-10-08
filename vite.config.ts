@@ -9,7 +9,7 @@ function normalizeBase(value: string) {
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const defaultBase = mode === 'production' ? '/trading_eng_frontend/' : '/'
+  const defaultBase = mode === 'production' ? '/ai_trading_engine_frontend/' : '/'
   const configuredBase = process.env.VITE_APP_BASE_PATH || env.VITE_APP_BASE_PATH || defaultBase
   const base = mode === 'test' ? '/' : normalizeBase(configuredBase)
   return {

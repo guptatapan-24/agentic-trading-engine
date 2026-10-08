@@ -5,12 +5,12 @@ server {
   absolute_redirect off;
   root /usr/share/nginx/html;
   gzip on;
-  location = /trading_eng_frontend { return 301 /trading_eng_frontend/; }
-  location ~ ^(?:/trading_eng_frontend)?/healthz$ { access_log off; default_type text/plain; return 200 'ok'; }
-  location ~ ^(?:/trading_eng_frontend)?/runtime-config.js$ {
+  location = /ai_trading_engine_frontend { return 301 /ai_trading_engine_frontend/; }
+  location ~ ^(?:/ai_trading_engine_frontend)?/healthz$ { access_log off; default_type text/plain; return 200 'ok'; }
+  location ~ ^(?:/ai_trading_engine_frontend)?/runtime-config.js$ {
     try_files /runtime-config.js =404;
     add_header Cache-Control "no-store";
   }
-  location ~ ^/trading_eng_frontend/(.*)$ { try_files /$1 /index.html; }
+  location ~ ^/ai_trading_engine_frontend/(.*)$ { try_files /$1 /index.html; }
   location / { try_files $uri $uri/ /index.html; }
 }
