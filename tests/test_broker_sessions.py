@@ -768,8 +768,8 @@ def _http_scope(session_id, asset, token, extra_query=""):
 
 
 @override_settings(
-    APP_BASE_PATH="/trading_eng_backend",
-    PUBLIC_BASE_URL="https://qfsplatform.com/trading_eng_backend",
+    APP_BASE_PATH="/ai_trading_engine_backend",
+    PUBLIC_BASE_URL="https://qfsplatform.com/ai_trading_engine_backend",
 )
 def test_public_novnc_url_and_asgi_connect_page_use_exact_prefix_once(monkeypatch):
     from apps.broker_gateway import proxy, views
@@ -779,14 +779,14 @@ def test_public_novnc_url_and_asgi_connect_page_use_exact_prefix_once(monkeypatc
         f"/api/v1/broker-sessions/{session.pk}/",
         HTTP_HOST="qfsplatform.com",
         HTTP_X_FORWARDED_PROTO="https",
-        HTTP_X_FORWARDED_PREFIX="/trading_eng_backend",
+        HTTP_X_FORWARDED_PREFIX="/ai_trading_engine_backend",
     )
     public_url = views._public_novnc_url(request, session)
     expected_connect = (
-        f"https://qfsplatform.com/trading_eng_backend/api/v1/broker-sessions/{session.pk}/novnc/connect/"
+        f"https://qfsplatform.com/ai_trading_engine_backend/api/v1/broker-sessions/{session.pk}/novnc/connect/"
     )
     assert public_url.startswith(expected_connect + "#access_token=")
-    assert public_url.count("/trading_eng_backend") == 1
+    assert public_url.count("/ai_trading_engine_backend") == 1
 
     async def load(_):
         return session
@@ -812,13 +812,13 @@ def test_public_novnc_url_and_asgi_connect_page_use_exact_prefix_once(monkeypatc
         "type": "http",
         "method": "GET",
         "scheme": "https",
-        "path": f"/trading_eng_backend/api/v1/broker-sessions/{session.pk}/novnc/connect",
+        "path": f"/ai_trading_engine_backend/api/v1/broker-sessions/{session.pk}/novnc/connect",
         "query_string": b"",
         "headers": [(b"host", b"qfsplatform.com")],
     }
     preserved = asyncio.run(run(preserved_scope))
     page = preserved[-1]["body"].decode()
-    prefix = f"/trading_eng_backend/api/v1/broker-sessions/{session.pk}/novnc"
+    prefix = f"/ai_trading_engine_backend/api/v1/broker-sessions/{session.pk}/novnc"
     assert preserved[0]["status"] == 200
     assert f'"authorize": "{prefix}/authorize/"' in page
     assert f'"vnc": "{prefix}/vnc.html"' in page
@@ -832,14 +832,14 @@ def test_public_novnc_url_and_asgi_connect_page_use_exact_prefix_once(monkeypatc
     stripped_scope = {
         **preserved_scope,
         "path": f"/api/v1/broker-sessions/{session.pk}/novnc/connect",
-        "headers": [(b"host", b"qfsplatform.com"), (b"x-forwarded-prefix", b"/trading_eng_backend")],
+        "headers": [(b"host", b"qfsplatform.com"), (b"x-forwarded-prefix", b"/ai_trading_engine_backend")],
     }
     stripped = asyncio.run(run(stripped_scope))
     assert stripped[-1]["body"] == preserved[-1]["body"]
 
     websocket_scope = {
         "type": "websocket",
-        "path": f"/trading_eng_backend/api/v1/broker-sessions/{session.pk}/novnc/websockify",
+        "path": f"/ai_trading_engine_backend/api/v1/broker-sessions/{session.pk}/novnc/websockify",
         "query_string": b"",
         "headers": [],
     }

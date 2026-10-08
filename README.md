@@ -34,7 +34,7 @@ without copying mutable research files into the container.
 - The exact configured base path returns service, health, and System route metadata.
 - Both prefix-preserved requests and prefix-stripped requests with `X-Forwarded-Prefix` are supported.
 
-Set `APP_BASE_PATH=/trading_eng_backend` and `PUBLIC_BASE_URL=https://qfsplatform.com/trading_eng_backend` on QFS. APIs use the `{ok,data,error,meta}` envelope. Missing QCH or child-image configuration disables managed-session operations without failing `/healthz` or otherwise disabling the Backend.
+Set `APP_BASE_PATH=/ai_trading_engine_backend` and `PUBLIC_BASE_URL=https://qfsplatform.com/ai_trading_engine_backend` on QFS. APIs use the `{ok,data,error,meta}` envelope. Missing QCH or child-image configuration disables managed-session operations without failing `/healthz` or otherwise disabling the Backend.
 
 ## Managed IBKR sessions
 

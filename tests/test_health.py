@@ -36,19 +36,19 @@ def test_prefix_preserved_backend_health_api_and_dashboard_alias(client):
     import config.urls
 
     try:
-        with override_settings(APP_BASE_PATH="/trading_eng_backend"):
+        with override_settings(APP_BASE_PATH="/ai_trading_engine_backend"):
             importlib.reload(config.urls)
             clear_url_caches()
-            assert client.get("/trading_eng_backend/healthz").status_code == 200
-            assert client.get("/trading_eng_backend/api/v1/system/").status_code == 200
-            base = client.get("/trading_eng_backend")
+            assert client.get("/ai_trading_engine_backend/healthz").status_code == 200
+            assert client.get("/ai_trading_engine_backend/api/v1/system/").status_code == 200
+            base = client.get("/ai_trading_engine_backend")
             assert base.status_code == 200
-            assert base.json()["data"]["system"] == "/trading_eng_backend/api/v1/system/"
-            redirect = client.get("/trading_eng_backend/dashboard")
+            assert base.json()["data"]["system"] == "/ai_trading_engine_backend/api/v1/system/"
+            redirect = client.get("/ai_trading_engine_backend/dashboard")
             assert redirect.status_code == 302
-            assert redirect["Location"] == "/trading_eng_backend/api/v1/dashboard/summary/"
+            assert redirect["Location"] == "/ai_trading_engine_backend/api/v1/dashboard/summary/"
             # Prefix-stripped requests remain valid for QFS's alternate proxy mode.
-            assert client.get("/healthz", HTTP_X_FORWARDED_PREFIX="/trading_eng_backend").status_code == 200
+            assert client.get("/healthz", HTTP_X_FORWARDED_PREFIX="/ai_trading_engine_backend").status_code == 200
     finally:
         importlib.reload(config.urls)
         clear_url_caches()
