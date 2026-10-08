@@ -8,6 +8,7 @@ from tests.ingestion.helpers import TOKEN
 def ingestion_enabled(settings):
     settings.INGESTION_ENABLED = True
     settings.INGESTION_RUNNER_TOKEN = TOKEN
+    settings.INGESTION_REQUIRE_STAFF = True
     settings.INGESTION_HEARTBEAT_MAX_AGE_SECONDS = 30
     settings.INGESTION_LEASE_SECONDS = 120
     settings.INGESTION_MAX_ATTEMPTS = 3

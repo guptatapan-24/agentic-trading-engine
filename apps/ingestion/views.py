@@ -42,6 +42,8 @@ def enabled_required(view):
 def staff_required(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
+        if not getattr(settings, "INGESTION_REQUIRE_STAFF", True):
+            return view(request, *args, **kwargs)  # open deployment: same access model as the rest of the API
         user = getattr(request, "user", None)
         if not (user and user.is_authenticated):
             return _error(401, "AUTHENTICATION_REQUIRED", "Sign in as a staff user")
@@ -71,6 +73,11 @@ def _body(request):
     except ValueError:
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _actor(request):
+    user = getattr(request, "user", None)
+    return user.get_username() if user and user.is_authenticated else "operator"
 
 
 def handles_errors(view):
@@ -115,7 +122,7 @@ def runs(request):
     key = (request.headers.get("Idempotency-Key") or "").strip()
     if not key or len(key) > 150:
         return _error(400, "IDEMPOTENCY_KEY_REQUIRED", "A valid Idempotency-Key header is required")
-    run = services.request_run(request.user.get_username(), key, canonical_request_hash("ingestion.run.create", payload))
+    run = services.request_run(_actor(request), key, canonical_request_hash("ingestion.run.create", payload))
     return _json_response({"run": services.serialize_run(run)}, status=202)
 
 

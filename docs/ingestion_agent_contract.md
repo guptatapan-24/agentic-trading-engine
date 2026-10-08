@@ -13,6 +13,7 @@ Base path: `/api/v1/ingestion/`. Every response uses the repo envelope
 | Setting | Default | Meaning |
 |---|---|---|
 | `INGESTION_ENABLED` | `false` | When false, **every** endpoint (operator and runner) returns `503 INGESTION_DISABLED`. |
+| `INGESTION_REQUIRE_STAFF` | `true` | Staff login for operator endpoints. `.env.example` sets `false` for an open deployment. |
 | `INGESTION_RUNNER_TOKEN` | empty | Bearer token for runner endpoints. Empty rejects every runner request. |
 | `INGESTION_HEARTBEAT_MAX_AGE_SECONDS` | 30 | A heartbeat older than this means the runner is offline. |
 | `INGESTION_LEASE_SECONDS` | 120 | Lease granted on claim and renewed by events and heartbeats. |
@@ -21,7 +22,9 @@ Base path: `/api/v1/ingestion/`. Every response uses the repo envelope
 
 ## Authentication
 
-* **Operator endpoints**: Django session of an active staff user. `401 AUTHENTICATION_REQUIRED` when not signed in,
+* **Operator endpoints**: with `INGESTION_REQUIRE_STAFF=true` (the code default) a Django session of an active staff user.
+  With `INGESTION_REQUIRE_STAFF=false` (the `.env.example` value) they are open like the rest of the API; runner endpoints are unaffected.
+  Staff mode: `401 AUTHENTICATION_REQUIRED` when not signed in,
   `403 ADMIN_REQUIRED` for non-staff. POSTs are CSRF-protected like the other staff endpoints (the UI already sends
   the CSRF token).
 * **Runner endpoints**: `Authorization: Bearer <INGESTION_RUNNER_TOKEN>`, compared in constant time. Anything else is

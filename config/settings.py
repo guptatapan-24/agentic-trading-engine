@@ -605,6 +605,8 @@ INTELLIGENCE_REPLAY_COST_BPS = float(os.getenv("INTELLIGENCE_REPLAY_COST_BPS", "
 # The backend only records what the separate ingestion runner reports; it never touches the remote DB, TWS or Dropbox.
 INGESTION_ENABLED = os.getenv("INGESTION_ENABLED", "false").lower() == "true"
 INGESTION_RUNNER_TOKEN = os.getenv("INGESTION_RUNNER_TOKEN", "")  # empty rejects every runner request
+# True: operator endpoints need a signed-in staff user. False: open like the rest of the API (anyone who can reach the site).
+INGESTION_REQUIRE_STAFF = os.getenv("INGESTION_REQUIRE_STAFF", "true").lower() == "true"
 INGESTION_HEARTBEAT_MAX_AGE_SECONDS = int(os.getenv("INGESTION_HEARTBEAT_MAX_AGE_SECONDS", "30"))
 INGESTION_LEASE_SECONDS = int(os.getenv("INGESTION_LEASE_SECONDS", "120"))
 INGESTION_MAX_ATTEMPTS = int(os.getenv("INGESTION_MAX_ATTEMPTS", "3"))

@@ -103,3 +103,22 @@ def test_flag_defaults_to_off_in_settings_source():
     import pathlib
     source = (pathlib.Path(__file__).resolve().parents[2] / "config" / "settings.py").read_text(encoding="utf-8")
     assert 'os.getenv("INGESTION_ENABLED", "false")' in source
+
+
+def test_open_mode_lets_anyone_use_the_operator_endpoints_but_not_the_runner_ones(db, settings, anon_client, runner_client):
+    settings.INGESTION_REQUIRE_STAFF = False
+    heartbeat(runner_client)
+    assert anon_client.get(BASE + "status/").status_code == 200
+    assert anon_client.get(BASE + "runs/").status_code == 200
+    started = start_run(anon_client)
+    assert started.status_code == 202 and started.json()["data"]["run"]["requested_by"] == "operator"
+    # runner endpoints still need the bearer token, and the feature flag still applies
+    assert post(anon_client, "runner/heartbeat/", {"runner_id": "x"}).status_code == 401
+    settings.INGESTION_ENABLED = False
+    assert anon_client.get(BASE + "status/").status_code == 503
+
+
+def test_staff_is_required_by_default_in_code():
+    import pathlib
+    source = (pathlib.Path(__file__).resolve().parents[2] / "config" / "settings.py").read_text(encoding="utf-8")
+    assert 'os.getenv("INGESTION_REQUIRE_STAFF", "true")' in source
