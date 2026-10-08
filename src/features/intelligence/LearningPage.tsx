@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {ApiError, mutationOptions, request} from '../../api/client'
+import {mutationOptions, request} from '../../api/client'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {IntelligenceTabs} from './IntelligenceTabs'
 import {intelligenceQueries} from './queries'
@@ -55,7 +55,6 @@ export function LearningPage() {
   const lesson = useQuery(intelligenceQueries.lesson(lessonId))
   const performance = useQuery({...intelligenceQueries.performance(currency), enabled: view === 'Performance'})
   const calibration = useQuery({...intelligenceQueries.calibration(), enabled: view === 'Calibration'})
-  const denied = [digest.error, feed.error, lessons.error].some((e) => e instanceof ApiError && (e.status === 401 || e.status === 403))
 
   const lessonColumns = [
     {id: 'statement', header: 'Lesson', cell: (l: IntelligenceLesson) => <div className="primary-cell"><strong>{l.statement}</strong><span className="mono">{describePredicate(l.predicate)}</span></div>},
@@ -86,7 +85,6 @@ export function LearningPage() {
   return <>
     <PageHeader eyebrow="Intelligence" title="What the system has learned" description="Lessons and statistics kept in the database from your closed trades. Nothing is trained: a lesson is a tested statement, and it stays a hypothesis until it holds up over many trades." />
     <IntelligenceTabs />
-    {denied && <ErrorState title="Staff sign-in required" error={new Error('The intelligence API is staff-only.')} />}
     {digest.data && <TerminalPanel id="intelligence-learning-digest" title={`Last ${digest.data.window_days} days`}>
       <dl className="detail-list">
         <div><dt>Closed trades</dt><dd>{digest.data.closed_trades.total}{Object.entries(digest.data.closed_trades.per_currency).map(([code, e]) => ` · ${code}: n = ${e.n}, ${e.wins} winning`).join('')}</dd></div>

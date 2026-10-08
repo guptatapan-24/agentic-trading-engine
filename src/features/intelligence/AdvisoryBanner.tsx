@@ -4,7 +4,7 @@ import {StatusBadge} from '../../components/ui'
 import {intelligenceQueries} from './queries'
 
 /** Context from past trades shown before a strategy is created or changed. It never blocks anything and renders
- *  nothing when the intelligence API is unavailable or the user is not staff. */
+ *  nothing when the intelligence API is unavailable. */
 export function AdvisoryBanner({strategyKey, parameters, instrument = ''}: {strategyKey: string; parameters: Record<string, unknown>; instrument?: string}) {
   const advisory = useQuery(intelligenceQueries.advisoryPreview(strategyKey, parameters, instrument))
   // Advice must never get in the way: an unexpected payload simply renders nothing.

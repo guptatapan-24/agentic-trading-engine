@@ -1,6 +1,5 @@
 import {useMemo, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
-import {ApiError} from '../../api/client'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {intelligenceQueries} from './queries'
 import {Link} from 'react-router-dom'
@@ -52,7 +51,6 @@ export function EpisodesPage() {
     return [...byCurrency.entries()]
   }, [rows])
   const currencies = [...new Set(rows.map((row) => row.currency))].sort()
-  const denied = episodes.error instanceof ApiError && (episodes.error.status === 401 || episodes.error.status === 403)
 
   const columns = [
     {id: 'strategy', header: 'Strategy', cell: (row: IntelligenceEpisode) => <div className="primary-cell"><strong>{row.instance_name}</strong><span>{row.strategy_key} · v{row.strategy_version}</span></div>},
@@ -69,8 +67,7 @@ export function EpisodesPage() {
   return <>
     <PageHeader eyebrow="Intelligence" title="Trade episodes" description="Every round trip of every strategy, rebuilt from attributed fills. Advisory only: nothing here places or changes a trade." />
     <IntelligenceTabs />
-    {denied && <ErrorState title="Staff sign-in required" error={new Error('The intelligence API is staff-only. Sign in with a staff account to view trade episodes.')} />}
-    {episodes.isError && !denied && <ErrorState title="Could not load episodes" error={episodes.error} onRetry={() => void episodes.refetch()} />}
+    {episodes.isError && <ErrorState title="Could not load episodes" error={episodes.error} onRetry={() => void episodes.refetch()} />}
     {episodes.isLoading && <Skeleton lines={6} height={320} />}
     {episodes.isSuccess && <>
       <TerminalPanel id="intelligence-episodes-summary" title="Closed-trade summary (per currency)">

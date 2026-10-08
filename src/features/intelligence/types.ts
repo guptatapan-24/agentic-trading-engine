@@ -1,4 +1,4 @@
-// Intelligence layer API types (advisory-only backend module, staff-only endpoints).
+// Intelligence layer API types (advisory-only backend module).
 export type IntelligenceCircuitState = 'CLOSED' | 'OPEN'
 
 export interface IntelligenceHealth {

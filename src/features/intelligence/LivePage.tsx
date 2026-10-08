@@ -71,7 +71,6 @@ export function LivePage() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const rows = useMemo(() => open.data ?? [], [open.data])
   const activeId = selectedId ?? rows[0]?.id ?? null
-  const denied = open.error instanceof ApiError && (open.error.status === 401 || open.error.status === 403)
   const columns = [
     {id: 'strategy', header: 'Strategy', cell: (row: OpenEpisodeRow) => <div className="primary-cell"><strong>{row.instance_name}</strong><span>{row.instrument} · {row.direction.replace('_', ' ')}</span></div>},
     {id: 'mode', header: 'Mode', cell: (row: OpenEpisodeRow) => <StatusBadge status={row.execution_mode} />},
@@ -82,8 +81,7 @@ export function LivePage() {
   return <>
     <PageHeader eyebrow="Intelligence" title="Live trades" description="Deterministic monitoring of open trades from stored prices. No model is involved in the numbers or the alerts, and nothing here places or changes an order." />
     <IntelligenceTabs />
-    {denied && <ErrorState title="Staff sign-in required" error={new Error('The intelligence API is staff-only. Sign in with a staff account to view live trades.')} />}
-    {open.isError && !denied && <ErrorState title="Could not load live trades" error={open.error} onRetry={() => void open.refetch()} />}
+    {open.isError && <ErrorState title="Could not load live trades" error={open.error} onRetry={() => void open.refetch()} />}
     {open.isLoading && <Skeleton lines={5} height={260} />}
     {open.isSuccess && <>
       <TerminalPanel id="intelligence-live-list" title="Open trades">
