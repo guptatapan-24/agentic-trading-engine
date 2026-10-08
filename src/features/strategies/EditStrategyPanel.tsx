@@ -5,6 +5,7 @@ import {mutationOptions, request} from '../../api/client'
 import {queries} from '../../api/queries'
 import type {JsonRecord, StrategyInstance} from '../../api/types'
 import {ErrorState, TerminalPanel} from '../../components/ui'
+import {AdvisoryBanner} from '../intelligence/AdvisoryBanner'
 
 /** Fields the Backend PATCH accepts that also retire the running version.
  *
@@ -94,6 +95,7 @@ export function EditStrategyPanel({strategy}: {strategy: StrategyInstance}) {
       <label>Order policy<select aria-label="Strategy order policy" value={draft.orderPolicyId} onChange={(event) => setDraft((current) => ({...current, orderPolicyId: event.target.value}))}><option value="">Platform default</option>{(policies.data?.order_policies || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     </div>
     <div className="form-grid"><label>Parameters (JSON)<textarea className="parameter-editor" aria-label="Strategy parameters" spellCheck={false} rows={14} value={draft.parameters} onChange={(event) => setDraft((current) => ({...current, parameters: event.target.value}))} /></label></div>
+    {Boolean(payload?.parameters) && !error && <AdvisoryBanner strategyKey={strategy.definition_key} parameters={(payload?.parameters ?? {}) as Record<string, unknown>} instrument={strategy.symbol} />}
     {error && <div className="inline-warning"><div><strong>Cannot save yet</strong><p>{error}</p></div></div>}
     {material.length > 0 && <div className="inline-warning"><div><strong>This creates a new immutable version</strong><p>Changing {material.join(', ')} retires version {strategy.version} and resets warm-up to zero. {strategy.enabled ? 'This strategy is enabled, so it stops trading until warm-up completes again.' : 'The strategy is disabled, so it stays disabled.'}</p></div></div>}
     {invalid && <div className="inline-warning"><div><strong>Nothing to save</strong><p>{invalid}</p></div></div>}

@@ -1,12 +1,12 @@
 import {useState} from 'react'
-import {useQuery} from '@tanstack/react-query'
-import {ApiError} from '../../api/client'
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {ApiError, mutationOptions, request} from '../../api/client'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {IntelligenceTabs} from './IntelligenceTabs'
 import {intelligenceQueries} from './queries'
 import type {CalibrationRow, IntelligenceLesson, LearningEventRow, PerformanceRow} from './types'
 
-const VIEWS = ['Feed', 'Lessons', 'Performance', 'Calibration'] as const
+const VIEWS = ['Feed', 'Lessons', 'Performance', 'Calibration', 'Weekly', 'What-if'] as const
 type View = typeof VIEWS[number]
 
 const STATUS_TONE: Record<string, 'positive' | 'info' | 'warning' | 'critical' | 'neutral'> = {
@@ -41,6 +41,14 @@ export function LearningPage() {
   const [view, setView] = useState<View>('Feed')
   const [currency, setCurrency] = useState('')
   const [lessonId, setLessonId] = useState<number | null>(null)
+  const [strategyKey, setStrategyKey] = useState('')
+  const queryClient = useQueryClient()
+  const weekly = useQuery({...intelligenceQueries.weeklyReviews(), enabled: view === 'Weekly'})
+  const sweep = useQuery({...intelligenceQueries.optionsSweep(strategyKey.trim().toUpperCase()), enabled: view === 'What-if' && Boolean(strategyKey.trim())})
+  const requestWeekly = useMutation({
+    mutationFn: () => request<{status: string}>(`intelligence/strategies/${strategyKey.trim().toUpperCase()}/weekly-review/`, mutationOptions('POST', {}, true)),
+    onSuccess: () => queryClient.invalidateQueries({queryKey: ['intelligence', 'weekly']}),
+  })
   const digest = useQuery(intelligenceQueries.digest(7))
   const feed = useQuery({...intelligenceQueries.learningFeed(), enabled: view === 'Feed'})
   const lessons = useQuery({...intelligenceQueries.lessons(), enabled: view === 'Lessons'})
@@ -103,6 +111,28 @@ export function LearningPage() {
       {calibration.isError ? <ErrorState error={calibration.error} compact /> : <DataTable rows={calibration.data ?? []} columns={calibrationColumns} getRowKey={(r) => `${r.strategy_key}|${r.bin}`} caption="Calibration" emptyTitle="No calibration data" emptyDescription="Needs closed option trades with a recorded probability of profit." />}
       <small>Calibration needs many trades. Small bins are shown for transparency and never raise an alarm.</small>
     </TerminalPanel>)}
+    {view === 'Weekly' && <TerminalPanel id="intelligence-learning-weekly" title="Aggregated strategy reviews (hypotheses with test plans, never instructions)" actions={<div className="row-actions">
+      <input aria-label="Strategy key" placeholder="STRATEGY_KEY" value={strategyKey} onChange={(event) => setStrategyKey(event.target.value)} />
+      <button className="button-secondary" disabled={!strategyKey.trim() || requestWeekly.isPending} onClick={() => requestWeekly.mutate()}>{requestWeekly.isPending ? 'Queuing…' : 'Review now'}</button>
+    </div>}>
+      {requestWeekly.isSuccess && <small>Queued. It appears here when the model has answered.</small>}
+      {weekly.isLoading ? <Skeleton lines={4} /> : weekly.isError ? <ErrorState error={weekly.error} compact /> : (weekly.data ?? []).length === 0
+        ? <EmptyState title="No weekly reviews yet" description="They run once a week per strategy, and say 'insufficient data' until there are enough closed trades." />
+        : (weekly.data ?? []).map((row) => <article key={row.id} className="panel"><header className="row-actions"><strong>{row.strategy_key}</strong><StatusBadge status={row.is_fallback ? 'RULE-BASED' : row.verdict} tone={row.is_fallback ? 'warning' : 'neutral'} /><small>n = {row.sample_n} · {formatDateTime(row.created_at)}</small></header><p>{row.summary}</p></article>)}
+    </TerminalPanel>}
+    {view === 'What-if' && <TerminalPanel id="intelligence-learning-whatif" title="What if the entry gates had been tighter? (option trades, hypotheses only)" actions={<input aria-label="Strategy key" placeholder="STRATEGY_KEY" value={strategyKey} onChange={(event) => setStrategyKey(event.target.value)} />}>
+      {!strategyKey.trim() ? <EmptyState title="Enter a strategy key" description="For example RPS_OPTIONS_AUTO_SELECTOR." /> : sweep.isLoading ? <Skeleton lines={4} /> : sweep.isError ? <ErrorState error={sweep.error} compact /> : sweep.data && <>
+        <ul>{sweep.data.warnings.map((w) => <li key={w}><small>{w}</small></li>)}</ul>
+        <DataTable rows={sweep.data.results} getRowKey={(r) => `${r.filter}|${r.threshold}`} caption="Filter sweep" emptyTitle="Nothing to show" emptyDescription={`n = ${sweep.data.n_trades} option trades.`} columns={[
+          {id: 'f', header: 'Filter', cell: (r) => `${r.filter.replaceAll('_', ' ')} ${String(r.threshold)}`},
+          {id: 'k', header: 'Kept / removed', align: 'right' as const, className: 'mono', cell: (r) => `${r.n_kept} / ${r.n_removed}${r.too_few ? ' (too few)' : ''}`},
+          {id: 'm', header: 'Mean kept (bps)', align: 'right' as const, className: 'mono', cell: (r) => r.mean_kept_bps === null ? '—' : formatNumber(r.mean_kept_bps, 1)},
+          {id: 'd', header: 'Difference (bps)', align: 'right' as const, className: 'mono', cell: (r) => r.delta_bps === null ? '—' : formatNumber(r.delta_bps, 1)},
+          {id: 'c', header: 'Holds after correction', cell: (r) => r.holds_after_correction ? 'yes' : 'no'},
+        ]} />
+        <small>{sweep.data.comparisons} filter settings were compared; the more that are tried, the likelier one looks good by luck.</small>
+      </>}
+    </TerminalPanel>}
     <DetailDrawer open={lessonId !== null} title="Lesson" subtitle={lesson.data?.statement} onClose={() => setLessonId(null)}>
       {lesson.isLoading && <Skeleton lines={4} />}
       {lesson.isError && <ErrorState error={lesson.error} compact />}

@@ -1,6 +1,6 @@
 import {queryOptions} from '@tanstack/react-query'
-import {request, withQuery} from '../../api/client'
-import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport, IntelligenceLesson, LearningEventRow, PerformanceRow, CalibrationRow, LearningDigest} from './types'
+import {mutationOptions, request, withQuery} from '../../api/client'
+import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport, IntelligenceLesson, LearningEventRow, PerformanceRow, CalibrationRow, LearningDigest, PreTradeAdvisoryData, WeeklyReviewRow, CounterfactualSweep} from './types'
 
 // Kept separate from the trading queries so an intelligence failure can never affect them.
 export const intelligenceQueries = {
@@ -75,6 +75,25 @@ export const intelligenceQueries = {
   digest: (days = 7) => queryOptions({
     queryKey: ['intelligence', 'digest', days],
     queryFn: () => request<LearningDigest>(withQuery('intelligence/digest/', {days})),
+    retry: false,
+  }),
+  advisoryPreview: (strategyKey: string, parameters: Record<string, unknown>, instrument = '') => queryOptions({
+    queryKey: ['intelligence', 'advisory-preview', strategyKey, parameters, instrument],
+    queryFn: () => request<PreTradeAdvisoryData>('intelligence/advisories/preview/', mutationOptions('POST', {strategy_key: strategyKey, parameters, instrument})),
+    enabled: Boolean(strategyKey),
+    retry: false,
+    staleTime: 60_000,
+  }),
+  weeklyReviews: () => queryOptions({
+    queryKey: ['intelligence', 'weekly'],
+    queryFn: () => request<WeeklyReviewRow[]>('intelligence/reviews/?scope=WEEKLY&limit=50'),
+    retry: false,
+    refetchInterval: 120_000,
+  }),
+  optionsSweep: (strategyKey: string) => queryOptions({
+    queryKey: ['intelligence', 'options-sweep', strategyKey],
+    queryFn: () => request<CounterfactualSweep>(withQuery('intelligence/counterfactuals/options/', {strategy_key: strategyKey})),
+    enabled: Boolean(strategyKey),
     retry: false,
   }),
   episode: (id?: number | null) => queryOptions({

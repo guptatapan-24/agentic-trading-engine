@@ -252,3 +252,57 @@ export interface LearningDigest {
   open_suggestions: number
   notes: string[]
 }
+
+export interface AdvisoryLesson {
+  id: number
+  statement: string
+  status: LessonStatus
+  applies: 'yes' | 'maybe'
+  n: number
+}
+
+export interface PreTradeAdvisoryData {
+  id?: number
+  trigger: string
+  severity: 'INFO' | 'WARNING' | 'HIGH'
+  summary: string
+  lines: string[]
+  lessons: AdvisoryLesson[]
+  requires_ack: boolean
+  note: string
+}
+
+export interface WeeklyReviewRow {
+  id: number
+  strategy_key: string
+  verdict: string
+  summary: string
+  confidence: string | null
+  is_fallback: boolean
+  sample_n: number
+  model: string
+  created_at: string
+  strengths?: {description: string; evidence_refs: string[]}[]
+  lesson_proposals?: {statement: string; test_plan: string; evidence_refs: string[]}[]
+}
+
+export interface CounterfactualResult {
+  filter: string
+  parameter: string
+  threshold: number | string
+  n_kept: number
+  n_removed: number
+  mean_kept_bps: number | null
+  mean_removed_bps: number | null
+  delta_bps: number | null
+  holds_after_correction: boolean
+  too_few: boolean
+}
+
+export interface CounterfactualSweep {
+  strategy_key: string
+  n_trades: number
+  comparisons: number
+  warnings: string[]
+  results: CounterfactualResult[]
+}

@@ -3,6 +3,7 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {ArrowLeft, ArrowRight, Check, CircleCheck, ShieldCheck} from 'lucide-react'
 import {Link, useNavigate} from 'react-router-dom'
 import {mutationOptions, request} from '../../api/client'
+import {AdvisoryBanner} from '../intelligence/AdvisoryBanner'
 import {queries} from '../../api/queries'
 import type {ExecutionMode, InstrumentResolution, Scalar, StrategyDefinition, StrategyInstance} from '../../api/types'
 import {BrokerInstrumentSearch} from '../../components/BrokerInstrumentSearch'
@@ -102,6 +103,7 @@ export function CreateStrategyPage() {
       {step === 2 && <WizardParameters draft={draft} setDraft={setDraft} definition={definition} />}
       {step === 3 && <WizardExecution draft={draft} setDraft={setDraft} policies={policies.data} executionMode={executionMode} gatewayName={executionSession?.display_name} optionStrategy={isOptionDefinition} />}
       {step === 4 && <WizardReview draft={draft} definition={definition} resolution={resolution} portfolioName={portfolio?.name} executionMode={executionMode} gatewayName={executionSession?.display_name} />}
+      {step === 4 && draft.definitionKey && <AdvisoryBanner strategyKey={draft.definitionKey} parameters={draft.parameters} instrument={draft.ticker.trim().toUpperCase()} />}
       {step === 4 && <label className="field"><span>Intent note (optional)</span><textarea aria-label="Intent note" maxLength={500} value={draft.intentNote} onChange={(event) => setDraft({...draft, intentNote: event.target.value})} placeholder="Why are you running this? The intelligence layer keeps it with the run (plain text, never an instruction)." /></label>}
       {(validation || create.isError) && <ErrorState title={validation ? 'Complete this step' : 'Strategy validation failed'} error={validation ? new Error(validation) : create.error} compact />}
       <div className="wizard-footer">
