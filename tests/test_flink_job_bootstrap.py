@@ -9,6 +9,7 @@ import pytest
 
 from scripts.ensure_flink_jobs import (
     DEFAULT_REQUIRED_JOBS,
+    NON_ADDRESSABLE_CHECKPOINT_POINTER,
     SUPERSEDED_JOBS,
     BootstrapConfig,
     BootstrapError,
@@ -891,3 +892,146 @@ def test_streaming_cleanup_also_cancels_superseded_jobs(tmp_path):
         "stale-price-detection-v1",
         "market-pipeline-v1",
     }
+
+
+class FlinkRestFake:
+    """Serves the Flink REST endpoints the bootstrap reads, so the real
+    FlinkRestClient (including checkpoint parsing) runs against it."""
+
+    def __init__(self, jobs, checkpoints=None, exceptions=None):
+        self.jobs = {job_id: list(value) for job_id, value in jobs.items()}
+        self.checkpoints = checkpoints or {}
+        self.exceptions = exceptions or {}
+        self.cancel_requests = []
+
+    @staticmethod
+    def _response(payload, status=200):
+        class Response:
+            status_code = status
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return payload
+
+        return Response()
+
+    def get(self, url, timeout):
+        parts = url.split("flink-jobmanager:8081", 1)[1].strip("/").split("/")
+        if parts == ["jobs", "overview"]:
+            return self._response(
+                {
+                    "jobs": [
+                        {"jid": job_id, "name": name, "state": state}
+                        for job_id, (name, state) in self.jobs.items()
+                    ]
+                }
+            )
+        job_id = parts[1]
+        name, state = self.jobs[job_id]
+        if len(parts) == 2:
+            return self._response({"jid": job_id, "name": name, "state": state})
+        if parts[2] == "checkpoints":
+            path = self.checkpoints.get(job_id)
+            completed = (
+                None
+                if path is None
+                else {
+                    "id": 9,
+                    "status": "COMPLETED",
+                    "latest_ack_timestamp": 100,
+                    "external_path": path,
+                }
+            )
+            return self._response({"latest": {"completed": completed}, "history": []})
+        return self._response({"root-exception": self.exceptions.get(job_id)})
+
+    def patch(self, url, params, timeout):
+        job_id = url.rsplit("/", 1)[1]
+        self.cancel_requests.append(job_id)
+        self.jobs[job_id][1] = "CANCELED"
+        return self._response({})
+
+
+def test_non_addressable_checkpoint_pointer_is_reported_as_no_path():
+    job_id = "9" * 32
+    session = FlinkRestFake(
+        {job_id: ("market-normalization-v2", "CANCELED")},
+        checkpoints={job_id: NON_ADDRESSABLE_CHECKPOINT_POINTER},
+    )
+    client = FlinkRestClient("http://flink-jobmanager:8081", 3, session=session)
+
+    # Still a completed checkpoint (id and timestamp are kept), but not restorable.
+    assert client.latest_completed_checkpoint(job_id) == CompletedCheckpoint(9, "", 100)
+
+    session.checkpoints[job_id] = "file:///checkpoints/chk-9"
+    assert client.latest_completed_checkpoint(job_id) == CompletedCheckpoint(
+        9, "file:///checkpoints/chk-9", 100
+    )
+
+
+@pytest.mark.parametrize(
+    ("reported_path", "expected_restore"),
+    [
+        (NON_ADDRESSABLE_CHECKPOINT_POINTER, None),
+        ("file:///checkpoints/chk-9", "file:///checkpoints/chk-9"),
+    ],
+)
+def test_cancelled_job_is_resubmitted_once_and_restores_only_real_checkpoints(
+    tmp_path, reported_path, expected_restore
+):
+    config = config_for(tmp_path)
+    name = config.required_jobs[0]
+    old_id, new_id = "a" * 32, "b" * 32
+    session = FlinkRestFake(
+        {old_id: (name, "CANCELED")}, checkpoints={old_id: reported_path}
+    )
+    client = FlinkRestClient("http://flink-jobmanager:8081", 3, session=session)
+    submissions = []
+
+    def submit(_config, required_name, restore_path):
+        submissions.append((required_name, restore_path))
+        session.jobs[new_id] = [required_name, "RUNNING"]
+        return new_id
+
+    result = ensure_job(client, config, name, submit=submit, sleep=lambda _: None)
+
+    assert result == Job(new_id, name, "RUNNING")
+    assert submissions == [(name, expected_restore)]
+
+
+@pytest.mark.parametrize(
+    ("reported_path", "expected_restore"),
+    [
+        (NON_ADDRESSABLE_CHECKPOINT_POINTER, None),
+        ("file:///checkpoints/chk-9", "file:///checkpoints/chk-9"),
+    ],
+)
+def test_python_repair_resubmits_once_and_restores_only_real_checkpoints(
+    tmp_path, reported_path, expected_restore
+):
+    config = config_for(tmp_path)
+    name = config.required_jobs[0]
+    old_id, new_id = "c" * 32, "d" * 32
+    session = FlinkRestFake(
+        {old_id: (name, "RESTARTING")},
+        checkpoints={old_id: reported_path},
+        exceptions={
+            old_id: 'java.io.IOException: Cannot run program "python": error=2, '
+            "No such file or directory"
+        },
+    )
+    client = FlinkRestClient("http://flink-jobmanager:8081", 3, session=session)
+    submissions = []
+
+    def submit(_config, required_name, restore_path):
+        submissions.append((required_name, restore_path))
+        session.jobs[new_id] = [required_name, "RUNNING"]
+        return new_id
+
+    result = ensure_job(client, config, name, submit=submit, sleep=lambda _: None)
+
+    assert result == Job(new_id, name, "RUNNING")
+    assert session.cancel_requests == [old_id]
+    assert submissions == [(name, expected_restore)]

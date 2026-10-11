@@ -4,6 +4,7 @@ import signal
 import time
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from apps.core.db_outage import DbOutageBackoff
 from apps.event_bus.services import deterministic_invalid_event_error,route_dead_letter
 from apps.event_bus.models import StreamHealthMetric
 from apps.market_streams.services import consume_market_event
@@ -33,11 +34,17 @@ class Command(BaseCommand):
         def stop(*_args):
             nonlocal running;running=False
         signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+        # A database outage is waited out in this process (same uncommitted
+        # message, bounded backoff) instead of exiting for supervisord to respawn.
+        # --once keeps raising immediately.
+        outage=None if options["once"] else DbOutageBackoff("market-consumer",stop=lambda:not running)
+        def guarded(operation):
+            return operation() if outage is None else outage.run(operation)
         try:
             while running:
                 now=time.monotonic()
                 if now-last_heartbeat>=10:
-                    heartbeat();last_heartbeat=now
+                    guarded(heartbeat);last_heartbeat=now
                 message=consumer.poll(1)
                 if message is None:
                     if options["once"]:break
@@ -50,12 +57,12 @@ class Command(BaseCommand):
 
                     error_message = str(kafka_error)
 
-                    heartbeat(
+                    guarded(lambda: heartbeat(
                         "DEGRADED",
                         kafka_error_code=kafka_error.code(),
                         error=error_message[:255],
                         retryable=not kafka_error.fatal(),
-                    )
+                    ))
 
                     self.stderr.write(
                         self.style.WARNING(
@@ -76,7 +83,7 @@ class Command(BaseCommand):
                 dead_letter=None
                 try:
                     envelope=json.loads(message.value())
-                    consume_market_event("market-persistence-v2",envelope)
+                    guarded(lambda: consume_market_event("market-persistence-v2",envelope))
                 except Exception as exc:
                     processing_error=str(exc)
                     if not deterministic_invalid_event_error(exc):
@@ -89,13 +96,13 @@ class Command(BaseCommand):
                             error=str(exc)[:255],
                         )
                         raise
-                    dead_letter=route_dead_letter(message.topic(),envelope or {"raw":message.value().decode(errors="replace")},
-                        exc,"market-persistence-v2")
+                    dead_letter=guarded(lambda: route_dead_letter(message.topic(),envelope or {"raw":message.value().decode(errors="replace")},
+                        exc,"market-persistence-v2"))
                 consumer.commit(message=message,asynchronous=False)
-                StreamHealthMetric.objects.update_or_create(component="backend-market-consumer",metric="last_event",
+                guarded(lambda: StreamHealthMetric.objects.update_or_create(component="backend-market-consumer",metric="last_event",
                     defaults={"status":"DEGRADED" if processing_error else "HEALTHY","value":{"topic":message.topic(),
                         "partition":message.partition(),"offset":message.offset(),"processing_error":processing_error,
-                        "dead_letter_id":dead_letter.pk if dead_letter else None}})
+                        "dead_letter_id":dead_letter.pk if dead_letter else None}}))
                 if options["once"]:break
         except Exception as exc:
             failed=True;heartbeat("DEGRADED",error=str(exc)[:255]);raise

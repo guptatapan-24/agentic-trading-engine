@@ -3,6 +3,7 @@ import threading
 
 from django.core.management.base import BaseCommand
 
+from apps.core.db_outage import DbOutageBackoff
 from apps.market_data.realtime import FinnhubRealtimeWorker
 
 
@@ -17,4 +18,9 @@ class Command(BaseCommand):
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        FinnhubRealtimeWorker(stop_event=stop_event).run_forever()
+        # A database outage is waited out here with bounded backoff instead of
+        # exiting for supervisord to respawn. Each attempt builds a new worker, so
+        # state is exactly what a restarted process would start with.
+        DbOutageBackoff("finnhub-market-data", stop=stop_event.is_set).run(
+            lambda: FinnhubRealtimeWorker(stop_event=stop_event).run_forever()
+        )

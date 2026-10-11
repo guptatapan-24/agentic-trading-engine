@@ -72,6 +72,10 @@ TERMINAL_STATES = frozenset({"FAILED", "CANCELED", "FINISHED", "SUSPENDED"})
 RUNNING_STATE = "RUNNING"
 ADVISORY_LOCK_KEY = 0x464C494E4B4A4F42  # ASCII "FLINKJOB"
 JOB_ID_PATTERN = re.compile(r"\bJobID\s+([0-9a-fA-F]{32})\b")
+# What Flink's REST API reports as ``external_path`` for a checkpoint that was
+# never written to durable storage (no state.checkpoints.dir). It is not a path,
+# so passing it to ``flink run -s`` can only fail.
+NON_ADDRESSABLE_CHECKPOINT_POINTER = "<checkpoint-not-externally-addressable>"
 KAFKA_CONNECTOR_JAR = Path(
     "/opt/flink/lib/flink-sql-connector-kafka-3.3.0-1.20.jar"
 )
@@ -526,6 +530,11 @@ class FlinkRestClient:
         checkpoints = []
         for item in candidates:
             external_path = str(item.get("external_path") or "").strip()
+            if external_path == NON_ADDRESSABLE_CHECKPOINT_POINTER:
+                # Completed, but not restorable: report it as having no path so
+                # callers resubmit without ``-s`` instead of retrying a restore
+                # that always fails.
+                external_path = ""
             try:
                 checkpoint_id = int(item.get("id"))
                 completed_at = int(
