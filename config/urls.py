@@ -30,6 +30,7 @@ new_api = [
     path("broker-sessions/<uuid:session_id>/credentials/",broker_session_views.sessions,{"action":"credentials"}),
     path("broker-sessions/<uuid:session_id>/accounts/",broker_session_views.sessions,{"action":"accounts"}),
     path("dashboard/summary/",analytics_views.dashboard_summary),path("portfolios/series/",analytics_views.portfolio_series),
+    path("strategy-risk-profiles/",strategy_views.risk_profile_catalogue),
     path("strategy-definitions/",strategy_views.definitions),path("strategy-definitions/<str:key>/",strategy_views.definitions),
     path("strategy-instances/",strategy_views.instances),path("strategy-instances/<int:instance_id>/",strategy_views.instances),
     path("strategy-instances/<int:instance_id>/enable/",strategy_views.action,{"action_name":"enable"}),

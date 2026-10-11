@@ -70,6 +70,22 @@ def definitions(request, key=None):
     return response([_definition(x) for x in StrategyDefinition.objects.filter(enabled=True).order_by("name")])
 
 
+def _risk_profiles():
+    """The risk-profile module, only while one of its flags is on, so the legacy path never loads it."""
+    if getattr(settings,"RISK_PROFILING_ENABLED",False) or getattr(settings,"RISK_PROFILING_SHADOW",False):
+        from . import risk_profiles
+        return risk_profiles
+    return None
+
+
+def risk_profile_catalogue(request):
+    """Read-only presets and their resolved values; the frontend never duplicates them."""
+    invalid=method_guard(request,"GET")
+    if invalid:return invalid
+    from . import risk_profiles as profiles
+    return response(profiles.catalogue())
+
+
 def _strategy_queryset(detail=False):
     from apps.allocation.models import OrderIntentAttribution
     from apps.execution.models import Fill
@@ -547,12 +563,17 @@ def instances(request, instance_id=None, options_only=False):
             )
             risk=StrategyRiskPolicy.objects.get(pk=payload["risk_policy_id"]) if payload.get("risk_policy_id") else None
             order=OrderPolicy.objects.get(pk=payload["order_policy_id"]) if payload.get("order_policy_id") else None
+            profiles=_risk_profiles()
+            parameters_in,target_in=payload.get("parameters",{}),payload.get("target_configuration",{})
+            profiled=bool(profiles and profiles.applies_to(payload["definition_key"]))
+            if profiled:parameters_in,target_in=profiles.prepare_create(payload)
             item,qualification=create_instance(name=payload["name"],definition_key=payload["definition_key"],portfolio=portfolio,
-                timeframe=payload["timeframe"],parameters=payload.get("parameters",{}),target_configuration=payload.get("target_configuration",{}),
+                timeframe=payload["timeframe"],parameters=parameters_in,target_configuration=target_in,
                 instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),risk_policy=risk,order_policy=order,
                 execution_mode=payload.get("execution_mode"),exchange=payload.get("exchange","SMART"),
                 currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
                 asset_class=payload.get("asset_class","STK"))
+            if profiles and not profiled:profiles.log_shadow(payload["definition_key"],item.parameters,payload.get("risk_profile"))
             _intelligence_intent_note(item,payload)
             activate_requested=payload.get("activate",False)
             if activate_requested:
@@ -595,6 +616,8 @@ def instances(request, instance_id=None, options_only=False):
             if payload.get("instrument_id") or payload.get("ticker"):
                 changes["instrument"]=resolve_instrument(instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),
                     exchange=payload.get("exchange","SMART"),currency=payload.get("currency","USD"),qualify=False)[0]
+            profiles=_risk_profiles()
+            if profiles:profiles.apply_to_changes(item,payload,changes)
             updated=update_instance(item,changes)
             row=_instance(_get(updated.pk),True)
             advisory=_intelligence_advisory(updated,"CHANGE") if ("parameters" in changes or "definition" in changes) else None

@@ -510,6 +510,12 @@ CELERY_TASK_ROUTES = {
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
+# Risk profiling (apps/strategies/risk_profiles.py). Off: the legacy parameter
+# flow runs unchanged. On: option strategies take only `risk_profile` and the
+# server resolves every parameter. SHADOW (only while ENABLED is off) logs how a
+# profile would differ from the parameters actually saved; it is never applied.
+RISK_PROFILING_ENABLED = os.getenv("RISK_PROFILING_ENABLED", "false").lower() == "true"
+RISK_PROFILING_SHADOW = os.getenv("RISK_PROFILING_SHADOW", "false").lower() == "true"
 # Pre-trade risk evaluation for option orders. False removes the risk engine
 # for options: no policy limits, no exposure or notional caps, no capital
 # reservation, and no available-position check -- the last of which rejects the
