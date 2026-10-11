@@ -21,6 +21,7 @@ import type {
   RebalancePolicy,
   RebalanceRun,
   ReconciliationSummary,
+  RiskProfileCatalogue,
   RiskSummary,
   StrategyChartData,
   StrategyLedgerRow,
@@ -168,6 +169,12 @@ export const queries = {
     staleTime: 5 * 60_000,
     refetchOnMount: 'always',
     refetchInterval: (query) => query.state.data?.length === 0 ? 5_000 : false,
+  }),
+  riskProfiles: () => queryOptions({
+    queryKey: ['strategy-risk-profiles'],
+    queryFn: () => request<RiskProfileCatalogue>('strategy-risk-profiles/'),
+    staleTime: 60_000,
+    retry: false,
   }),
   strategyPolicies: () => queryOptions({
     queryKey: ['strategy-policies'],

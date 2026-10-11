@@ -5,6 +5,7 @@ import {mutationOptions, request} from '../../api/client'
 import {queries} from '../../api/queries'
 import type {JsonRecord, StrategyInstance} from '../../api/types'
 import {ErrorState, TerminalPanel} from '../../components/ui'
+import {RiskProfileSelector} from '../../components/RiskProfileSelector'
 import {AdvisoryBanner} from '../intelligence/AdvisoryBanner'
 
 /** Fields the Backend PATCH accepts that also retire the running version.
@@ -60,13 +61,20 @@ export function EditStrategyPanel({strategy}: {strategy: StrategyInstance}) {
   const [invalid, setInvalid] = useState<string | null>(null)
   const definitions = useQuery(queries.strategyDefinitions())
   const policies = useQuery(queries.strategyPolicies())
+  const riskProfiles = useQuery(queries.riskProfiles())
   const definition = (definitions.data || []).find((item) => item.key === strategy.definition_key)
   const timeframes = definition?.supported_timeframes || [strategy.timeframe]
 
+  // Only a strategy saved with a risk profile edits it here; every other strategy keeps the JSON editor.
+  const currentProfile = typeof strategy.target_configuration?.risk_profile === 'string' ? strategy.target_configuration.risk_profile : ''
+  const catalogue = currentProfile && riskProfiles.data?.enabled && riskProfiles.data.definition_keys.includes(strategy.definition_key) ? riskProfiles.data : null
+  const [riskProfile, setRiskProfile] = useState(currentProfile)
+  const profileChanged = Boolean(catalogue) && riskProfile !== currentProfile
+
   const built = useMemo(() => buildStrategyPatch(strategy, draft), [strategy, draft])
   const error = 'error' in built ? built.error : null
-  const payload = 'error' in built ? null : built.payload
-  const material = 'error' in built ? [] : built.material
+  const payload = 'error' in built ? null : profileChanged ? {...built.payload, risk_profile: riskProfile} : built.payload
+  const material = 'error' in built ? [] : profileChanged ? [...built.material, 'risk_profile'] : built.material
   const changed = payload !== null && Object.keys(payload).length > 0
 
   const update = useMutation({
@@ -94,7 +102,9 @@ export function EditStrategyPanel({strategy}: {strategy: StrategyInstance}) {
       <label>Risk policy<select aria-label="Strategy risk policy" value={draft.riskPolicyId} onChange={(event) => setDraft((current) => ({...current, riskPolicyId: event.target.value}))}><option value="">Platform default</option>{(policies.data?.risk_policies || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label>Order policy<select aria-label="Strategy order policy" value={draft.orderPolicyId} onChange={(event) => setDraft((current) => ({...current, orderPolicyId: event.target.value}))}><option value="">Platform default</option>{(policies.data?.order_policies || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     </div>
-    <div className="form-grid"><label>Parameters (JSON)<textarea className="parameter-editor" aria-label="Strategy parameters" spellCheck={false} rows={14} value={draft.parameters} onChange={(event) => setDraft((current) => ({...current, parameters: event.target.value}))} /></label></div>
+    {catalogue
+      ? <RiskProfileSelector catalogue={catalogue} value={riskProfile} onChange={setRiskProfile} disabled={update.isPending} />
+      : <div className="form-grid"><label>Parameters (JSON)<textarea className="parameter-editor" aria-label="Strategy parameters" spellCheck={false} rows={14} value={draft.parameters} onChange={(event) => setDraft((current) => ({...current, parameters: event.target.value}))} /></label></div>}
     {Boolean(payload?.parameters) && !error && <AdvisoryBanner strategyKey={strategy.definition_key} parameters={(payload?.parameters ?? {}) as Record<string, unknown>} instrument={strategy.symbol} />}
     {error && <div className="inline-warning"><div><strong>Cannot save yet</strong><p>{error}</p></div></div>}
     {material.length > 0 && <div className="inline-warning"><div><strong>This creates a new immutable version</strong><p>Changing {material.join(', ')} retires version {strategy.version} and resets warm-up to zero. {strategy.enabled ? 'This strategy is enabled, so it stops trading until warm-up completes again.' : 'The strategy is disabled, so it stays disabled.'}</p></div></div>}
@@ -102,7 +112,7 @@ export function EditStrategyPanel({strategy}: {strategy: StrategyInstance}) {
     {update.isError && <ErrorState title="Update rejected by the Backend" error={update.error} compact />}
     {update.isSuccess && !changed && <div className="inline-success"><strong>Saved</strong><p>The Backend accepted the change and returned version {strategy.version}.</p></div>}
     <div className="system-actions">
-      <button className="button-secondary" type="button" disabled={update.isPending} onClick={() => {setDraft(toDraft(strategy)); setInvalid(null)}}><RotateCcw />Reset</button>
+      <button className="button-secondary" type="button" disabled={update.isPending} onClick={() => {setDraft(toDraft(strategy)); setRiskProfile(currentProfile); setInvalid(null)}}><RotateCcw />Reset</button>
       <button
         className="button-primary"
         type="button"

@@ -419,6 +419,16 @@ export interface InputRequirement {
   active?: boolean
 }
 
+/** Read-only risk profiles from `GET strategy-risk-profiles/`. The Backend owns every number. */
+export interface RiskProfileCatalogue {
+  enabled: boolean
+  default_profile: string
+  profile_names: string[]
+  definition_keys: string[]
+  summary_fields: {key: string; label: string; type: string}[]
+  profiles: Record<string, {summary: Record<string, Scalar>; parameters: Record<string, Scalar>}>
+}
+
 export interface StrategyDefinition {
   id: number
   key: string
