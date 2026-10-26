@@ -25,13 +25,17 @@ NUMERIC = {
     "opt.iv_percentile", "opt.size_multiplier", "opt.realized_fraction_of_max_profit",
     "opt.realized_fraction_of_max_loss", "opt.credit_capture", "opt.round_trip_cost_over_credit",
     "opt.entry_fill_spread_seconds", "opt.structure_legs", "entry.close",
+    # outside context and operator behaviour (Phase 10 / 8, metrics_version 3); absent = not measurable
+    "ctx.high_impact_events_in_hold", "ctx.days_to_central_bank_at_entry", "ctx.news_count_24h_before_entry", "ctx.news_burst_zscore",
+    "operator.hours_since_last_change_before_entry", "operator.changes_during_hold", "operator.manual_orders_during_hold",
 }
 TEXT = {
     "exit.reason", "exit.subtype", "exec.entry_order_type", "exec.entry_origin", "sizing.binding_constraint",
     "opt.selected_strategy", "opt.decision_band", "time.entry_bucket", "time.exit_bucket", "time.entry_weekday",
-    "asset_family",
+    "asset_family", "selection.risk_profile",
 }
-BOOL = {"opt.snapshot_linked", "outcome.is_closed"}
+BOOL = {"opt.snapshot_linked", "outcome.is_closed", "ctx.available", "ctx.event_in_hold", "ctx.macro_release_in_hold",
+        "ctx.central_bank_in_hold", "ctx.earnings_within_dte", "operator.profile_changed_during_hold"}
 # Indicator values captured at the entry/exit decision: entry.<indicator>, entry.prev.<indicator>, exit.<indicator>
 PATTERNS = ("entry.prev.", "entry.", "exit.")
 FORBIDDEN_MONEY = {

@@ -497,11 +497,12 @@ def _intelligence_advisory(instance,trigger):
         return None
 
 
-def _intelligence_intent_note(instance,payload):
-    """Additive: keep the operator's optional free-text intent for the advisory layer. Never raises."""
+def _intelligence_intent_note(instance,payload,trigger="CREATE",request=None):
+    """Additive: hand the operator's request (selections, optional note) to the intelligence journal. Never raises."""
     try:
-        from apps.intelligence.services.capture import attach_intent_note
-        attach_intent_note(instance,payload.get("intent_note") if isinstance(payload,dict) else None)
+        from apps.intelligence.services.capture import record_request
+        record_request(instance,payload,trigger,actor=_request_actor(request) if request is not None else None,
+            idempotency_key=request.headers.get("Idempotency-Key") if request is not None else None)
     except Exception:
         pass
 
@@ -574,7 +575,7 @@ def instances(request, instance_id=None, options_only=False):
                 currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
                 asset_class=payload.get("asset_class","STK"))
             if profiles and not profiled:profiles.log_shadow(payload["definition_key"],item.parameters,payload.get("risk_profile"))
-            _intelligence_intent_note(item,payload)
+            _intelligence_intent_note(item,payload,"CREATE",request)
             activate_requested=payload.get("activate",False)
             if activate_requested:
                 request_key=request.headers.get("Idempotency-Key") or str(uuid.uuid4())
@@ -619,6 +620,7 @@ def instances(request, instance_id=None, options_only=False):
             profiles=_risk_profiles()
             if profiles:profiles.apply_to_changes(item,payload,changes)
             updated=update_instance(item,changes)
+            _intelligence_intent_note(updated,payload,"CHANGE",request)
             row=_instance(_get(updated.pk),True)
             advisory=_intelligence_advisory(updated,"CHANGE") if ("parameters" in changes or "definition" in changes) else None
             if advisory:row["advisory"]=advisory
@@ -664,7 +666,7 @@ def action(request, instance_id, action_name):
                 operation.attempt_count+=1;operation.completed_at=None
                 operation.save(update_fields=["status","last_error","retryable","attempt_count","completed_at"])
         if action_name=="enable":
-            _intelligence_intent_note(item,payload)
+            _intelligence_intent_note(item,payload,"ACTIVATION",request)
             item=enable_instance(item,action=operation)
             operation.refresh_from_db()
             row=_instance(_get(item.pk),True)

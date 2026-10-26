@@ -438,7 +438,7 @@ def test_report_for_the_nifty_condor_has_every_section_and_renders_markdown():
         strengths=[], suggestions=[], summary="The trade made 829 INR net.")))
     data = report.build_report(TradeEpisode.objects.get())
     ids = [s["id"] for s in data["sections"]]
-    assert ids == ["header", "parameters", "timeline", "predicted-vs-actual", "why", "mistakes", "suggestions", "learned", "provenance"]
+    assert ids == ["header", "selection", "parameters", "inputs", "context", "timeline", "predicted-vs-actual", "why", "mistakes", "suggestions", "playbook", "learned", "provenance"]
     md = report.to_markdown(data)
     assert "# NIFTY net credit trade report" in md and "RPS vs threshold: margin +1" in md and "TQS vs threshold: margin +3" in md
     assert "WATCH" in md and "Probability of profit" in md and "calibration needs many trades" in md
@@ -470,7 +470,7 @@ def test_report_for_an_aapl_stock_trade_lists_suggestions_with_decision_links():
     markdown = client.get(f"/api/v1/intelligence/episodes/{episode.pk}/report/?format=markdown")
     assert markdown.status_code == 200 and markdown["Content-Type"].startswith("text/markdown")
     assert "## Parameters used" in markdown.content.decode() and "| fast_window | 20 |" in markdown.content.decode()
-    assert client.get(f"/api/v1/intelligence/episodes/{episode.pk}/report/?format=pdf").status_code == 400
+    assert client.get(f"/api/v1/intelligence/episodes/{episode.pk}/report/?format=xml").status_code == 400
     assert client.get("/api/v1/intelligence/episodes/99999/report/").status_code == 404
 
 

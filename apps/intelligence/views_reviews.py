@@ -10,6 +10,7 @@ from apps.core.views import method_guard, response
 from . import conf
 from .api_utils import error, json_body, run_idempotent, staff_required
 from .models import LlmRunLog, ReviewFeedback, Suggestion, TradeEpisode, TradeReview
+from .services import journal
 from .services import suggestions as suggestion_service
 
 MAX_LIMIT = 200
@@ -29,7 +30,7 @@ def suggestion_row(item):
         "evidence_needed": item.evidence_needed, "evidence_refs": item.evidence_refs,
         "is_hypothesis": item.is_hypothesis, "status": item.status, "decided_by": item.decided_by,
         "decided_at": item.decided_at, "decision_reason": item.decision_reason,
-        "applied_version_id": item.applied_version_id, "created_at": item.created_at,
+        "applied_version_id": item.applied_version_id, "created_at": item.created_at, "experiment": item.experiment,
     }
 
 
@@ -185,6 +186,12 @@ def suggestion_action(request, suggestion_id, action):
             item = suggestion_service.reject(suggestion_id, actor, str(payload.get("reason", "")))
         else:
             item = suggestion_service.acknowledge(suggestion_id, actor, str(payload.get("reason", "")))
+        journal.record(
+            journal.OperatorEvent.Type.SUGGESTION_DECISION, instance_id=item.instance_id, actor=actor,
+            identity={"strategy_key": item.strategy_key, "instance_name": item.instance_name},
+            payload={"decision": action, "suggestion_id": item.pk, "status": item.status, "kind": item.kind,
+                     "parameter_key": item.parameter_key, "reason": str(payload.get("reason", ""))[:300]},
+            idempotency_key=f"suggestion-decision:{item.pk}:{action}:{item.decided_at.isoformat() if item.decided_at else ''}")
         return 200, suggestion_row(item)
 
     return run_idempotent(request, f"suggestion-{action}:{suggestion_id}", {"id": suggestion_id, **payload}, handler)
@@ -206,7 +213,13 @@ def review_feedback(request, review_id):
     actor = _actor(request)
 
     def handler():
-        ReviewFeedback.objects.create(review_id=review_id, rating=rating, comment=comment, created_by=actor)
+        row = ReviewFeedback.objects.create(review_id=review_id, rating=rating, comment=comment, created_by=actor)
+        review = TradeReview.objects.filter(pk=review_id).first()
+        journal.record(
+            journal.OperatorEvent.Type.REVIEW_FEEDBACK, instance_id=getattr(review, "instance_id", None), actor=actor,
+            identity={"instance_name": getattr(review, "instance_name", "")},
+            payload={"review_id": review_id, "rating": rating, "comment": comment},
+            idempotency_key=f"review-feedback:{row.pk}")
         return 201, {"review_id": review_id, "rating": rating}
 
     return run_idempotent(request, f"review-feedback:{review_id}", {"rating": rating, "comment": comment}, handler)

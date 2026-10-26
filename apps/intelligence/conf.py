@@ -37,3 +37,18 @@ def reviews_enabled():
 
 def rereview_pnl_delta_pct():
     return float(getattr(settings, "INTELLIGENCE_REREVIEW_PNL_DELTA_PCT", 20))
+
+
+def session_records_enabled():
+    """Phase 9 session records and the daily report. Separate from `enabled()` so it can be switched off alone."""
+    return enabled() and bool(getattr(settings, "INTELLIGENCE_SESSION_RECORD_ENABLED", False))
+
+
+def context_enabled():
+    """Phase 10 outside context (calendars, news, announcements). Separate from `enabled()` so it can be switched off alone."""
+    return enabled() and bool(getattr(settings, "INTELLIGENCE_CONTEXT_ENABLED", False))
+
+
+def context_sources():
+    raw = str(getattr(settings, "INTELLIGENCE_CONTEXT_SOURCES", "") or "")
+    return [part.strip().lower() for part in raw.split(",") if part.strip()]

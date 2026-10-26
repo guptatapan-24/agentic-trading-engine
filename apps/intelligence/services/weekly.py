@@ -78,7 +78,7 @@ def build_facts(strategy_key, now=None, days=7):
         entry["n"] += 1
         entry["wins"] += 1 if ep.net_pnl > 0 else 0
     flatten(per_currency, "window.per_currency", facts)
-    for index, row in enumerate(PerformanceStat.objects.filter(strategy_key=strategy_key, regime="", structure="", mode="")
+    for index, row in enumerate(PerformanceStat.objects.filter(strategy_key=strategy_key, regime="", structure="", mode="", risk_profile="", context="")
                                 .order_by("strategy_version", "instrument", "currency")[:12]):
         base = f"stats[{index}]"
         facts.update({f"{base}.currency": row.currency, f"{base}.n": row.n, f"{base}.wins": row.wins,

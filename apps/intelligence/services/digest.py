@@ -34,6 +34,8 @@ def build_digest(days=1, now=None):
             "by_status": status_counts,
         },
         "stat_shifts": by_type.get("STAT_SHIFT", []),
+        "change_points": by_type.get("CHANGE_POINT", []),
+        "experiments_waiting": Suggestion.objects.filter(kind="EXPERIMENT", status=Suggestion.Status.PROPOSED).count(),
         "calibration_shifts": by_type.get("CALIBRATION_SHIFT", []),
         "suggestion_outcomes": by_type.get("SUGGESTION_RESOLVED", []),
         "open_suggestions": Suggestion.objects.filter(status=Suggestion.Status.PROPOSED).count(),
@@ -62,6 +64,8 @@ def to_text(digest):
     for kind in ("stat_shifts", "calibration_shifts", "suggestion_outcomes"):
         for item in digest[kind]:
             lines.append(f"  {kind[:-1].replace('_', ' ')}: {item}")
-    lines.append(f"Open suggestions awaiting a decision: {digest['open_suggestions']}")
+    for item in digest["change_points"]:
+        lines.append(f"  change point: {item.get('strategy_key')} {item.get('metric')} {item.get('status')} (n = {item.get('n')})")
+    lines.append(f"Open suggestions awaiting a decision: {digest['open_suggestions']} (of which experiments: {digest['experiments_waiting']})")
     lines += [f"Note: {n}" for n in digest["notes"]]
     return "\n".join(lines)

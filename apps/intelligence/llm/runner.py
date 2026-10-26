@@ -63,8 +63,13 @@ def run_llm(*, client, scope, idempotency_key, system, user, schema, model, prom
     try:
         result = client.generate_json(system, user, schema, model)
     except LlmMalformedResponse as exc:
+        spent = {}
+        if exc.usage is not None:  # a failed call still cost money: keep the budget guard honest
+            spent = dict(input_tokens=exc.usage.input_tokens, output_tokens=exc.usage.output_tokens,
+                         thinking_tokens=exc.usage.thinking_tokens,
+                         cost_usd=exc.cost_usd if exc.cost_usd is not None else cost_usd(model, exc.usage))
         return finish(LlmRunLog.Status.SCHEMA_INVALID, raw_response=exc.raw_text[:20000],
-                      validation_errors=["MALFORMED_JSON"])
+                      validation_errors=["MALFORMED_JSON"], **spent)
     except LlmTimeout as exc:
         return finish(LlmRunLog.Status.TIMEOUT, validation_errors=[str(exc)[:300]])
     except LlmCircuitOpen as exc:
@@ -74,8 +79,9 @@ def run_llm(*, client, scope, idempotency_key, system, user, schema, model, prom
     except Exception as exc:  # never let an unexpected client bug escape into callers
         return finish(LlmRunLog.Status.ERROR, validation_errors=[f"UNEXPECTED: {exc}"[:300]])
     usage = result.usage
+    reported = getattr(result, "cost_usd", None)  # the gateway's own figure beats our price table
     common = dict(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                  thinking_tokens=usage.thinking_tokens, cost_usd=cost_usd(model, usage),
+                  thinking_tokens=usage.thinking_tokens, cost_usd=reported if reported is not None else cost_usd(model, usage),
                   latency_ms=result.latency_ms, raw_response=(result.raw_text or "")[:20000])
     errors = validate_against_schema(result.parsed, schema)
     if errors:

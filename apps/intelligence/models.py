@@ -302,6 +302,8 @@ class Suggestion(models.Model):
     evidence_needed = models.TextField(blank=True)
     evidence_refs = models.JSONField(default=list)
     is_hypothesis = models.BooleanField(default=True)
+    # Phase 11 playbook item (kind EXPERIMENT): predicate, metric to watch, min n, stop rule, history check, tracking state
+    experiment = models.JSONField(null=True, blank=True)
     status = models.CharField(max_length=14, choices=Status.choices, default=Status.PROPOSED)
     decided_by = models.CharField(max_length=150, blank=True)
     decided_at = models.DateTimeField(null=True, blank=True)
@@ -358,6 +360,8 @@ class RunConfigSnapshot(models.Model):
     regime_at_activation = models.JSONField(default=dict)
     advisory_shown = models.JSONField(null=True, blank=True)  # filled in Phase 6
     intent_note = models.CharField(max_length=500, blank=True)  # untrusted operator text (R8)
+    # Phase 8: what the operator chose for this version (ticker, strategy, timeframe, risk profile and what it sets, ...)
+    selection = models.JSONField(default=dict, blank=True)
     activation_log = models.JSONField(default=list)
     idempotency_key = models.CharField(max_length=190, unique=True)
     captured_at = models.DateTimeField(auto_now_add=True)
@@ -437,6 +441,8 @@ class Lesson(models.Model):
     n_forward = models.PositiveIntegerField(default=0)
     forward_alpha = models.FloatField(default=1.0)
     forward_beta = models.FloatField(default=1.0)
+    p_value = models.FloatField(null=True, blank=True)       # one-sided permutation p-value in the expected direction
+    q_value = models.FloatField(null=True, blank=True)       # Benjamini-Hochberg adjusted p across live lessons (Phase 11)
     effect_size = models.FloatField(null=True, blank=True)   # mean outcome (matching) minus mean outcome (others)
     effect_ci_low = models.FloatField(null=True, blank=True)
     effect_ci_high = models.FloatField(null=True, blank=True)
@@ -482,9 +488,14 @@ class PerformanceStat(models.Model):
     regime = models.CharField(max_length=24, blank=True)
     structure = models.CharField(max_length=48, blank=True)
     mode = models.CharField(max_length=16, blank=True)
+    risk_profile = models.CharField(max_length=24, blank=True)  # Phase 11: CONSERVATIVE / NEUTRAL / AGGRESSIVE, "" = all
+    context = models.CharField(max_length=24, blank=True)       # Phase 11: EVENT_IN_HOLD / NO_EVENT / NO_CONTEXT, "" = all
     currency = models.CharField(max_length=8)
     n = models.PositiveIntegerField(default=0)
     wins = models.PositiveIntegerField(default=0)
+    shrunk_mean_bps = models.FloatField(null=True, blank=True)  # empirical-Bayes partial pooling across slices of the same kind
+    shrunk_sd_bps = models.FloatField(null=True, blank=True)
+    shrinkage = models.FloatField(null=True, blank=True)        # weight kept on this slice's own mean (1 = no pooling)
     mean_return_bps = models.FloatField(null=True, blank=True)
     ci_low = models.FloatField(null=True, blank=True)
     ci_high = models.FloatField(null=True, blank=True)
@@ -494,7 +505,7 @@ class PerformanceStat(models.Model):
     class Meta:
         db_table = "intel_performance_stat"
         constraints = [models.UniqueConstraint(
-            fields=["strategy_key", "strategy_version", "instrument", "regime", "structure", "mode", "currency"],
+            fields=["strategy_key", "strategy_version", "instrument", "regime", "structure", "mode", "risk_profile", "context", "currency"],
             name="intel_perf_dims_uniq")]
 
 
@@ -523,6 +534,7 @@ class LearningEvent(models.Model):
         STAT_SHIFT = "STAT_SHIFT"
         CALIBRATION_SHIFT = "CALIBRATION_SHIFT"
         SUGGESTION_RESOLVED = "SUGGESTION_RESOLVED"
+        CHANGE_POINT = "CHANGE_POINT"
 
     type = models.CharField(max_length=24, choices=Type.choices)
     episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, null=True, blank=True, related_name="learning_events")
@@ -595,3 +607,253 @@ class PreTradeAdvisory(models.Model):
     class Meta:
         db_table = "intel_pre_trade_advisory"
         indexes = [models.Index(fields=["instance_id", "-created_at"], name="intel_adv_instance_idx")]
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 8: operator journal and frozen report artifacts.
+# ---------------------------------------------------------------------------------------------------
+class OperatorEvent(models.Model):
+    """Append-only journal of what the operator chose and did (R17). Engine references are soft (R12). `actor` is
+    "UNKNOWN" when the engine endpoint carried no identity: the engine has no app-layer auth, and we never invent one."""
+
+    class Type(models.TextChoices):
+        INSTANCE_CREATED = "INSTANCE_CREATED"
+        INSTANCE_UPDATED = "INSTANCE_UPDATED"
+        INSTANCE_ACTION = "INSTANCE_ACTION"  # enable / disable / flatten / ... (StrategyAction)
+        REQUEST = "REQUEST"  # what the create / change request contained
+        NOTE = "NOTE"
+        MANUAL_ORDER = "MANUAL_ORDER"
+        SUGGESTION_DECISION = "SUGGESTION_DECISION"
+        ADVISORY_ACK = "ADVISORY_ACK"
+        REVIEW_FEEDBACK = "REVIEW_FEEDBACK"
+
+    occurred_at = models.DateTimeField(db_index=True)
+    event_type = models.CharField(max_length=24, choices=Type.choices)
+    actor = models.CharField(max_length=150, default="UNKNOWN")
+    instance_id = models.BigIntegerField(null=True, blank=True)  # soft reference
+    strategy_key = models.CharField(max_length=64, blank=True)
+    instance_name = models.CharField(max_length=128, blank=True)
+    instrument_symbol = models.CharField(max_length=32, blank=True)
+    execution_mode = models.CharField(max_length=16, blank=True)
+    payload = models.JSONField(default=dict)  # sanitised (R8)
+    idempotency_key = models.CharField(max_length=190, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_operator_event"
+        indexes = [
+            models.Index(fields=["instance_id", "occurred_at"], name="intel_opevent_instance_idx"),
+            models.Index(fields=["event_type", "occurred_at"], name="intel_opevent_type_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and OperatorEvent.objects.filter(pk=self.pk).exists():
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError("OperatorEvent records are append-only")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError("OperatorEvent records are append-only")
+
+
+class ReportArtifact(models.Model):
+    """A report exactly as it was generated (R21): the structured content, its hash and the versions that produced it.
+    PDF / HTML / Markdown are rendered from `content`; a changed report is a NEW row, an old one is never edited."""
+
+    class Kind(models.TextChoices):
+        TRADE = "TRADE"
+        DAILY = "DAILY"
+
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    scope_key = models.CharField(max_length=120)  # "episode:<id>" or "daily:<zone>:<date>"
+    report_version = models.CharField(max_length=16)
+    content = models.JSONField()
+    content_hash = models.CharField(max_length=64)
+    provenance = models.JSONField(default=dict)  # metrics_version, prompt_version, model, builder versions
+    generated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_report_artifact"
+        constraints = [models.UniqueConstraint(fields=["kind", "scope_key", "content_hash"], name="intel_report_unique_content")]
+        indexes = [models.Index(fields=["kind", "scope_key", "-generated_at"], name="intel_report_scope_idx")]
+
+    def save(self, *args, **kwargs):
+        if self.pk and ReportArtifact.objects.filter(pk=self.pk).exists():
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError("ReportArtifact records are immutable")
+        return super().save(*args, **kwargs)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 9: one record per market session (zone + local date), built only from stored rows.
+# ---------------------------------------------------------------------------------------------------
+class SessionRecord(models.Model):
+    """What happened in one market session, per exchange zone (never mixed across currencies, R5). Updated while OPEN,
+    frozen at finalisation: a FINAL row is immutable. `content` is everything the report is rendered from."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN"
+        FINAL = "FINAL"
+
+    zone = models.CharField(max_length=8)  # XNSE | XNYS
+    session_date = models.DateField()  # the exchange-local calendar date
+    currency = models.CharField(max_length=8)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.OPEN)
+    record_version = models.CharField(max_length=8)
+    content = models.JSONField(default=dict)
+    content_hash = models.CharField(max_length=64, blank=True)
+    narrative = models.JSONField(default=dict, blank=True)  # model text + how it was produced, or why there is none
+    built_at = models.DateTimeField()
+    finalized_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "intel_session_record"
+        constraints = [models.UniqueConstraint(fields=["zone", "session_date"], name="intel_session_zone_date_uniq")]
+        indexes = [models.Index(fields=["-session_date", "zone"], name="intel_session_date_idx")]
+
+    def save(self, *args, **kwargs):
+        if self.pk and SessionRecord.objects.filter(pk=self.pk, status=self.Status.FINAL).exists():
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError("A FINAL SessionRecord is immutable")
+        return super().save(*args, **kwargs)
+
+
+
+# ---------------------------------------------------------------------------------------------------
+# Phase 10: outside context (calendars, news, announcements), stored point in time (R18).
+# ---------------------------------------------------------------------------------------------------
+class ContextSource(models.Model):
+    """Health and budget of one context source (finnhub, marketaux, rbi, fed). One row each."""
+
+    name = models.CharField(max_length=32, unique=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True)
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    calls_day = models.DateField(null=True, blank=True)
+    calls_today = models.PositiveIntegerField(default=0)
+    remaining_quota = models.IntegerField(null=True, blank=True)  # as reported by the provider, when it reports one
+    items_total = models.PositiveIntegerField(default=0)
+    jobs = models.JSONField(default=dict)  # job name -> {"last_run": iso, "last_ok": iso, "items": n}
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_context_source"
+
+
+class ContextItem(models.Model):
+    """One headline, scheduled event, earnings date, holiday or official announcement. `published_at` is when it
+    became public (news, announcements); `event_time` is when a scheduled event happens. `first_seen_at` is when WE
+    first stored it. Text is untrusted: sanitised on the way in (R8, R17)."""
+
+    class Kind(models.TextChoices):
+        NEWS = "NEWS"
+        EVENT = "EVENT"  # scheduled macro calendar entry
+        EARNINGS = "EARNINGS"
+        HOLIDAY = "HOLIDAY"
+        ANNOUNCEMENT = "ANNOUNCEMENT"  # official release (central bank press release)
+
+    source = models.CharField(max_length=32)
+    external_id = models.CharField(max_length=190)
+    kind = models.CharField(max_length=14, choices=Kind.choices)
+    published_at = models.DateTimeField(null=True, blank=True)
+    event_time = models.DateTimeField(null=True, blank=True)
+    first_seen_at = models.DateTimeField()
+    updated_at = models.DateTimeField(auto_now=True)
+    title = models.CharField(max_length=300)
+    summary = models.CharField(max_length=500, blank=True)
+    url = models.CharField(max_length=500, blank=True)
+    symbols = models.JSONField(default=list)
+    symbol_index = models.CharField(max_length=240, blank=True)  # "|AAPL|MSFT|": portable symbol lookup (JSON contains is not on SQLite)
+    region = models.CharField(max_length=8, blank=True)  # IN, US, EU ... or GLOBAL
+    event_type = models.CharField(max_length=20, blank=True)  # CENTRAL_BANK, MACRO_RELEASE, EARNINGS, HOLIDAY, GENERAL
+    impact = models.CharField(max_length=8, blank=True)  # low | medium | high (calendar items)
+    story_key = models.CharField(max_length=40, blank=True, db_index=True)  # near-duplicate headlines share one key
+    attrs = models.JSONField(default=dict)  # estimate / previous / sentiment / publisher ...
+    raw_hash = models.CharField(max_length=64)
+
+    class Meta:
+        db_table = "intel_context_item"
+        constraints = [models.UniqueConstraint(fields=["source", "external_id"], name="intel_ctx_source_external_uniq")]
+        indexes = [
+            models.Index(fields=["kind", "published_at"], name="intel_ctx_kind_pub_idx"),
+            models.Index(fields=["kind", "event_time"], name="intel_ctx_kind_event_idx"),
+            models.Index(fields=["region", "published_at"], name="intel_ctx_region_pub_idx"),
+        ]
+
+
+class EpisodeContext(models.Model):
+    """Frozen link between a closed trade and the context that surrounded it (R18)."""
+
+    class Relation(models.TextChoices):
+        KNOWN_AT_ENTRY = "KNOWN_AT_ENTRY"
+        SCHEDULED_AFTER_ENTRY = "SCHEDULED_AFTER_ENTRY"
+        DURING_HOLD = "DURING_HOLD"
+
+    episode = models.ForeignKey(TradeEpisode, on_delete=models.PROTECT, related_name="context_links")
+    item = models.ForeignKey(ContextItem, on_delete=models.PROTECT, related_name="episode_links")
+    relation = models.CharField(max_length=24, choices=Relation.choices)
+    linked_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_episode_context"
+        constraints = [models.UniqueConstraint(fields=["episode", "item", "relation"], name="intel_epctx_unique")]
+
+
+class DailyBrief(models.Model):
+    """The pre-open brief for one exchange and date: deterministic facts from stored context. Rebuilt until the exchange
+    opens, then frozen."""
+
+    zone = models.CharField(max_length=8)
+    brief_date = models.DateField()
+    content = models.JSONField(default=dict)
+    content_hash = models.CharField(max_length=64)
+    final = models.BooleanField(default=False)
+    built_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "intel_daily_brief"
+        constraints = [models.UniqueConstraint(fields=["zone", "brief_date"], name="intel_brief_zone_date_uniq")]
+
+    def save(self, *args, **kwargs):
+        if self.pk and DailyBrief.objects.filter(pk=self.pk, final=True).exists():
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError("A final DailyBrief is immutable")
+        return super().save(*args, **kwargs)
+
+
+class ChangePointState(models.Model):
+    """Edge-decay monitor (Phase 11): a CUSUM over a strategy's closed trades in time order. One row per
+    (strategy, currency, metric), recomputed from the trades each day; a row only says what the data show, with n."""
+
+    class Status(models.TextChoices):
+        INSUFFICIENT = "INSUFFICIENT"
+        STABLE = "STABLE"
+        EDGE_DECAY = "EDGE_DECAY"
+        EDGE_IMPROVEMENT = "EDGE_IMPROVEMENT"
+
+    strategy_key = models.CharField(max_length=64)
+    currency = models.CharField(max_length=8, blank=True)
+    metric = models.CharField(max_length=24)  # RETURN | POP_CALIBRATION
+    n = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=18, choices=Status.choices, default=Status.INSUFFICIENT)
+    statistic = models.FloatField(null=True, blank=True)    # the CUSUM at its peak, in standard deviations
+    threshold = models.FloatField(null=True, blank=True)
+    reference_n = models.PositiveIntegerField(default=0)    # trades used as the baseline period
+    baseline_mean = models.FloatField(null=True, blank=True)
+    baseline_sd = models.FloatField(null=True, blank=True)
+    change_index = models.PositiveIntegerField(null=True, blank=True)  # estimated first trade of the changed regime (1-based)
+    change_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+    as_of = models.DateTimeField()
+
+    class Meta:
+        db_table = "intel_change_point"
+        constraints = [models.UniqueConstraint(fields=["strategy_key", "currency", "metric"], name="intel_changepoint_uniq")]
+

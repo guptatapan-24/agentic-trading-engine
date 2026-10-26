@@ -105,6 +105,13 @@ def _persist(episode, instance, template, model, log, clean, findings, rejected,
                 confidence=None if confidence_value is None else Decimal(str(min(1.0, max(0.0, float(confidence_value))))).quantize(Decimal("0.0001")),
                 evidence_needed=item.get("evidence_needed", ""), evidence_refs=item["evidence_refs"],
                 is_hypothesis=bool(item.get("is_hypothesis", True)), idempotency_key=f"sugg:{review.pk}:{index}")
+    try:  # the "try next time" measurement plans come from the rule findings (deterministic); never blocks a review
+        from . import playbook
+
+        with transaction.atomic():
+            playbook.build_for_review(review)
+    except Exception:
+        logger.exception("intelligence: playbook failed for review %s", review.pk)
     return review
 
 

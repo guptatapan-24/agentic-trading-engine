@@ -11,7 +11,7 @@ from decimal import Decimal
 logger = logging.getLogger(__name__)
 D = Decimal
 ZERO = Decimal(0)
-METRICS_VERSION = "1"
+METRICS_VERSION = "3"
 
 ZONES = {"XNSE": "Asia/Kolkata", "XNYS": "America/New_York"}
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "1d": 86400}
@@ -315,6 +315,38 @@ def _option(instance, summary, ctx, entry_info, exit_info, out):
         out["opt.iv_score"] = _num(snapshot_signal.get("iv_score"))
 
 
+def _context(instance, summary, entry_info, out):
+    """ctx.* keys from stored outside context (Phase 10). Absent keys mean "not measurable", never zero. Never raises.
+    Only for closed trades: an open trade is rebuilt every sweep and these keys are only used once it is final."""
+    if not summary["closed"]:
+        return
+    try:
+        from .context_view import compute
+
+        snapshot = entry_info[1] if entry_info else None
+        out.update(compute(instance, summary["opened_at"], summary["closed_at"], getattr(snapshot, "expiration", None))["metrics"])
+    except Exception:
+        out["error.context"] = True
+
+
+def _operator(instance, summary, out):
+    """Operator behaviour and the risk profile in force (Phase 8 data), for closed trades. Never raises."""
+    if not summary["closed"]:
+        return
+    try:
+        from .evidence import operator_block
+
+        block = operator_block(instance, summary["opened_at"], summary["closed_at"], instance.instrument.symbol, summary.get("version_number"))
+        for key in ("hours_since_last_change_before_entry", "changes_during_hold", "manual_orders_during_hold", "profile_changed_during_hold"):
+            if block.get(key) is not None:
+                out[f"operator.{key}"] = block[key]
+        name = (block.get("profile") or {}).get("name")
+        if name:
+            out["selection.risk_profile"] = name
+    except Exception:
+        out["error.operator"] = True
+
+
 def compute_metrics(instance, summary, ctx, entry_info, exit_info, flags):
     out = {"metrics_version": METRICS_VERSION, "asset_family": summary["family"]}
     _common(instance, summary, ctx, entry_info, exit_info, out)
@@ -322,5 +354,7 @@ def compute_metrics(instance, summary, ctx, entry_info, exit_info, flags):
         _stock(instance, summary, ctx, entry_info, exit_info, flags, out)
     else:
         _option(instance, summary, ctx, entry_info, exit_info, out)
+    _context(instance, summary, entry_info, out)
+    _operator(instance, summary, out)
     out["flags"] = sorted(flags)
     return {k: v for k, v in out.items() if v is not None}

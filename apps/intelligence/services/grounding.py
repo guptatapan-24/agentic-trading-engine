@@ -42,7 +42,9 @@ def allowed_numbers(facts):
             allowed.add(abs(value) / 100.0)
 
     for key, value in facts.items():
-        if isinstance(value, bool) or value is None or key == "run_config.intent_note":
+        if (isinstance(value, bool) or value is None or key == "run_config.intent_note"
+                or (key.startswith("operator.") and key.endswith(".note"))
+                or (key.startswith("context.") and key.endswith((".title", ".reason")))):
             continue  # operator free text must never make a number "allowed"
         if isinstance(value, (int, float)):
             add(float(value))

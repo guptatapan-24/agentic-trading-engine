@@ -69,7 +69,7 @@ def _learning_facts(episode, metrics, facts):
         facts[f"{base}.supporting_trades"] = lesson.support_n
         facts[f"{base}.contradicting_trades"] = lesson.contradict_n
     stat = PerformanceStat.objects.filter(strategy_key=episode.strategy_key, strategy_version=0, instrument="", regime="",
-                                          structure="", mode="", currency=episode.currency).first()
+                                          structure="", mode="", risk_profile="", context="", currency=episode.currency).first()
     facts["strategy_stats.available"] = stat is not None
     if stat is not None:
         facts["strategy_stats.n"] = stat.n
@@ -94,6 +94,8 @@ def build_facts(episode, max_tokens):
     metrics = {k: v for k, v in (pack.get("metrics") or {}).items() if k != "flags"}
     flatten(metrics, "metrics", facts)
     flatten(pack.get("run_config") or {}, "run_config", facts)
+    flatten(pack.get("operator") or {}, "operator", facts)
+    flatten(pack.get("context") or {}, "context", facts)
     flatten(pack.get("data_quality_flags") or [], "data_quality_flags", facts)
     facts["sample.n_closed_same_instance_currency"] = sample_size(episode)
     facts["sample.min_for_parameter_advice"] = None  # filled by the caller from settings

@@ -41,3 +41,9 @@ class CircuitBreaker:
 
 
 gemini_breaker = CircuitBreaker()
+qch_breaker = CircuitBreaker()
+
+
+def breaker_for(provider):
+    """The breaker of the configured provider (health and metrics report this one)."""
+    return qch_breaker if provider == "qch" else gemini_breaker

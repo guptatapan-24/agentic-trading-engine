@@ -376,6 +376,13 @@ def _persist(instance, summary, ctx, exit_info, entry_info, flags, metrics, metr
             pack, digest = pack_builder(episode)
             EpisodeEvidenceSnapshot.objects.create(episode=episode, pack=pack, evidence_hash=digest,
                                                    builder_version=BUILDER_VERSION)
+            try:  # freeze which stored context items surrounded this trade; never affects the episode
+                from .context_view import link
+
+                with transaction.atomic():
+                    link(episode, pack.get("context"))
+            except Exception:
+                logger.exception("intelligence: could not link context for episode %s", episode.pk)
             from .reviews import schedule_review
 
             schedule_review(episode.pk)

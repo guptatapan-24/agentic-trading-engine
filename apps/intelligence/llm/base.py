@@ -12,11 +12,13 @@ class LlmTimeout(LlmError):
 
 
 class LlmMalformedResponse(LlmError):
-    """Response was not parseable JSON."""
+    """Response was not parseable JSON. `usage`/`cost_usd` carry what the call cost, so a failed call is still accounted."""
 
-    def __init__(self, message, raw_text=""):
+    def __init__(self, message, raw_text="", usage=None, cost_usd=None):
         super().__init__(message)
         self.raw_text = raw_text
+        self.usage = usage
+        self.cost_usd = cost_usd
 
 
 class LlmCircuitOpen(LlmError):
@@ -41,6 +43,19 @@ class LlmResult:
     usage: LlmUsage = field(default_factory=LlmUsage)
     model: str = ""
     latency_ms: int = 0
+    cost_usd: object = None  # provider-reported cost (Decimal) when the gateway returns one; None = compute from prices
+
+
+@dataclass
+class ChatResult:
+    """One assistant turn from `LlmClient.chat`: text and/or tool calls (each {id, name, arguments: dict})."""
+    content: str = ""
+    tool_calls: list = field(default_factory=list)
+    finish_reason: str = ""
+    usage: LlmUsage = field(default_factory=LlmUsage)
+    model: str = ""
+    latency_ms: int = 0
+    cost_usd: object = None
 
 
 class LlmClient(ABC):
@@ -49,6 +64,14 @@ class LlmClient(ABC):
     @abstractmethod
     def generate_json(self, system, user, schema, model) -> LlmResult:
         """Return parsed JSON for `user` under `system`. Raises LlmError subclasses."""
+
+    def chat(self, messages, model, tools=None) -> ChatResult:
+        """Tool-calling turn (chat copilot, Phase 12). Optional: providers that cannot do it raise LlmError."""
+        raise LlmError(f"{self.provider or 'this provider'} does not support chat/tool calling")
+
+    def stream(self, messages, model, tools=None):
+        """Yield {"type": "text"|"tool_call"|"done", ...} events. Optional, like `chat`."""
+        raise LlmError(f"{self.provider or 'this provider'} does not support streaming")
 
 
 def validate_against_schema(parsed, schema):

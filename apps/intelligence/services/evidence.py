@@ -8,7 +8,9 @@ import hashlib
 import json
 import re
 
-PACK_VERSION = "1"
+from django.utils import timezone
+
+PACK_VERSION = "3"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -133,11 +135,92 @@ def build_pack(episode, instance, summary, ctx, entry_info, exit_info, metrics):
         },
         "metrics": _jsonable(metrics),
         "run_config": _run_config_block(instance.pk, summary["version_number"]),
+        "operator": operator_block(instance, summary["opened_at"], summary["closed_at"], instance.instrument.symbol,
+                                   summary.get("version_number")),
+        "context": context_block(instance, summary, entry_info),
         "data_quality_flags": sorted(episode.data_quality_flags or []),
     }
     pack = sanitize_tree(pack)
     digest = hashlib.sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return pack, digest
+
+
+JOURNAL_LOOKBACK_HOURS = 72
+JOURNAL_EVENT_LIMIT = 40
+CHANGE_KEYS_PER_EVENT = 12
+
+
+def _event_line(event):
+    """One journal event as a compact, citable dict. Free text is already sanitised; notes are tagged as quoted data."""
+    payload = event.payload or {}
+    line = {"at": event.occurred_at.isoformat(), "type": event.event_type, "actor": event.actor}
+    if event.event_type == "INSTANCE_UPDATED":
+        changes = payload.get("changes") or {}
+        line["version"] = payload.get("version")
+        line["changes"] = {k: changes[k] for k in list(changes)[:CHANGE_KEYS_PER_EVENT]}
+    elif event.event_type == "INSTANCE_CREATED":
+        line["version"] = payload.get("version")
+        line["risk_profile"] = payload.get("risk_profile")
+    elif event.event_type == "INSTANCE_ACTION":
+        line["action"], line["status"] = payload.get("action"), payload.get("status")
+    elif event.event_type == "MANUAL_ORDER":
+        line.update({k: payload.get(k) for k in ("symbol", "side", "quantity", "order_type")})
+    elif event.event_type == "NOTE":
+        line["note"] = payload.get("note")
+    elif event.event_type in ("SUGGESTION_DECISION", "ADVISORY_ACK", "REVIEW_FEEDBACK"):
+        line.update({k: v for k, v in payload.items() if k in ("decision", "suggestion_id", "rating", "status")})
+    return line
+
+
+def context_block(instance, summary, entry_info):
+    """Outside context as it stood around this trade (R18), from stored items only. Never raises."""
+    try:
+        from .context_view import compute
+
+        snapshot = entry_info[1] if entry_info else None
+        return compute(instance, summary["opened_at"], summary["closed_at"], getattr(snapshot, "expiration", None))["block"]
+    except Exception:
+        return {"available": False, "reason": "context could not be read"}
+
+
+def operator_block(instance, opened_at, closed_at, symbol, version=None):
+    """What the operator chose and did around this trade: selections, the risk profile in force, journal slice and
+    deterministic timing facts (hours since the last change before entry, changes / manual orders during the hold)."""
+    from datetime import timedelta
+
+    from apps.intelligence.models import OperatorEvent
+
+    from .capture import snapshot_for
+
+    end = closed_at or timezone.now()
+    events = list(OperatorEvent.objects.filter(
+        instance_id=instance.pk, occurred_at__gte=opened_at - timedelta(hours=JOURNAL_LOOKBACK_HOURS),
+        occurred_at__lte=end).exclude(event_type="REQUEST").order_by("occurred_at", "pk")[:JOURNAL_EVENT_LIMIT])
+    # manual orders carry no instance when placed outside a strategy: match them by symbol over the hold only
+    loose = OperatorEvent.objects.filter(event_type="MANUAL_ORDER", instance_id__isnull=True,
+                                         instrument_symbol=symbol, occurred_at__gte=opened_at, occurred_at__lte=end)
+    events = sorted(events + list(loose[:JOURNAL_EVENT_LIMIT]), key=lambda e: (e.occurred_at, e.pk))[:JOURNAL_EVENT_LIMIT]
+    before = [e for e in events if e.event_type == "INSTANCE_UPDATED" and e.occurred_at < opened_at]
+    during = [e for e in events if opened_at <= e.occurred_at <= end]
+    profile_changed = any(
+        any(str(k).startswith("target_configuration.risk_profile") for k in (e.payload.get("changes") or {}))
+        for e in during if e.event_type == "INSTANCE_UPDATED")
+    block = {
+        "event_count": len(events),
+        "hours_since_last_change_before_entry": (round((opened_at - before[-1].occurred_at).total_seconds() / 3600.0, 2)
+                                                 if before else None),
+        "changes_during_hold": sum(1 for e in during if e.event_type == "INSTANCE_UPDATED"),
+        "profile_changed_during_hold": profile_changed,
+        "manual_orders_during_hold": sum(1 for e in during if e.event_type == "MANUAL_ORDER"),
+        "actions_during_hold": sorted({(e.payload or {}).get("action") for e in during
+                                       if e.event_type == "INSTANCE_ACTION" and (e.payload or {}).get("action")}),
+        "events": [_event_line(e) for e in events],
+    }
+    snap = snapshot_for(instance.pk, version or instance.version)
+    selection = (snap.selection if snap is not None else None) or {}
+    block["selection"] = selection
+    block["profile"] = selection.get("risk_profile") or {"name": None}
+    return block
 
 
 def _run_config_block(instance_id, version):

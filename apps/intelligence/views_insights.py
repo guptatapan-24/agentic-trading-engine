@@ -13,7 +13,7 @@ from . import conf
 from .api_utils import error, is_staff, json_body, run_idempotent, staff_required
 from .models import LlmRunLog, PreTradeAdvisory
 from .services import advisory as advisory_service
-from .services import counterfactuals
+from .services import counterfactuals, journal
 from .services.suggestions import SuggestionError
 
 MAX_LIMIT = 200
@@ -82,6 +82,10 @@ def advisory_acknowledge(request, advisory_id):
         if not row.acknowledged_at:
             row.acknowledged_by, row.acknowledged_at = actor, timezone.now()
             row.save(update_fields=["acknowledged_by", "acknowledged_at"])
+            journal.record(journal.OperatorEvent.Type.ADVISORY_ACK, instance_id=getattr(row, "instance_id", None),
+                           actor=actor, identity={"strategy_key": row.strategy_key},
+                           payload={"advisory_id": row.pk, "trigger": getattr(row, "trigger", "")},
+                           idempotency_key=f"advisory-ack:{row.pk}")
         return 200, _advisory_row(row)
 
     return run_idempotent(request, f"advisory-ack:{advisory_id}", payload, handler)

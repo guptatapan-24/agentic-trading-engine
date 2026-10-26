@@ -329,13 +329,13 @@ def test_performance_is_per_currency_with_n_and_intervals():
         make_episode(bps, currency="INR", key="RPS_OPTIONS_AUTO_SELECTOR", instance_id=2, symbol="NIFTY")
     make_episode(40, currency="USD", key="DONCHIAN_BREAKOUT", instance_id=3, symbol="MSFT")
     analytics.refresh_performance()
-    usd = PerformanceStat.objects.get(strategy_key="SMA_CROSSOVER", strategy_version=0, instrument="", regime="", structure="", mode="", currency="USD")
+    usd = PerformanceStat.objects.get(strategy_key="SMA_CROSSOVER", strategy_version=0, instrument="", regime="", structure="", mode="", risk_profile="", context="", currency="USD")
     assert usd.n == 8 and usd.wins == 7 and usd.mean_return_bps == pytest.approx(93.75)
     assert usd.ci_low < usd.mean_return_bps < usd.ci_high
-    inr = PerformanceStat.objects.get(strategy_key="RPS_OPTIONS_AUTO_SELECTOR", strategy_version=0, instrument="", regime="", structure="", mode="", currency="INR")
+    inr = PerformanceStat.objects.get(strategy_key="RPS_OPTIONS_AUTO_SELECTOR", strategy_version=0, instrument="", regime="", structure="", mode="", risk_profile="", context="", currency="INR")
     assert inr.n == 3 and inr.sum_net_pnl == D("-35.0")  # (-300 - 100 + 50) / 10, in rupees only
     assert not PerformanceStat.objects.filter(currency="INR", strategy_key="SMA_CROSSOVER").exists()
-    solo = PerformanceStat.objects.get(strategy_key="DONCHIAN_BREAKOUT", strategy_version=0, instrument="", regime="", structure="", mode="", currency="USD")
+    solo = PerformanceStat.objects.get(strategy_key="DONCHIAN_BREAKOUT", strategy_version=0, instrument="", regime="", structure="", mode="", risk_profile="", context="", currency="USD")
     assert solo.n == 1 and solo.ci_low is None and solo.ci_high is None            # one trade has no interval
     assert PerformanceStat.objects.filter(instrument="AAPL", strategy_key="", currency="USD").exists()   # other dimensions exist too
     before = PerformanceStat.objects.count()

@@ -10,7 +10,7 @@ from django.utils import timezone
 from apps.intelligence import conf
 from apps.intelligence.models import RunConfigSnapshot
 
-from .evidence import sanitize_text
+from .evidence import sanitize_text, sanitize_tree
 
 logger = logging.getLogger(__name__)
 NOTE_LIMIT = 500
@@ -59,6 +59,43 @@ def _regime(instance):
         return {"available": False}
 
 
+def _risk_profile_block(instance):
+    """The risk profile in force and what it sets, from the engine's own module (never a copy of its numbers).
+    `in_sync` says whether the running parameters still equal the profile's resolved values."""
+    profile = (instance.target_configuration or {}).get("risk_profile")
+    if not profile:
+        return {"name": None}
+    block = {"name": str(profile)[:24]}
+    try:
+        from apps.strategies import risk_profiles as profiles
+
+        resolved = profiles.resolve_parameters(profile)
+        block["sets"] = {profiles.SPEC_TO_SCHEMA.get(key, key): resolved.get(profiles.SPEC_TO_SCHEMA.get(key, key))
+                         for key, _label in profiles.SUMMARY_FIELDS}
+        block["in_sync"] = all((instance.parameters or {}).get(k) == v for k, v in resolved.items())
+    except Exception:
+        block["sets"] = None  # profile module unavailable or the profile name is no longer valid
+    return block
+
+
+def selection_for(instance):
+    """What the operator chose for this strategy instance, read from the saved rows (the truth), sanitised."""
+    instrument = getattr(instance, "instrument", None)
+    selection = {
+        "ticker": getattr(instrument, "symbol", None), "exchange": getattr(instrument, "exchange", None),
+        "primary_exchange": getattr(instrument, "primary_exchange", None) or None,
+        "currency": getattr(instrument, "currency", None), "asset_class": getattr(instrument, "asset_class", None),
+        "strategy_key": instance.definition.key, "strategy_name": instance.definition.name,
+        "timeframe": instance.timeframe, "execution_mode": instance.execution_mode,
+        # the portfolio NAME is deliberately not stored: names are often built from the broker account id (R8)
+        "portfolio_id": instance.portfolio_id,
+        "risk_policy_id": instance.risk_policy_id, "order_policy_id": instance.order_policy_id,
+        "target_configuration": instance.target_configuration or {},
+        "risk_profile": _risk_profile_block(instance),
+    }
+    return sanitize_tree(selection, 200)
+
+
 def capture_run_config(instance, version=None, trigger="ACTIVATION", intent_note=None):
     """Create or update the snapshot for (instance, version). Returns it, or None. Never raises."""
     if not conf.enabled():
@@ -76,6 +113,7 @@ def capture_run_config(instance, version=None, trigger="ACTIVATION", intent_note
                 idempotency_key=key, defaults={**defaults, "instance_id": instance.pk,
                                                "strategy_version": version.version})
             snapshot.data_source_flags = _data_source_flags(instance)
+            snapshot.selection = selection_for(instance)
             if trigger == "ACTIVATION" or created:
                 snapshot.regime_at_activation = _regime(instance)
             log = list(snapshot.activation_log or [])
@@ -95,6 +133,28 @@ def attach_intent_note(instance, note):
     if not conf.enabled() or note in (None, ""):
         return None
     return capture_run_config(instance, None, "INTENT_NOTE", intent_note=note)
+
+
+def record_request(instance, payload, trigger, actor=None, idempotency_key=None):
+    """Phase 8 entry point for the engine's create / change / enable hooks. Journals the whole request (whitelisted,
+    sanitised), the note, and refreshes the run-config snapshot with what was actually saved. Never raises."""
+    if not conf.enabled():
+        return None
+    try:
+        from . import journal
+
+        data = payload if isinstance(payload, dict) else {}
+        journal.record(journal.OperatorEvent.Type.REQUEST, instance=instance, actor=actor,
+                       payload={"trigger": trigger, "request": journal.request_view(data)},
+                       idempotency_key=f"request:{idempotency_key}:{trigger}" if idempotency_key else None)
+        note = data.get("intent_note")
+        if note not in (None, ""):
+            journal.record_note(instance, note, actor=actor,
+                                idempotency_key=f"note:{idempotency_key}:{trigger}" if idempotency_key else None)
+        return capture_run_config(instance, None, trigger, intent_note=note if note not in (None, "") else None)
+    except Exception:
+        logger.exception("intelligence: request capture failed for instance %s", getattr(instance, "pk", None))
+        return None
 
 
 def snapshot_for(instance_id, version):

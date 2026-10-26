@@ -3,7 +3,9 @@ future prompts. There is no model training. Everything here is deterministic, se
 are recomputed from the evidence rows, never incremented, so reprocessing any episode any number of times is safe.
 
 Lifecycle (thresholds configurable, defaults below):
-  HYPOTHESIS -> SUPPORTED   n >= required_n, Beta posterior mean >= 0.8, effect has the expected sign
+  HYPOTHESIS -> SUPPORTED   n >= required_n, Beta posterior mean >= 0.8, effect has the expected sign, and (Phase 11) a
+                            one-sided permutation / sign-flip p-value whose Benjamini-Hochberg q across all live lessons
+                            is <= 0.10 (more lessons tested = stricter evidence for each one)
   SUPPORTED  -> ESTABLISHED n >= 20 AND >= 8 FORWARD trades (opened after promotion) with posterior >= 0.8
   any live   -> REFUTED     posterior <= 0.3 (n >= required_n), or forward posterior <= 0.4 with >= 8 forward trades
   HYPOTHESIS/SUPPORTED -> RETIRED  no matching trade for retire_days
@@ -31,6 +33,9 @@ DEFAULTS = {
     "min_n_supported": 8, "supported_posterior": 0.80, "refuted_posterior": 0.30,
     "established_n": 20, "forward_min": 8, "forward_refute_posterior": 0.40,
     "paper_weight": 0.5, "max_new_lessons_per_week": 5, "retire_days": 180, "bootstrap": 1000,
+    "fdr_q": 0.10,  # Benjamini-Hochberg false-discovery rate a lesson must meet across all live lessons (Phase 11)
+    "experiment_min_n": 8, "experiment_days": 90,  # playbook experiments: matching trades needed, and days before one expires
+    "cusum_ref_n": 10, "cusum_k": 0.75, "cusum_h": 10.0, "cusum_clip": 3.0, "cusum_min_after": 5, "cusum_min_calibration": 15,  # edge-decay monitor
 }
 TERMINAL = {Lesson.Status.REFUTED, Lesson.Status.RETIRED}
 
@@ -50,6 +55,17 @@ def required_n(t):
     """Stricter evidence as more predicates are being tested (a slow, logarithmic multiple-testing guard)."""
     tested = Lesson.objects.exclude(status=Lesson.Status.RETIRED).count()
     return t["min_n_supported"] + int(math.log2(1 + tested))
+
+
+def recompute_q_values():
+    """Benjamini-Hochberg adjusted p-values across every live lesson that has a p-value. A lesson whose test could not
+    be run (too few trades) has no p-value and is not part of the family."""
+    live = list(Lesson.objects.exclude(status__in=list(TERMINAL)).order_by("pk"))
+    qs = stats.bh_adjust([l.p_value for l in live])
+    for lesson, q in zip(live, qs):
+        if lesson.q_value != q:
+            Lesson.objects.filter(pk=lesson.pk).update(q_value=q)
+    return len(live)
 
 
 def _event(kind, *, episode=None, lesson=None, payload=None, key):
@@ -129,6 +145,16 @@ def evaluate_lesson(lesson, now=None):
         forward += 1 if is_forward else 0
 
     delta, low, high = stats.diff_ci(counted_values, other_values, seed=lesson.pk or 0, resamples=t["bootstrap"])
+    direction = "negative" if want_negative else "positive"
+    if outcome_key == "outcome.net_return_bps":  # compared with zero, as the verdicts above are
+        p_value = stats.signflip_pvalue(counted_values, direction, seed=lesson.pk or 0, resamples=t["bootstrap"] * 2)
+    else:
+        p_value = stats.permutation_pvalue(counted_values, other_values, direction, seed=lesson.pk or 0, resamples=t["bootstrap"] * 2)
+    lesson.p_value = p_value
+    Lesson.objects.filter(pk=lesson.pk).update(p_value=p_value)
+    recompute_q_values()
+    lesson.q_value = Lesson.objects.filter(pk=lesson.pk).values_list("q_value", flat=True).first()
+    fdr_ok = lesson.q_value is not None and lesson.q_value <= t["fdr_q"]
     alpha, beta = 1.0 + s_w, 1.0 + c_w
     posterior = stats.beta_mean(alpha, beta)
     f_alpha, f_beta = 1.0 + f_s, 1.0 + f_c
@@ -143,13 +169,13 @@ def evaluate_lesson(lesson, now=None):
     if status == Lesson.Status.HYPOTHESIS:
         if total >= need and posterior <= t["refuted_posterior"]:
             status = Lesson.Status.REFUTED
-        elif total >= need and posterior >= t["supported_posterior"] and sign_ok:
+        elif total >= need and posterior >= t["supported_posterior"] and sign_ok and fdr_ok:
             status = Lesson.Status.SUPPORTED
     if status in (Lesson.Status.SUPPORTED, Lesson.Status.ESTABLISHED):
         if forward >= t["forward_min"] and forward_posterior <= t["forward_refute_posterior"]:
             status = Lesson.Status.REFUTED
         elif (status == Lesson.Status.SUPPORTED and total >= t["established_n"] and forward >= t["forward_min"]
-              and forward_posterior >= t["supported_posterior"]):
+              and forward_posterior >= t["supported_posterior"] and fdr_ok):
             status = Lesson.Status.ESTABLISHED
 
     lesson.support_n, lesson.contradict_n = support, contradict
@@ -178,7 +204,9 @@ def evaluate_lesson(lesson, now=None):
             else LearningEvent.Type.LESSON_RETIRED
         _event(kind, lesson=lesson, key=f"lesson:{lesson.pk}:to:{status}",
                payload={"statement": lesson.statement, "from": previous, "to": status, "n": total,
-                        "posterior": round(posterior, 4), "forward_n": forward})
+                        "posterior": round(posterior, 4), "forward_n": forward,
+                        "p_value": None if p_value is None else round(p_value, 4),
+                        "q_value": None if lesson.q_value is None else round(lesson.q_value, 4)})
     return lesson
 
 

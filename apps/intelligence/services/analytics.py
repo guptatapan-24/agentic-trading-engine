@@ -16,6 +16,7 @@ from .learning import _event, thresholds
 DIMENSION_SETS = [
     ("strategy_key",), ("strategy_key", "strategy_version"), ("instrument",), ("strategy_key", "instrument"),
     ("regime",), ("structure",), ("mode",), ("strategy_key", "mode"),
+    ("risk_profile",), ("strategy_key", "risk_profile"), ("context",), ("strategy_key", "context"),  # Phase 11
 ]
 POP_BINS = [(0.0, 0.5), (0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 1.0001)]
 
@@ -25,6 +26,13 @@ def _regime_bucket(metrics):
     if pct is None:
         return "UNKNOWN"
     return "LOW_VOL" if pct < 33 else "MID_VOL" if pct < 67 else "HIGH_VOL"
+
+
+def _context_bucket(metrics):
+    """Was there an outside event inside the holding period? NO_CONTEXT when no context had been collected."""
+    if not metrics.get("ctx.available"):
+        return "NO_CONTEXT"
+    return "EVENT_IN_HOLD" if metrics.get("ctx.event_in_hold") else "NO_EVENT"
 
 
 def _rows():
@@ -43,12 +51,17 @@ def refresh_performance(now=None):
             "strategy_key": episode.strategy_key, "strategy_version": episode.strategy_version,
             "instrument": episode.instrument_symbol, "regime": _regime_bucket(metrics),
             "structure": metrics.get("opt.selected_strategy") or ("STOCK" if episode.asset_family == "STOCK" else "OPTION"),
-            "mode": episode.execution_mode,
+            "mode": episode.execution_mode, "risk_profile": metrics.get("selection.risk_profile") or "",
+            "context": _context_bucket(metrics),
         }
         for dims in DIMENSION_SETS:
+            if "risk_profile" in dims and not values["risk_profile"]:
+                continue  # a strategy created without a risk profile has no profile slice
             key = tuple((d, values[d]) for d in dims) + (("currency", episode.currency),)
             groups[key].append((metrics.get("outcome.net_return_bps"), episode.net_pnl))
     written = 0
+    families = defaultdict(list)  # slices of the same kind (same dimensions, same currency) are pooled together
+    lookups = {}
     for key, items in groups.items():
         dims = dict(key)
         returns = [float(r) for r, _ in items if r is not None]
@@ -56,13 +69,18 @@ def refresh_performance(now=None):
         mean, low, high = stats.bootstrap_ci(returns, seed=seed, resamples=t["bootstrap"])
         lookup = {"strategy_key": dims.get("strategy_key", ""), "strategy_version": dims.get("strategy_version", 0),
                   "instrument": dims.get("instrument", ""), "regime": dims.get("regime", ""),
-                  "structure": dims.get("structure", ""), "mode": dims.get("mode", ""), "currency": dims["currency"]}
+                  "structure": dims.get("structure", ""), "mode": dims.get("mode", ""),
+                  "risk_profile": dims.get("risk_profile", ""), "context": dims.get("context", ""), "currency": dims["currency"]}
         previous = PerformanceStat.objects.filter(**lookup).first()
         wins = sum(1 for _, net in items if net > 0)
         PerformanceStat.objects.update_or_create(**lookup, defaults={
             "n": len(items), "wins": wins, "mean_return_bps": mean, "ci_low": low, "ci_high": high,
             "sum_net_pnl": sum((net for _, net in items), Decimal(0)), "as_of": now})
         written += 1
+        if returns:
+            family = (tuple(sorted(d for d in dims if d != "currency")), dims["currency"])
+            families[family].append({"key": key, "n": len(returns), "mean": mean, "var": stats.sample_variance(returns)})
+            lookups[key] = lookup
         if previous is not None and previous.mean_return_bps is not None and mean is not None \
                 and previous.n >= 8 and len(items) >= 8 and len(items) != previous.n:
             moved = abs(mean - previous.mean_return_bps)
@@ -71,6 +89,10 @@ def refresh_performance(now=None):
                 _event(LearningEvent.Type.STAT_SHIFT, key=f"stat:{hashlib.sha256(repr(key).encode()).hexdigest()[:16]}:{len(items)}",
                        payload={"dims": {k: v for k, v in dims.items()}, "n": len(items), "from_bps": round(previous.mean_return_bps, 2),
                                 "to_bps": round(mean, 2), "note": "means over small samples move a lot; read with n and the interval"})
+    for cells in families.values():  # empirical-Bayes shrinkage: a slice with few trades is pulled towards its family
+        for key, pooled in stats.partial_pool(cells).items():
+            PerformanceStat.objects.filter(**lookups[key]).update(
+                shrunk_mean_bps=pooled["shrunk_mean"], shrunk_sd_bps=pooled["shrunk_sd"], shrinkage=pooled["shrinkage"])
     return written
 
 

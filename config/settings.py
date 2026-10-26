@@ -556,6 +556,20 @@ def _optional_float(name):
 INTELLIGENCE_ENABLED = os.getenv("INTELLIGENCE_ENABLED", "false").lower() == "true"
 INTELLIGENCE_LLM_PROVIDER = os.getenv("INTELLIGENCE_LLM_PROVIDER", "fake").strip().lower()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# QCH gateway (LiteLLM proxy to DeepSeek, OpenAI-compatible). The key is a secret: environment only, never a default.
+QCH_BASE_URL = os.getenv("QCH_BASE_URL", "").strip().rstrip("/")
+QCH_API_KEY = os.getenv("QCH_API_KEY", "")
+QCH_CONNECT_TIMEOUT_SECONDS = float(os.getenv("QCH_CONNECT_TIMEOUT_SECONDS", "5"))
+# "disabled" switches the model's thinking off (cheaper, faster, less careful); empty keeps the provider default.
+QCH_THINKING = os.getenv("QCH_THINKING", "").strip().lower()
+# Thinking tokens are billed inside max_tokens, so the output cap gets this headroom when thinking is on.
+QCH_REASONING_HEADROOM_TOKENS = int(os.getenv("QCH_REASONING_HEADROOM_TOKENS", "4096"))
+# An answer cut off by the token limit is retried once with double the budget, never above this ceiling.
+QCH_MAX_TOKENS_CEILING = int(os.getenv("QCH_MAX_TOKENS_CEILING", "32768"))
+# Read timeout for INTELLIGENCE_MODEL_DEEP calls (measured up to 214 s for deepseek-v4-pro on a long evidence pack).
+QCH_TIMEOUT_DEEP_SECONDS = float(os.getenv("QCH_TIMEOUT_DEEP_SECONDS", "300"))
+# Calls in flight at once across all processes (the gateway owner stated no rate limit; this stays polite and bounds spend).
+INTELLIGENCE_LLM_MAX_CONCURRENCY = int(os.getenv("INTELLIGENCE_LLM_MAX_CONCURRENCY", "3"))
 # Stable model ids come from the environment only; there are deliberately no defaults.
 INTELLIGENCE_MODEL_REVIEW = os.getenv("INTELLIGENCE_MODEL_REVIEW", "").strip()
 INTELLIGENCE_MODEL_DEEP = os.getenv("INTELLIGENCE_MODEL_DEEP", "").strip()
@@ -579,6 +593,11 @@ if INTELLIGENCE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "intelligence-sweep-fills": {"task": "apps.intelligence.tasks.sweep_fills", "schedule": 30.0},
         "intelligence-sweep-expired": {"task": "apps.intelligence.tasks.sweep_expired", "schedule": 900.0},
+        "intelligence-sweep-operator-events": {"task": "apps.intelligence.tasks.sweep_operator_events", "schedule": 60.0},
+        "intelligence-session-records": {"task": "apps.intelligence.tasks.build_session_records", "schedule": 300.0},
+        "intelligence-poll-context": {"task": "apps.intelligence.tasks.poll_context", "schedule": 300.0},
+        "intelligence-daily-briefs": {"task": "apps.intelligence.tasks.build_daily_briefs", "schedule": 900.0},
+        "intelligence-prune-context": {"task": "apps.intelligence.tasks.prune_context", "schedule": 86400.0},
         "intelligence-monitor-live": {"task": "apps.intelligence.tasks.monitor_live", "schedule": 20.0},
         "intelligence-prune-live": {"task": "apps.intelligence.tasks.prune_live_snapshots", "schedule": 86400.0},
         "intelligence-daily-learning": {"task": "apps.intelligence.tasks.daily_learning", "schedule": 86400.0},
@@ -606,6 +625,21 @@ INTELLIGENCE_BUDGET_ALARM_PCT = float(os.getenv("INTELLIGENCE_BUDGET_ALARM_PCT",
 # Informational only: a HIGH pre-trade advisory can ask for an acknowledgement but never blocks anything.
 INTELLIGENCE_ADVISORY_REQUIRE_ACK = os.getenv("INTELLIGENCE_ADVISORY_REQUIRE_ACK", "false").lower() == "true"
 INTELLIGENCE_REPLAY_COST_BPS = float(os.getenv("INTELLIGENCE_REPLAY_COST_BPS", "5"))
+# PDF export of reports (needs reportlab). Off: the endpoint answers 501 REPORT_PDF_DISABLED; JSON / Markdown / HTML still work.
+INTELLIGENCE_REPORT_PDF_ENABLED = os.getenv("INTELLIGENCE_REPORT_PDF_ENABLED", "true").lower() == "true"
+# Phase 9: one record per market session and the daily "Intelligence Report". Off until you decide.
+INTELLIGENCE_SESSION_RECORD_ENABLED = os.getenv("INTELLIGENCE_SESSION_RECORD_ENABLED", "false").lower() == "true"
+# A session record is frozen this many minutes after the exchange close (late commission corrections settle first).
+INTELLIGENCE_SESSION_FINALIZE_MINUTES = int(os.getenv("INTELLIGENCE_SESSION_FINALIZE_MINUTES", "30"))
+# Phase 10: outside context. Off until you decide. Keys are secrets: environment only.
+INTELLIGENCE_CONTEXT_ENABLED = os.getenv("INTELLIGENCE_CONTEXT_ENABLED", "false").lower() == "true"
+INTELLIGENCE_CONTEXT_SOURCES = os.getenv("INTELLIGENCE_CONTEXT_SOURCES", "finnhub,marketaux,rbi,fed")
+MARKETAUX_API_KEY = os.getenv("MARKETAUX_API_KEY", "")
+MARKETAUX_BASE_URL = os.getenv("MARKETAUX_BASE_URL", "https://api.marketaux.com/v1/news/all")
+# The key in use is on a free plan (100 requests a day): keep a hard daily cap below it.
+MARKETAUX_DAILY_CALL_CAP = int(os.getenv("MARKETAUX_DAILY_CALL_CAP", "60"))
+# Items older than this are deleted unless a frozen trade links to them.
+INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENTION_DAYS", "120"))
 
 # NFO data ingestion (apps/ingestion). Off by default: every ingestion endpoint then answers 503 INGESTION_DISABLED.
 # The backend only records what the separate ingestion runner reports; it never touches the remote DB, TWS or Dropbox.

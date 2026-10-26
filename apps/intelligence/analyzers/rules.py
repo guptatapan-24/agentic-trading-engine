@@ -17,6 +17,8 @@ DEFAULTS = {
     "hedge_fill_delay_seconds": 30,
     "pop_missed_floor": 0.60,       # predicted POP at or above this and the trade lost
     "resize_ratio_floor": 0.99,
+    "param_change_hours": 24.0,      # a settings change this recently before entry is worth a mention
+    "news_burst_zscore": 2.0,        # news volume this many standard deviations above its 30-day norm
 }
 
 IV_FACTORS = {"C1_IVRANK", "C2_VRP", "C3_TERM"}
@@ -173,6 +175,65 @@ def analyze(facts):
             "The position expired with no closing order. The strategy normally exits on expiry day; an "
             "evaluation error probably stopped it (instance in ERROR state).",
             ["metrics.exit.reason"], is_defect=True))
+
+    profile = facts.get("operator.profile.name")
+    if profile and tiny:
+        out.append(Finding(
+            "PROFILE_GATE_MARGIN_TINY", "PARAMETER_MISFIT", "LOW",
+            f"Under the {profile} risk profile the entry cleared its gate by a very small margin ("
+            + ", ".join(f"{k.split('metrics.margin.')[1]} +{m:g}" for k, m in tiny)
+            + "). A different profile moves these thresholds; one trade cannot say which profile fits.",
+            ["operator.profile.name"] + [k for k, _ in tiny]))
+
+    since_change = _num(facts, "operator.hours_since_last_change_before_entry")
+    if since_change is not None and since_change <= t["param_change_hours"]:
+        out.append(Finding(
+            "PARAM_CHANGED_NEAR_ENTRY", "PARAMETER_MISFIT", "LOW",
+            f"The strategy's settings were changed {since_change:g} hours before this entry (threshold "
+            f"{t['param_change_hours']:g} h). A fresh change has no track record, so this trade tests the change, "
+            "not the previous settings.", ["operator.hours_since_last_change_before_entry"]))
+
+    if facts.get("operator.profile_changed_during_hold") is True:
+        out.append(Finding(
+            "PROFILE_CHANGED_DURING_HOLD", "MANUAL_INTERVENTION", "MEDIUM",
+            "The risk profile was changed while the trade was open, so the exit rules may not be the ones in force "
+            "at entry.", ["operator.profile_changed_during_hold"]))
+
+    manual_orders = _num(facts, "operator.manual_orders_during_hold")
+    if manual_orders and "MANUAL_INTERVENTION" not in flags:
+        out.append(Finding(
+            "MANUAL_ORDER_DURING_HOLD", "MANUAL_INTERVENTION", "MEDIUM",
+            f"{manual_orders:g} manual order(s) were placed on this instrument while the trade was open, so the "
+            "outcome is not purely the strategy's.", ["operator.manual_orders_during_hold"], is_defect=True))
+
+    high_events = _num(facts, "metrics.ctx.high_impact_events_in_hold")
+    has_note = bool(facts.get("run_config.intent_note")) or any(k.startswith("operator.events[") and k.endswith(".note") for k in facts)
+    if facts.get("metrics.ctx.event_in_hold") is True and not has_note:
+        out.append(Finding(
+            "EVENT_IN_HOLD_UNACKNOWLEDGED", "REGIME_MISMATCH", "MEDIUM" if (high_events or 0) >= 1 else "LOW",
+            "A scheduled event that matters to this market fell inside the holding period"
+            + (f" ({high_events:g} high-impact)" if high_events else "")
+            + ", and no operator note says it was considered.",
+            [k for k in ("metrics.ctx.event_in_hold", "metrics.ctx.high_impact_events_in_hold") if k in facts]))
+
+    if facts.get("metrics.ctx.earnings_within_dte") is True:
+        out.append(Finding(
+            "EARNINGS_INSIDE_DTE", "REGIME_MISMATCH", "MEDIUM",
+            "An earnings date for the traded symbol fell inside the holding period"
+            + (" (before the structure's expiry)." if is_option else "."), ["metrics.ctx.earnings_within_dte"]))
+
+    burst = _num(facts, "metrics.ctx.news_burst_zscore")
+    if burst is not None and burst >= t["news_burst_zscore"]:
+        out.append(Finding(
+            "ENTRY_DURING_NEWS_BURST", "ENTRY_TIMING", "LOW",
+            f"News volume in the 24 hours before entry was unusually high (z-score {burst:g} against the previous 30 days; "
+            f"threshold {t['news_burst_zscore']:g}).", ["metrics.ctx.news_burst_zscore", "metrics.ctx.news_count_24h_before_entry"]))
+
+    if facts.get("context.available") is False and getattr(settings, "INTELLIGENCE_CONTEXT_ENABLED", False):
+        out.append(Finding(
+            "CONTEXT_UNAVAILABLE", "DATA_QUALITY", "LOW",
+            "No outside context (news, calendars) was stored for this trade's period, so no statement about the world around it "
+            "can be made.", ["context.available"]))
 
     if "MANUAL_INTERVENTION" in flags or facts.get("metrics.exit.reason") in {"MANUAL", "BROKER_IMPORT"}:
         out.append(Finding(

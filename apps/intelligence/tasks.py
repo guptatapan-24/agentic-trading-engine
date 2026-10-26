@@ -69,6 +69,69 @@ def sweep_fills():
         return {"error": True}
 
 
+@shared_task(name="apps.intelligence.tasks.sweep_operator_events")
+def sweep_operator_events():
+    """Journal what the engine recorded about the operator's choices: new versions, actions, manual orders (Phase 8)."""
+    try:
+        from .services.engine_events import sync
+
+        return sync()
+    except Exception:
+        logger.exception("intelligence: sweep_operator_events failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.build_session_records")
+def build_session_records():
+    """Refresh today's and yesterday's session record per exchange; freeze them after the close (Phase 9)."""
+    try:
+        from .services import session, session_narrative
+
+        return session.run_all(narrative_fn=session_narrative.for_record)
+    except Exception:
+        logger.exception("intelligence: build_session_records failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.poll_context")
+def poll_context():
+    """One tick of the outside-context poller (Phase 10): each source decides for itself whether it is due."""
+    try:
+        from .context import poller
+
+        return poller.run()
+    except Exception:
+        logger.exception("intelligence: poll_context failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.build_daily_briefs")
+def build_daily_briefs():
+    """Pre-open brief per exchange, rebuilt until the exchange opens (Phase 10)."""
+    try:
+        from .services import daily_brief
+
+        return daily_brief.run_all()
+    except Exception:
+        logger.exception("intelligence: build_daily_briefs failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.prune_context")
+def prune_context():
+    try:
+        from django.conf import settings
+
+        from .context import store
+
+        if not conf.context_enabled():
+            return {"skipped": "disabled"}
+        return {"deleted": store.prune(days=int(getattr(settings, "INTELLIGENCE_CONTEXT_RETENTION_DAYS", 120)))}
+    except Exception:
+        logger.exception("intelligence: prune_context failed")
+        return {"error": True}
+
+
 # ------------------------------------------------------------------------------------------------
 # expiry sweeper
 # ------------------------------------------------------------------------------------------------
@@ -275,9 +338,16 @@ def daily_learning():
     if not conf.enabled():
         return {"skipped": "disabled"}
     try:
-        from .services import analytics, digest, learning
+        from .services import analytics, changepoint, digest, learning, playbook
 
         result = {"retired": learning.retire_stale_lessons(), "outcomes": analytics.resolve_suggestion_outcomes()}
+        for name, fn in (("experiments", playbook.resolve_experiments), ("change_points", changepoint.refresh),
+                         ("performance", analytics.refresh_performance), ("calibration", analytics.refresh_calibration)):
+            try:  # one failing step never stops the others
+                result[name] = fn()
+            except Exception:
+                logger.exception("intelligence: daily learning step %s failed", name)
+                result[name] = "error"
         logger.info("intelligence daily digest: %s", digest.to_text(digest.build_digest(days=1)))
         return result
     except Exception:

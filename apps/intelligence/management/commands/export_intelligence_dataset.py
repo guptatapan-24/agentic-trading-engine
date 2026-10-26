@@ -16,6 +16,8 @@ TABLES = [
     ("performance_stats", m.PerformanceStat), ("calibration_stats", m.CalibrationStat),
     ("learning_events", m.LearningEvent), ("suggestion_outcomes", m.SuggestionOutcome),
     ("run_config_snapshots", m.RunConfigSnapshot), ("prompt_templates", m.PromptTemplate),
+    ("operator_events", m.OperatorEvent), ("report_artifacts", m.ReportArtifact), ("session_records", m.SessionRecord),
+    ("context_items", m.ContextItem), ("episode_context", m.EpisodeContext), ("daily_briefs", m.DailyBrief), ("context_sources", m.ContextSource), ("change_points", m.ChangePointState),
 ]
 
 

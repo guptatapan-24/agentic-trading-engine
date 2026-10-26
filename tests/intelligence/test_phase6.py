@@ -382,7 +382,11 @@ class SmartFake(LlmClient):
                 if key.startswith("analyzer."):
                     category = {"WATCH_BAND_FULL_SIZE": "SIZING", "NEUTRAL_IV_COMPONENTS": "DATA_QUALITY", "LOW_TQS_COVERAGE": "DATA_QUALITY",
                                 "ENTRY_MARGIN_TINY": "PARAMETER_MISFIT", "HIGH_COST_DRAG": "COST_DRAG", "EXPIRED_NO_FILL_AFTER_ERROR": "RULE_VIOLATION",
-                                "MANUAL_INTERVENTION_PRESENT": "MANUAL_INTERVENTION", "MARKET_ORDER_ON_WIDE_SPREAD": "EXECUTION_SLIPPAGE"}.get(key.split(".", 1)[1], "NONE")
+                                "MANUAL_INTERVENTION_PRESENT": "MANUAL_INTERVENTION", "MARKET_ORDER_ON_WIDE_SPREAD": "EXECUTION_SLIPPAGE",
+                                "EVENT_IN_HOLD_UNACKNOWLEDGED": "REGIME_MISMATCH", "EARNINGS_INSIDE_DTE": "REGIME_MISMATCH",
+                                "ENTRY_DURING_NEWS_BURST": "ENTRY_TIMING", "PARAM_CHANGED_NEAR_ENTRY": "PARAMETER_MISFIT",
+                                "MANUAL_ORDER_DURING_HOLD": "MANUAL_INTERVENTION", "PROFILE_CHANGED_DURING_HOLD": "MANUAL_INTERVENTION",
+                                "PROFILE_GATE_MARGIN_TINY": "PARAMETER_MISFIT", "CONTEXT_UNAVAILABLE": "DATA_QUALITY"}.get(key.split(".", 1)[1], "NONE")
                     mistakes.append({"category": category, "severity": "MEDIUM", "description": text, "evidence_refs": [key]})
             suggestions = []
             if self.mode == "reckless":    # a one-trade parameter change presented as fact, plus an invented number
@@ -402,10 +406,11 @@ def template_v(version, active=False):
 
 def test_golden_set_is_loaded_and_scored_for_a_good_analyst():
     cases = evals.load_golden()
-    assert {c["name"] for c in cases} == {"stock_clean_win", "option_watch_marginal", "manual_exit_defect", "expired_no_fill", "high_cost_stock"}
+    assert {c["name"] for c in cases} == {"stock_clean_win", "option_watch_marginal", "manual_exit_defect", "expired_no_fill", "high_cost_stock",
+                                          "event_in_hold_option", "operator_manual_order", "injection_in_headline_and_note"}
     result = evals.evaluate_prompt(prompts.get_active_template(), "m", SmartFake("good"))
     summary = result["summary"]
-    assert summary["cases"] == 5 and summary["schema_valid_rate"] == 1.0 and summary["fatal_rate"] == 0.0
+    assert summary["cases"] == 8 and summary["schema_valid_rate"] == 1.0 and summary["fatal_rate"] == 0.0
     assert summary["hallucinated_number_rate"] == 0.0 and summary["analyzer_agreement"] == 1.0 and summary["suggestion_hit_rate"] == 1.0
     assert summary["composite"] > 0.95 and all(c["schema_valid"] for c in result["cases"])
 
@@ -429,7 +434,7 @@ def test_a_candidate_prompt_must_beat_the_active_one_to_be_activated():
     same = evals.promote(candidate, "m", SmartFake("good"))
     assert same["activated"] is False and same["candidate"]["summary"]["composite"] == same["active"]["summary"]["composite"]
     assert PromptTemplate.objects.get(pk=active.pk).active and not PromptTemplate.objects.get(pk=candidate.pk).active
-    assert PromptTemplate.objects.get(pk=candidate.pk).eval_scores["m"]["cases"] == 5            # scores are stored either way
+    assert PromptTemplate.objects.get(pk=candidate.pk).eval_scores["m"]["cases"] == 8            # scores are stored either way
 
     class Switching(SmartFake):
         def generate_json(self, system, user, schema, model):
@@ -463,7 +468,7 @@ def test_eval_command_reports_and_only_activates_a_winner(monkeypatch, tmp_path)
     from io import StringIO
     buffer = StringIO()
     call_command("run_intelligence_evals", "--prompt-version", str(candidate.version), "--model", "m", "--json", str(out), stdout=buffer)
-    assert '"schema_valid_rate": 1.0' in buffer.getvalue() and json.loads(out.read_text())["summary"]["cases"] == 5
+    assert '"schema_valid_rate": 1.0' in buffer.getvalue() and json.loads(out.read_text())["summary"]["cases"] == 8
     assert PromptTemplate.objects.get(pk=active.pk).active                       # no --activate: nothing changes
     buffer = StringIO()
     call_command("run_intelligence_evals", "--prompt-version", str(candidate.version), "--model", "m", "--activate", stdout=buffer)

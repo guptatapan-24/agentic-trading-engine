@@ -53,25 +53,29 @@ def _grid(values, steps=5):
     return sorted(picks)[1:]  # the smallest value would keep everything: not a filter
 
 
-def _summarise(label, parameter, threshold, kept, removed, comparisons, seed):
+FDR_Q = 0.10
+
+
+def _summarise(label, parameter, threshold, kept, removed, seed, p_value, q_value, alpha_adjusted):
     kept_values, removed_values = [r["bps"] for r in kept], [r["bps"] for r in removed]
     mean_kept, low, high = stats.bootstrap_ci(kept_values, seed=seed, resamples=500)
     delta, d_low, d_high = stats.diff_ci(kept_values, removed_values, seed=seed, resamples=500)
-    # a Bonferroni-style widening: the reported interval is at the corrected confidence level
+    # interval at the false-coverage-rate-adjusted level: wider the more filters were compared (Benjamini-Yekutieli)
     corrected = None
     if kept_values and removed_values and len(kept_values) > 1 and len(removed_values) > 1:
         import numpy as np
 
-        alpha = 0.05 / max(1, comparisons)
         rng = np.random.default_rng(seed)
         a, b = np.asarray(kept_values), np.asarray(removed_values)
         diffs = rng.choice(a, size=(500, len(a))).mean(axis=1) - rng.choice(b, size=(500, len(b))).mean(axis=1)
-        corrected = [float(np.quantile(diffs, alpha / 2)), float(np.quantile(diffs, 1 - alpha / 2))]
+        corrected = [float(np.quantile(diffs, alpha_adjusted / 2)), float(np.quantile(diffs, 1 - alpha_adjusted / 2))]
     return {
         "filter": label, "parameter": parameter, "threshold": threshold, "n_kept": len(kept), "n_removed": len(removed),
         "mean_kept_bps": mean_kept, "mean_removed_bps": stats.mean(removed_values),
         "delta_bps": delta, "delta_ci": [d_low, d_high], "delta_ci_corrected": corrected,
-        "holds_after_correction": bool(corrected and corrected[0] > 0), "too_few": len(kept) < MIN_KEPT,
+        "p_value": p_value, "q_value": q_value,
+        "holds_after_correction": bool(q_value is not None and q_value <= FDR_Q and delta is not None and delta > 0 and len(kept) >= MIN_KEPT),
+        "too_few": len(kept) < MIN_KEPT,
     }
 
 
@@ -81,7 +85,7 @@ def options_filter_sweep(strategy_key, currency=None):
            "warnings": ["Hypotheses only. These filters are tested on trades that already passed the live gates, so they can "
                         "only be tightened, never loosened.",
                         "Each extra filter and threshold tried is another chance to find a pattern by luck; see `comparisons` and "
-                        "`holds_after_correction`."]}
+                        "`holds_after_correction` (Benjamini-Hochberg false-discovery control across every filter tried)."]}
     if len(rows) < int(getattr(settings, "INTELLIGENCE_MIN_EPISODES_FOR_SUGGESTION", 8)):
         out["warnings"].append(f"Insufficient data: n = {len(rows)} option trades.")
         return out
@@ -95,12 +99,20 @@ def options_filter_sweep(strategy_key, currency=None):
     if any(r["metrics"].get("opt.decision_band") for r in rows):
         candidates.append(("exclude_watch_band", "opt.decision_band", "WATCH", lambda r: r["metrics"].get("opt.decision_band") != "WATCH"))
     out["comparisons"] = len(candidates)
+    tested = []
     for index, (label, key, threshold, keep) in enumerate(candidates):
         kept = [r for r in rows if keep(r)]
         removed = [r for r in rows if not keep(r)]
         if not kept or not removed:
             continue
-        out["results"].append(_summarise(label, key, threshold, kept, removed, len(candidates), seed=index + 1))
+        p_value = stats.permutation_pvalue([r["bps"] for r in kept], [r["bps"] for r in removed], "positive", seed=index + 1, resamples=1000)
+        tested.append((label, key, threshold, kept, removed, index + 1, p_value))
+    # one family: every filter and threshold tried is a hypothesis, so false discoveries are controlled across all of them
+    qs = stats.bh_adjust([t[6] for t in tested])
+    rejected = sum(1 for q in qs if q is not None and q <= FDR_Q)
+    alpha_adjusted = max(1e-4, FDR_Q * max(1, rejected) / max(1, len(tested)))
+    for (label, key, threshold, kept, removed, seed, p_value), q in zip(tested, qs):
+        out["results"].append(_summarise(label, key, threshold, kept, removed, seed, p_value, q, alpha_adjusted))
     out["results"].sort(key=lambda r: -(r["delta_bps"] if r["delta_bps"] is not None else -1e18))
     return out
 

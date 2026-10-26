@@ -12,6 +12,7 @@ from .api_utils import error, json_body, run_idempotent, staff_required
 from .models import EpisodeLiveSnapshot, LiveAlert, LlmRunLog, TradeEpisode
 from .services import commentary as commentary_service
 from .services import report as report_service
+from .services import report_export
 from .views import _episode_row
 
 MAX_LIMIT = 200
@@ -138,9 +139,17 @@ def episode_report(request, episode_id):
     episode = (TradeEpisode.objects.filter(pk=episode_id).select_related("metrics_row", "evidence_snapshot").first())
     if episode is None:
         return error(404, "EPISODE_NOT_FOUND", "Trade episode not found")
-    report = report_service.build_report(episode)
-    if request.GET.get("format") == "markdown":
-        return HttpResponse(report_service.to_markdown(report), content_type="text/markdown; charset=utf-8")
-    if request.GET.get("format") not in (None, "", "json"):
-        return error(400, "INVALID_FORMAT", "format must be json or markdown")
-    return response(report)
+    fmt = (request.GET.get("format") or "json").lower()
+    if fmt not in {"json", "markdown", "md", "html", "pdf"}:
+        return error(400, "INVALID_FORMAT", "format must be json, markdown, html or pdf")
+    if fmt == "pdf" and not getattr(settings, "INTELLIGENCE_REPORT_PDF_ENABLED", True):
+        return error(501, "REPORT_PDF_DISABLED", "PDF export is switched off (INTELLIGENCE_REPORT_PDF_ENABLED)")
+    report, digest, artifact = report_export.freeze(episode, report_service.build_report(episode))
+    frozen = artifact is not None
+    try:
+        download = report_export.respond(fmt, report, digest, frozen, lambda ext: report_export.filename(report, episode, ext))
+    except report_export.ExportUnavailable:
+        return error(501, "REPORT_PDF_UNAVAILABLE", "The PDF library is not installed on this server")
+    if download is not None:
+        return download
+    return response({**report, "content_hash": digest, "frozen": frozen, "artifact_id": getattr(artifact, "pk", None)})

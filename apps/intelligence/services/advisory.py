@@ -67,7 +67,7 @@ def dsl_text(predicate):
 
 def _stats(strategy_key, instrument):
     rows = []
-    query = PerformanceStat.objects.filter(strategy_key=strategy_key, regime="", structure="", mode="")
+    query = PerformanceStat.objects.filter(strategy_key=strategy_key, regime="", structure="", mode="", risk_profile="", context="")
     for row in query.filter(strategy_version=0, instrument="").order_by("currency"):
         rows.append(_stat_row(row, "all instruments"))
     if instrument:

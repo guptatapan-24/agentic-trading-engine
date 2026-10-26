@@ -53,7 +53,7 @@ def health_extras():
 def prometheus_text():
     from prometheus_client import CollectorRegistry, Gauge, generate_latest
 
-    from apps.intelligence.llm.circuit import gemini_breaker
+    from apps.intelligence.llm.circuit import breaker_for
 
     registry = CollectorRegistry()
     gauge = lambda name, doc, labels=(): Gauge(name, doc, labels, registry=registry)  # noqa: E731
@@ -65,7 +65,7 @@ def prometheus_text():
     gauge("intelligence_llm_cost_usd_today", "LLM spend today in USD").set(float(state["spent_today_usd"]))
     gauge("intelligence_llm_budget_usd", "Daily LLM budget in USD (0 = unlimited)").set(float(state["daily_usd"]))
     gauge("intelligence_budget_alarm", "1 when spend passed the alarm threshold").set(1 if state["alarm"] else 0)
-    gauge("intelligence_circuit_breaker_open", "1 when the Gemini circuit breaker is open").set(1 if gemini_breaker.state == "OPEN" else 0)
+    gauge("intelligence_circuit_breaker_open", "1 when the circuit breaker of the configured LLM provider is open").set(1 if breaker_for(conf.provider()).state == "OPEN" else 0)
     rate = reject_rate()
     gauge("intelligence_suggestion_reject_rate", "Share of decided suggestions that were rejected").set(-1 if rate is None else rate)
     suggestions = gauge("intelligence_suggestions", "Suggestions by status", ["status"])
