@@ -1,6 +1,6 @@
 import {queryOptions} from '@tanstack/react-query'
 import {mutationOptions, request, withQuery} from '../../api/client'
-import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport, IntelligenceLesson, LearningEventRow, PerformanceRow, CalibrationRow, LearningDigest, PreTradeAdvisoryData, WeeklyReviewRow, CounterfactualSweep} from './types'
+import type {EpisodeFilters, IntelligenceEpisode, IntelligenceEpisodeDetail, IntelligenceHealth, IntelligenceReview, EpisodeLive, OpenEpisodeRow, TradeReport, IntelligenceLesson, LearningEventRow, PerformanceRow, CalibrationRow, LearningDigest, PreTradeAdvisoryData, WeeklyReviewRow, CounterfactualSweep, DailyReport, SessionRow, ExperimentRow, ChangePointRow} from './types'
 
 // Kept separate from the trading queries so an intelligence failure can never affect them.
 export const intelligenceQueries = {
@@ -95,6 +95,30 @@ export const intelligenceQueries = {
     queryFn: () => request<CounterfactualSweep>(withQuery('intelligence/counterfactuals/options/', {strategy_key: strategyKey})),
     enabled: Boolean(strategyKey),
     retry: false,
+  }),
+  experiments: (status = '') => queryOptions({
+    queryKey: ['intelligence', 'experiments', status],
+    queryFn: () => request<ExperimentRow[]>(withQuery('intelligence/experiments/', {status})),
+    retry: false,
+    refetchInterval: 60_000,
+  }),
+  changePoints: () => queryOptions({
+    queryKey: ['intelligence', 'changepoints'],
+    queryFn: () => request<ChangePointRow[]>('intelligence/changepoints/'),
+    retry: false,
+    refetchInterval: 120_000,
+  }),
+  dailyReport: (date = '', zone = '') => queryOptions({
+    queryKey: ['intelligence', 'daily-report', date, zone],
+    queryFn: () => request<DailyReport>(withQuery('intelligence/reports/daily/', {date, zone})),
+    retry: false,
+    refetchInterval: 120_000,
+  }),
+  sessions: () => queryOptions({
+    queryKey: ['intelligence', 'sessions'],
+    queryFn: () => request<SessionRow[]>('intelligence/sessions/'),
+    retry: false,
+    refetchInterval: 120_000,
   }),
   episode: (id?: number | null) => queryOptions({
     queryKey: ['intelligence', 'episode', id ?? 'none'],

@@ -5,6 +5,7 @@ import {MemoryRouter, Route, Routes} from 'react-router-dom'
 import {afterEach, expect, test, vi} from 'vitest'
 import {LivePage} from '../src/features/intelligence/LivePage'
 import {ReportPage} from '../src/features/intelligence/ReportPage'
+import {SessionsPage} from '../src/features/intelligence/SessionsPage'
 
 const episode = {
   id: 9, strategy_key: 'RPS_OPTIONS_AUTO_SELECTOR', instance_id: 5, instance_name: 'NIFTY condor', strategy_version: 1,
@@ -87,4 +88,118 @@ test('the report page renders every block type and offers a markdown download', 
   const table = screen.getByRole('table')
   expect(within(table).getByText('PARAMETER')).toBeInTheDocument()
   expect(screen.getByRole('button', {name: 'Download Markdown'})).toBeEnabled()
+})
+
+test('the report page downloads PDF and HTML through the server, keeps the server file name, and shows the frozen hash', async () => {
+  const requested: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    if (/report$/.test(url.pathname) && url.searchParams.get('format')) {
+      requested.push(url.searchParams.get('format') as string)
+      return new Response('%PDF-1.4 test', {headers: {'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="finflock_SMA_CROSSOVER_AAPL_episode9_20261023.pdf"'}})
+    }
+    if (/report$/.test(url.pathname)) return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: {
+      episode_id: 9, title: 'AAPL net long trade report', report_version: '2', frozen: true, content_hash: 'ab'.repeat(32), artifact_id: 1,
+      sections: [{id: 'selection', title: 'What you selected', blocks: [{type: 'kv', rows: [{label: 'Risk profile', value: 'NEUTRAL'}]}]}]}}))
+    return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: []}))
+  }))
+  const clicks: string[] = []
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicks.push(this.download) })
+  wrap(<Routes><Route path="/intelligence/episodes/:episodeId/report" element={<ReportPage />} /></Routes>, '/intelligence/episodes/9/report')
+  expect(await screen.findByText('What you selected')).toBeInTheDocument()
+  expect(screen.getByLabelText('Report provenance')).toHaveTextContent('Frozen report · version 2 · content hash abababababababab')
+  await userEvent.click(screen.getByRole('button', {name: 'Download PDF'}))
+  await userEvent.click(screen.getByRole('button', {name: 'Download HTML'}))
+  await waitFor(() => expect(clicks).toHaveLength(2))
+  expect(requested).toEqual(['pdf', 'html'])
+  expect(clicks[0]).toBe('finflock_SMA_CROSSOVER_AAPL_episode9_20261023.pdf')
+  create.mockRestore()
+  anchor.mockRestore()
+})
+
+test('a failed download shows the server message instead of saving an error page', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    if (/report$/.test(url.pathname) && url.searchParams.get('format')) {
+      return new Response(JSON.stringify({ok: false, data: null, error: {code: 'REPORT_PDF_UNAVAILABLE', message: 'The PDF library is not installed on this server'}, meta: {}}), {status: 501})
+    }
+    return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: {episode_id: 9, title: 'T', sections: []}}))
+  }))
+  const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  wrap(<Routes><Route path="/intelligence/episodes/:episodeId/report" element={<ReportPage />} /></Routes>, '/intelligence/episodes/9/report')
+  await userEvent.click(await screen.findByRole('button', {name: 'Download PDF'}))
+  expect(await screen.findByText(/The PDF library is not installed on this server/)).toBeInTheDocument()
+  expect(save).not.toHaveBeenCalled()
+  save.mockRestore()
+})
+
+const dailyReport = {
+  scope: 'daily', date: '2026-10-14', title: 'Intelligence Report - 14 October 2026', report_version: 'D1', content_hash: 'cd'.repeat(32), frozen: false, artifact_id: null,
+  sections: [
+    {id: 'xnse-headline', title: 'NSE: headline (INR only)', blocks: [{type: 'kv', rows: [{label: 'Net P&L after costs', value: '829.00 INR'}]}]},
+    {id: 'xnse-not-taken', title: 'NSE: decisions not taken', blocks: [{type: 'table', columns: ['Strategy', 'Closest to trading'], rows: [['NIFTY condor', 'RPS 59 vs 60 (-1.0) at 10:30:00']]}]},
+  ],
+}
+
+function mockSessions(captured: string[]) {
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    captured.push(`${url.pathname}${url.search}`)
+    if (/reports\/daily$/.test(url.pathname) && url.searchParams.get('format')) {
+      return new Response('%PDF-1.4 test', {headers: {'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="finflock_intelligence_report_2026-10-14.pdf"'}})
+    }
+    if (/reports\/daily$/.test(url.pathname)) return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: dailyReport}))
+    if (/sessions$/.test(url.pathname)) return new Response(JSON.stringify({ok: true, error: null, meta: {total: 1}, data: [
+      {zone: 'XNSE', session_date: '2026-10-14', status: 'FINAL', currency: 'INR', headline: {closed_trades: 1, net_pnl: '829.00', currency: 'INR', decisions_total: 5, open_at_asof: 0}, narrative_status: 'OK'}]}))
+    return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: []}))
+  }))
+}
+
+test('the sessions page shows the daily report, the live-view notice and stored sessions', async () => {
+  const captured: string[] = []
+  mockSessions(captured)
+  wrap(<SessionsPage />)
+  expect(await screen.findByText('Intelligence Report - 14 October 2026')).toBeInTheDocument()
+  expect(screen.getByText('829.00 INR')).toBeInTheDocument()
+  expect(screen.getByText('RPS 59 vs 60 (-1.0) at 10:30:00')).toBeInTheDocument()
+  expect(screen.getByLabelText('Report provenance')).toHaveTextContent('Live view (not frozen')
+  expect(screen.getByLabelText('Report provenance')).toHaveTextContent('content hash cdcdcdcdcdcdcdcd')
+  expect(await screen.findByLabelText('Stored sessions')).toHaveTextContent('XNSE 2026-10-14 (final)')
+  expect(screen.getByRole('tab', {name: 'Sessions'})).toBeInTheDocument()
+})
+
+test('choosing an exchange asks the server for exactly that report and downloads the PDF under the server file name', async () => {
+  const captured: string[] = []
+  mockSessions(captured)
+  const clicks: string[] = []
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicks.push(this.download) })
+  wrap(<SessionsPage />)
+  await screen.findByText('Intelligence Report - 14 October 2026')
+  await userEvent.selectOptions(screen.getByLabelText('Exchange'), 'XNSE')
+  await waitFor(() => expect(captured.some((c) => c.includes('zone=XNSE') && !c.includes('format='))).toBe(true))
+  await userEvent.click(screen.getByRole('button', {name: 'Download PDF'}))
+  await waitFor(() => expect(clicks).toEqual(['finflock_intelligence_report_2026-10-14.pdf']))
+  expect(captured.some((c) => c.includes('format=pdf') && c.includes('zone=XNSE'))).toBe(true)
+  anchor.mockRestore()
+})
+
+test('a failed session report download shows the server message', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    if (/reports\/daily$/.test(url.pathname) && url.searchParams.get('format')) {
+      return new Response(JSON.stringify({ok: false, data: null, error: {code: 'REPORT_PDF_DISABLED', message: 'PDF export is switched off'}, meta: {}}), {status: 501})
+    }
+    if (/reports\/daily$/.test(url.pathname)) return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: dailyReport}))
+    return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: []}))
+  }))
+  const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  wrap(<SessionsPage />)
+  await userEvent.click(await screen.findByRole('button', {name: 'Download PDF'}))
+  expect(await screen.findByText(/PDF export is switched off/)).toBeInTheDocument()
+  expect(save).not.toHaveBeenCalled()
+  save.mockRestore()
 })

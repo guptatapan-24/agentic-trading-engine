@@ -77,7 +77,7 @@ export interface IntelligenceSuggestion {
   review_id: number
   instance_id: number
   instance_name: string
-  kind: 'PARAMETER' | 'SIZING' | 'RISK' | 'PROCESS' | 'DATA' | 'CODE'
+  kind: 'PARAMETER' | 'SIZING' | 'RISK' | 'PROCESS' | 'DATA' | 'CODE' | 'EXPERIMENT'
   parameter_key: string
   current_value: unknown
   proposed_value: unknown
@@ -92,6 +92,7 @@ export interface IntelligenceSuggestion {
   decided_by: string
   decision_reason: string
   applied_version_id: number | null
+  experiment?: ExperimentInfo | null
 }
 
 export interface IntelligenceMistake {
@@ -183,6 +184,11 @@ export interface TradeReport {
   episode_id: number
   title: string
   sections: {id: string; title: string; blocks: ReportBlock[]}[]
+  report_version?: string
+  content_hash?: string
+  frozen?: boolean
+  artifact_id?: number | null
+  provenance?: Record<string, unknown>
 }
 
 export type LessonStatus = 'HYPOTHESIS' | 'SUPPORTED' | 'ESTABLISHED' | 'REFUTED' | 'RETIRED'
@@ -201,6 +207,8 @@ export interface IntelligenceLesson {
   n: number
   forward_trades: number
   posterior_mean: number
+  p_value?: number | null
+  q_value?: number | null
   effect_size_bps: number | null
   effect_ci_low: number | null
   effect_ci_high: number | null
@@ -219,6 +227,66 @@ export interface LearningEventRow {
   created_at: string
 }
 
+export interface HistoryCheck {
+  n_match: number
+  n_other: number
+  mean_match_bps: number | null
+  mean_other_bps: number | null
+  delta_bps: number | null
+  p_value: number | null
+  verdict: string
+}
+
+export interface ExperimentInfo {
+  title: string
+  try: string
+  metric: string
+  direction: 'positive' | 'negative'
+  min_n: number
+  paper_only: boolean
+  stop_rule: string
+  history_check?: HistoryCheck
+  predicate?: Record<string, LessonCondition[]>
+}
+
+export interface ExperimentRow {
+  id: number
+  review_id: number
+  strategy_key: string
+  instance_name: string
+  status: SuggestionStatus
+  title: string
+  try: string
+  condition: string
+  metric: string
+  direction: string
+  min_n: number
+  paper_only: boolean
+  stop_rule: string
+  rule_id: string
+  expected_effect: string
+  history_check: HistoryCheck | null
+  progress: {matching_forward_trades: number; needed: number}
+  outcome: {result: 'HELPED' | 'HURT' | 'INCONCLUSIVE'; n_condition: number; n_rest: number; delta_bps: number | null; q_value?: number | null; reading?: string} | null
+  created_at: string
+}
+
+export interface ChangePointRow {
+  strategy_key: string
+  currency: string
+  metric: 'RETURN' | 'POP_CALIBRATION'
+  status: 'INSUFFICIENT' | 'STABLE' | 'EDGE_DECAY' | 'EDGE_IMPROVEMENT'
+  n: number
+  statistic: number | null
+  threshold: number | null
+  reference_n: number
+  baseline_mean: number | null
+  baseline_sd: number | null
+  change_index: number | null
+  change_at: string | null
+  note: string
+}
+
 export interface PerformanceRow {
   strategy_key: string
   strategy_version: number | null
@@ -233,6 +301,11 @@ export interface PerformanceRow {
   ci_low_bps: number | null
   ci_high_bps: number | null
   sum_net_pnl: string
+  risk_profile?: string
+  context?: string
+  shrunk_mean_bps?: number | null
+  shrunk_sd_bps?: number | null
+  shrinkage?: number | null
 }
 
 export interface CalibrationRow {
@@ -250,6 +323,8 @@ export interface LearningDigest {
   closed_trades: {total: number; per_currency: Record<string, {n: number; wins: number; net_pnl: number}>}
   lessons: {created: string[]; promoted: {statement: string; to: string}[]; retired_or_refuted: {statement: string; to: string}[]; reinforced: number; contradicted: number; by_status: Record<string, number>}
   open_suggestions: number
+  experiments_waiting?: number
+  change_points?: {strategy_key: string; metric: string; status: string; n: number}[]
   notes: string[]
 }
 
@@ -305,4 +380,24 @@ export interface CounterfactualSweep {
   comparisons: number
   warnings: string[]
   results: CounterfactualResult[]
+}
+
+export interface DailyReport {
+  scope: 'daily'
+  date: string
+  title: string
+  report_version: string
+  content_hash: string
+  frozen: boolean
+  artifact_id: number | null
+  sections: {id: string; title: string; blocks: ReportBlock[]}[]
+}
+
+export interface SessionRow {
+  zone: string
+  session_date: string
+  status: 'OPEN' | 'FINAL'
+  currency: string
+  headline: {closed_trades: number | null; net_pnl: string | null; currency: string; decisions_total: number | null; open_at_asof: number | null}
+  narrative_status: string | null
 }

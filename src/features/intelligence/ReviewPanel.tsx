@@ -34,6 +34,15 @@ function SuggestionCard({suggestion, onDecide, busy}: {suggestion: IntelligenceS
       <strong>{suggestion.kind}{suggestion.parameter_key ? ` · ${suggestion.parameter_key}` : ''}</strong>
     </header>
     {suggestion.kind === 'PARAMETER' && <p className="mono">{show(suggestion.current_value)} → {show(suggestion.proposed_value)}</p>}
+    {suggestion.kind === 'EXPERIMENT' && suggestion.experiment && <>
+      <p><strong>{suggestion.experiment.title}</strong></p>
+      <p>{suggestion.experiment.try}</p>
+      <dl className="detail-list">
+        <div><dt>Matching trades needed</dt><dd>{suggestion.experiment.min_n} (paper first)</dd></div>
+        <div><dt>What past trades say</dt><dd>{suggestion.experiment.history_check?.verdict ?? 'no automatic check'}</dd></div>
+        <div><dt>When it stops</dt><dd>{suggestion.experiment.stop_rule}</dd></div>
+      </dl>
+    </>}
     <p>{suggestion.rationale}</p>
     <dl className="detail-list">
       <div><dt>Expected effect</dt><dd>{show(suggestion.expected_effect)}</dd></div>
@@ -42,8 +51,8 @@ function SuggestionCard({suggestion, onDecide, busy}: {suggestion: IntelligenceS
       {suggestion.decision_reason && <div><dt>Decision</dt><dd>{suggestion.decision_reason}</dd></div>}
     </dl>
     {open && <div className="row-actions">
-      <button className="button-primary" disabled={busy} onClick={() => onDecide('accept')}>{suggestion.kind === 'PARAMETER' ? 'Accept: create new version' : 'Accept as advice'}</button>
-      <button className="button-secondary" disabled={busy} onClick={() => onDecide('acknowledge')}>Acknowledge only</button>
+      {suggestion.kind !== 'EXPERIMENT' && <button className="button-primary" disabled={busy} onClick={() => onDecide('accept')}>{suggestion.kind === 'PARAMETER' ? 'Accept: create new version' : 'Accept as advice'}</button>}
+      <button className={suggestion.kind === 'EXPERIMENT' ? 'button-primary' : 'button-secondary'} disabled={busy} onClick={() => onDecide('acknowledge')}>{suggestion.kind === 'EXPERIMENT' ? 'Track this plan' : 'Acknowledge only'}</button>
       <button className="button-secondary" disabled={busy} onClick={() => onDecide('reject')}>Reject</button>
     </div>}
     {open && suggestion.kind === 'PARAMETER' && <small>Accepting creates a new strategy version for a disabled, flat strategy. It never enables or activates anything.</small>}
@@ -108,9 +117,12 @@ export function ReviewPanel({episodeId}: {episodeId: number}) {
     {item.strengths.length > 0 && <TerminalPanel id="intelligence-review-strengths" title="Strengths"><ul>{item.strengths.map((s, index) => <li key={index}>{s.description}</li>)}</ul></TerminalPanel>}
     <TerminalPanel id="intelligence-review-suggestions" title="Suggestions (advice only)">
       {problem && <ErrorState title="Suggestion not applied" error={new Error(problem)} compact />}
-      {item.suggestions.length === 0 ? <EmptyState title="No suggestions" description="One trade is rarely evidence for a change." /> :
-        item.suggestions.map((s) => <SuggestionCard key={s.id} suggestion={s} busy={decide.isPending} onDecide={(decision) => {setProblem(null); setPending({suggestion: s, decision})}} />)}
+      {item.suggestions.filter((s) => s.kind !== 'EXPERIMENT').length === 0 ? <EmptyState title="No suggestions" description="One trade is rarely evidence for a change." /> :
+        item.suggestions.filter((s) => s.kind !== 'EXPERIMENT').map((s) => <SuggestionCard key={s.id} suggestion={s} busy={decide.isPending} onDecide={(decision) => {setProblem(null); setPending({suggestion: s, decision})}} />)}
     </TerminalPanel>
+    {item.suggestions.some((s) => s.kind === 'EXPERIMENT') && <TerminalPanel id="intelligence-review-playbook" title="What to try next time (measurement plans, nothing is changed)">
+      {item.suggestions.filter((s) => s.kind === 'EXPERIMENT').map((s) => <SuggestionCard key={s.id} suggestion={s} busy={decide.isPending} onDecide={(decision) => {setProblem(null); setPending({suggestion: s, decision})}} />)}
+    </TerminalPanel>}
     {item.open_questions.length > 0 && <TerminalPanel id="intelligence-review-questions" title="Open questions" defaultOpen={false}><ul>{item.open_questions.map((q, index) => <li key={index}>{q}</li>)}</ul></TerminalPanel>}
     <ConfirmActionDialog
       open={pending !== null}

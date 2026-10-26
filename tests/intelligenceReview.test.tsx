@@ -104,3 +104,53 @@ test('a fallback review is labelled and a missing review is explained', async ()
   renderPanel()
   expect(await screen.findByText('No review yet')).toBeInTheDocument()
 })
+
+// ----------------------------------------------------------------------------------------- Phase 11
+const experiment = (overrides: Record<string, unknown> = {}) => suggestion({
+  id: 21, kind: 'EXPERIMENT', parameter_key: '', current_value: null, proposed_value: null, rationale: 'A scheduled event fell inside the holding period.',
+  expected_effect: 'Net return is lower when a relevant event falls inside the hold.', risk_of_change: 'None until you act: this is a measurement plan, nothing is changed.',
+  evidence_needed: '8 later trades that match the condition.',
+  experiment: {title: 'Trades held through a scheduled market event', try: 'Say so in the intent note when you knowingly hold through an event.', metric: 'outcome.net_return_bps',
+               direction: 'negative', min_n: 8, paper_only: true, stop_rule: 'Resolve after 8 matching trades close; stop after 90 days if fewer have.',
+               history_check: {n_match: 6, n_other: 12, mean_match_bps: -60, mean_other_bps: 20, delta_bps: -80, p_value: 0.012,
+                               verdict: 'SUGGESTIVE: matching trades averaged -60.0 bps against 20.0 bps (n = 6 vs 12). Not enough on its own.'}}, ...overrides,
+})
+
+test('measurement plans get their own panel with the history check, a stop rule and no accept-as-advice button', async () => {
+  mockApi(review({suggestions: [suggestion(), experiment()]}))
+  renderPanel()
+  const panel = await waitFor(() => {
+    const found = document.querySelector('[data-panel-id="intelligence-review-playbook"]')
+    expect(found).not.toBeNull()
+    return found as HTMLElement
+  })
+  expect(within(panel).getByText('Trades held through a scheduled market event')).toBeInTheDocument()
+  expect(within(panel).getByText('8 (paper first)')).toBeInTheDocument()
+  expect(within(panel).getByText(/SUGGESTIVE: matching trades averaged -60\.0 bps/)).toBeInTheDocument()
+  expect(within(panel).getByText(/stop after 90 days/)).toBeInTheDocument()
+  expect(within(panel).getByText('HYPOTHESIS')).toBeInTheDocument()
+  expect(within(panel).queryByRole('button', {name: 'Accept as advice'})).toBeNull()
+  expect(within(panel).getByRole('button', {name: 'Track this plan'})).toBeInTheDocument()
+  expect(screen.getByRole('button', {name: 'Accept: create new version'})).toBeInTheDocument()  // the parameter suggestion is unchanged and stays separate
+})
+
+test('tracking a plan sends an acknowledge request and never an accept', async () => {
+  mockApi(review({suggestions: [experiment()]}))
+  const user = userEvent.setup()
+  renderPanel()
+  await user.click(await screen.findByRole('button', {name: 'Track this plan'}))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('button', {name: 'Acknowledge'}))
+  await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+  const posts = calls.filter((c) => c.method === 'POST')
+  expect(posts).toHaveLength(1)
+  expect(posts[0].path).toBe('/api/v1/intelligence/suggestions/21/acknowledge')
+  expect(posts[0].headers.get('Idempotency-Key')).toBeTruthy()
+})
+
+test('with only measurement plans the advice panel says there is no suggestion', async () => {
+  mockApi(review({suggestions: [experiment()]}))
+  renderPanel()
+  expect(await screen.findByText('No suggestions')).toBeInTheDocument()
+  expect(screen.getByText('Track this plan', {selector: 'button'})).toBeInTheDocument()
+})
