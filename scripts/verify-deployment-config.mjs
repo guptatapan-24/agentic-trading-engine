@@ -35,7 +35,7 @@ if (!nginx.includes('Cache-Control "no-store"')) {
 if (!entrypoint.includes("^https?://") || !entrypoint.includes('single-line HTTP or HTTPS URL')) {
   throw new Error('Runtime Backend URL validation is missing')
 }
-if (!environmentExample.includes('BACKEND_API_URL=https://finflockqfsplatform.cloud/qfsplatform/ai_trading_engine_backend/api/v1')) {
+if (!environmentExample.includes('BACKEND_API_URL=https://finflockqfsplatform.cloud/qfsplatform/ai_trading_engine_backend1/api/v1')) {
   throw new Error('Frontend QFS Backend URL is missing')
 }
 if (!viteConfig.includes('process.env.VITE_APP_BASE_PATH')) {
