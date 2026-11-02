@@ -1,3 +1,3 @@
 window.__TRADING_ENGINE_CONFIG__ = Object.freeze({
-  apiBaseUrl: "https://qfsplatform.com/ai_trading_engine_backend/api/v1"
+  apiBaseUrl: "https://finflockqfsplatform.cloud/qfsplatform/ai_trading_engine_backend/api/v1"
 });
