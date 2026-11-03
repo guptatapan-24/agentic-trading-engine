@@ -11,7 +11,7 @@ from apps.intelligence.services import evals, prompts
 class Command(BaseCommand):
     """Score a prompt template on the golden episodes and, with --activate, replace the active one only if it wins."""
 
-    help = "Evaluate a trade_review prompt version on the golden set (costs real tokens with the gemini provider)."
+    help = "Evaluate a trade_review prompt version on the golden set (costs real tokens with the qch provider)."
 
     def add_arguments(self, parser):
         parser.add_argument("--prompt-version", type=int, required=True)

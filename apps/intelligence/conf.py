@@ -13,9 +13,13 @@ def provider():
 
 
 def model_for(tier):
-    """tier is 'review' or 'deep'. Model ids come from env only; no code defaults (R11)."""
-    name = "INTELLIGENCE_MODEL_REVIEW" if tier == "review" else "INTELLIGENCE_MODEL_DEEP"
-    return str(getattr(settings, name, "") or "").strip()
+    """tier is 'review', 'deep' or 'fast'. Model ids come from env only; no code defaults (R11).
+    'fast' is for latency-sensitive calls (live commentary) and falls back to the review model when unset."""
+    name = {"deep": "INTELLIGENCE_MODEL_DEEP", "fast": "INTELLIGENCE_MODEL_FAST"}.get(tier, "INTELLIGENCE_MODEL_REVIEW")
+    value = str(getattr(settings, name, "") or "").strip()
+    if not value and tier == "fast":
+        return model_for("review")
+    return value
 
 
 def daily_budget_usd():

@@ -49,7 +49,7 @@ def comment_on(episode, client=None):
     """Return {"commentary", "watch_items", "label", "snapshot_id", "run_id"}; raises CommentaryError."""
     if not conf.reviews_enabled():
         raise CommentaryError(409, "REVIEWS_DISABLED", "LLM features are disabled (INTELLIGENCE_REVIEWS_ENABLED)")
-    model = conf.model_for("review")
+    model = conf.model_for("fast")
     if not model:
         raise CommentaryError(409, "NO_MODEL", "No review model is configured")
     snapshot = EpisodeLiveSnapshot.objects.filter(episode=episode).order_by("-observed_at").first()

@@ -8,10 +8,9 @@ from django.test import Client
 from apps.intelligence import conf
 from apps.intelligence.guard import flush_refusal_message
 from apps.intelligence.llm import LlmError, get_client
-from apps.intelligence.llm.base import LlmMalformedResponse, LlmTimeout, validate_against_schema
+from apps.intelligence.llm.base import LlmCircuitOpen, validate_against_schema
 from apps.intelligence.llm.circuit import CircuitBreaker
 from apps.intelligence.llm.fake import FakeLLMClient
-from apps.intelligence.llm.gemini import GeminiClient
 from apps.intelligence.llm.runner import cost_usd, run_llm
 from apps.intelligence.models import IntelCursor, LlmRunLog, PromptTemplate
 
@@ -134,65 +133,46 @@ def test_cost_counts_thinking_as_output(settings):
     assert str(cost) == "2.000000"
 
 
-# ---- Gemini client (SDK stubbed, no network) --------------------------------------------------------------
-class _Resp:
-    def __init__(self, text):
-        self.text = text
-        self.usage_metadata = type("M", (), {"prompt_token_count": 10, "response_token_count": 5,
-                                             "thoughts_token_count": 3})()
+# ---- circuit breaker -------------------------------------------------------------------------------------
+class _OutageClient:
+    provider = "qch"
 
+    def __init__(self, breaker):
+        self.breaker = breaker
 
-def _gemini(responses, breaker=None):
-    client = GeminiClient(api_key="test", breaker=breaker or CircuitBreaker(), sleep=lambda s: None)
-    queue = list(responses)
-
-    class Models:
-        def generate_content(self, **kwargs):
-            item = queue.pop(0)
-            if isinstance(item, Exception):
-                raise item
-            return item
-
-    client._client = type("C", (), {"models": Models()})()
-    return client
-
-
-def test_gemini_parses_json_and_usage():
-    result = _gemini([_Resp('{"verdict":"ok"}')]).generate_json("s", "u", SCHEMA, "model-x")
-    assert result.parsed == GOOD and result.usage.thinking_tokens == 3 and result.usage.input_tokens == 10
-
-
-def test_gemini_retries_then_succeeds():
-    result = _gemini([ConnectionError("net"), _Resp('{"verdict":"ok"}')]).generate_json("s", "u", SCHEMA, "m")
-    assert result.parsed == GOOD
-
-
-def test_gemini_malformed_raises_without_retry():
-    with pytest.raises(LlmMalformedResponse):
-        _gemini([_Resp("not json")]).generate_json("s", "u", SCHEMA, "m")
-
-
-def test_gemini_timeout_classified():
-    with pytest.raises(LlmTimeout):
-        _gemini([TimeoutError("timed out")] * 3).generate_json("s", "u", SCHEMA, "m")
+    def generate_json(self, system, user, schema, model):
+        if not self.breaker.allow():
+            raise LlmCircuitOpen("QCH circuit breaker is open")
+        self.breaker.record_failure()
+        raise LlmError("outage")
 
 
 def test_circuit_breaker_opens_and_blocks_calls():
     breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=1000)
-    client = _gemini([ConnectionError("x")] * 3, breaker)
-    with pytest.raises(LlmError):
-        client.generate_json("s", "u", SCHEMA, "m")
+    client = _OutageClient(breaker)
+    for _ in range(2):
+        with pytest.raises(LlmError):
+            client.generate_json("s", "u", SCHEMA, "m")
     assert breaker.state == "OPEN"
     row, _ = run_llm(client=client, scope="T", idempotency_key="cb", system="s", user="u", schema=SCHEMA, model="m")
     assert row.status == "CIRCUIT_OPEN"
 
 
-def test_gemini_requires_key_and_model(settings):
-    settings.GEMINI_API_KEY = ""
+def test_qch_requires_key_and_base_url(settings):
+    from apps.intelligence.llm.qch import QchClient
+
+    settings.QCH_API_KEY = ""
     with pytest.raises(LlmError):
-        GeminiClient()
+        QchClient()
+    settings.QCH_BASE_URL = ""
     with pytest.raises(LlmError):
-        GeminiClient(api_key="k", breaker=CircuitBreaker()).generate_json("s", "u", SCHEMA, "")
+        QchClient(api_key="k")
+
+
+def test_gemini_provider_is_gone(settings):
+    settings.INTELLIGENCE_LLM_PROVIDER = "gemini"
+    with pytest.raises(LlmError):
+        get_client()
 
 
 def test_factory(settings):
@@ -236,8 +216,9 @@ def test_health_is_open_to_anyone():
 
 
 def test_health_for_staff_has_no_secrets(settings):
-    settings.GEMINI_API_KEY = "super-secret-key"
-    settings.INTELLIGENCE_LLM_PROVIDER = "gemini"
+    settings.QCH_API_KEY = "super-secret-key"
+    settings.QCH_BASE_URL = "https://qch.test/qch-ai"
+    settings.INTELLIGENCE_LLM_PROVIDER = "qch"
     User = get_user_model()
     User.objects.create_user("boss", password="pw", is_staff=True)
     client = Client()

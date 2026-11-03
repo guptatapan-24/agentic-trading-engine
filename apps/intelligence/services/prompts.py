@@ -1,4 +1,4 @@
-"""Versioned prompt template for the post-trade review (R11: only the JSON Schema subset Gemini supports; the
+"""Versioned prompt template for the post-trade review (R11: only the plain JSON Schema subset, since the QCH gateway refuses response_format=json_schema; the
 response is re-validated locally with the full validator anyway)."""
 from django.db import transaction
 

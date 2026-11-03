@@ -23,7 +23,7 @@ BROKER_SESSION_ENCRYPTION_KEY = "backend-test-encryption-key"
 # process survives, so a throttled second case would find no row. 0 disables it.
 EXECUTION_WORKER_HEARTBEAT_WRITE_INTERVAL_SECONDS = 0
 
-# The test suite must never depend on, or leak into, a developer's real intelligence settings or reach Gemini (R9).
+# The test suite must never depend on, or leak into, a developer's real intelligence settings or reach the LLM gateway (R9).
 INTELLIGENCE_ENABLED = False
 INTELLIGENCE_REVIEWS_ENABLED = False
 INTELLIGENCE_LLM_PROVIDER = "fake"
@@ -37,7 +37,7 @@ QCH_CONNECT_TIMEOUT_SECONDS = 5.0
 QCH_MAX_TOKENS_CEILING = 32768
 QCH_TIMEOUT_DEEP_SECONDS = 300.0
 INTELLIGENCE_LLM_MAX_CONCURRENCY = 3
-GEMINI_API_KEY = ""
+INTELLIGENCE_MODEL_FAST = ""
 INTELLIGENCE_MODEL_REVIEW = ""
 INTELLIGENCE_MODEL_DEEP = ""
 INTELLIGENCE_DAILY_BUDGET_USD = "0"

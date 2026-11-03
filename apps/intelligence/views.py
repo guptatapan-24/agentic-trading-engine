@@ -44,8 +44,7 @@ def health(request):
         "provider": provider,
         "models": {"review_configured": bool(conf.model_for("review")),
                    "deep_configured": bool(conf.model_for("deep"))},
-        "api_key_configured": (bool(getattr(settings, "GEMINI_API_KEY", "")) if provider == "gemini"
-                               else bool(getattr(settings, "QCH_API_KEY", "")) and bool(getattr(settings, "QCH_BASE_URL", ""))
+        "api_key_configured": (bool(getattr(settings, "QCH_API_KEY", "")) and bool(getattr(settings, "QCH_BASE_URL", ""))
                                if provider == "qch" else None),
         "prices_configured": bool(str(getattr(settings, "INTELLIGENCE_PRICE_OUTPUT_PER_MTOK_USD", "0") or "0") != "0"),
         "budget": {"daily_usd": str(conf.daily_budget_usd()), "spent_today_usd": str(spent_today_usd())},

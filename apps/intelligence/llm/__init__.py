@@ -5,7 +5,7 @@ from .base import (  # noqa: F401
 
 
 def get_client():
-    """Return the configured client. 'qch' needs QCH_API_KEY, 'gemini' needs GEMINI_API_KEY; 'fake' is for tests only."""
+    """Return the configured client. 'qch' needs QCH_API_KEY and QCH_BASE_URL; 'fake' is for tests only."""
     from apps.intelligence import conf
 
     name = conf.provider()
@@ -13,10 +13,6 @@ def get_client():
         from .qch import QchClient
 
         return QchClient()
-    if name == "gemini":
-        from .gemini import GeminiClient
-
-        return GeminiClient()
     if name == "fake":
         from .fake import FakeLLMClient
 

@@ -127,9 +127,32 @@ LOGGING = {
         },
     },
 }
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/1")
-CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/2")
+
+
+def _redis_url(name, default):
+    """Redis URL from the environment, with the password injected from REDIS_PASSWORD.
+
+    The password is never part of a committed URL. When REDIS_PASSWORD is set and the URL carries no credentials of
+    its own, it is added here (URL-quoted, so special characters are safe). A URL that already has credentials wins.
+    """
+    from urllib.parse import quote, urlsplit
+
+    url = os.getenv(name, default)
+    password = os.getenv("REDIS_PASSWORD", "")
+    if not password or not url.startswith(("redis://", "rediss://")):
+        return url
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        return url
+    user = quote(os.getenv("REDIS_USERNAME", ""), safe="")
+    host = parts.netloc
+    return url.replace(f"//{host}", f"//{user}:{quote(password, safe='')}@{host}", 1)
+
+
+REDIS_URL = _redis_url("REDIS_URL", "redis://localhost:6379/0")
+CELERY_BROKER_URL = _redis_url("CELERY_BROKER_URL", "redis://localhost:6379/1")
+# CELERY_RESULT_BACKEND is "django-db" in deployment; _redis_url leaves any non-redis value untouched.
+CELERY_RESULT_BACKEND = _redis_url("CELERY_RESULT_BACKEND", "redis://localhost:6379/2")
 
 # The beat schedule below fires roughly five tasks a second at idle, and with
 # CELERY_RESULT_BACKEND=django-db every one of them wrote a row into
@@ -555,7 +578,6 @@ def _optional_float(name):
 
 INTELLIGENCE_ENABLED = os.getenv("INTELLIGENCE_ENABLED", "false").lower() == "true"
 INTELLIGENCE_LLM_PROVIDER = os.getenv("INTELLIGENCE_LLM_PROVIDER", "fake").strip().lower()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 # QCH gateway (LiteLLM proxy to DeepSeek, OpenAI-compatible). The key is a secret: environment only, never a default.
 QCH_BASE_URL = os.getenv("QCH_BASE_URL", "").strip().rstrip("/")
 QCH_API_KEY = os.getenv("QCH_API_KEY", "")
@@ -573,6 +595,8 @@ INTELLIGENCE_LLM_MAX_CONCURRENCY = int(os.getenv("INTELLIGENCE_LLM_MAX_CONCURREN
 # Stable model ids come from the environment only; there are deliberately no defaults.
 INTELLIGENCE_MODEL_REVIEW = os.getenv("INTELLIGENCE_MODEL_REVIEW", "").strip()
 INTELLIGENCE_MODEL_DEEP = os.getenv("INTELLIGENCE_MODEL_DEEP", "").strip()
+# Optional low-latency model for the live trade commentary; falls back to INTELLIGENCE_MODEL_REVIEW when empty.
+INTELLIGENCE_MODEL_FAST = os.getenv("INTELLIGENCE_MODEL_FAST", "").strip()
 INTELLIGENCE_DAILY_BUDGET_USD = os.getenv("INTELLIGENCE_DAILY_BUDGET_USD", "0")
 INTELLIGENCE_MAX_INPUT_TOKENS = int(os.getenv("INTELLIGENCE_MAX_INPUT_TOKENS", "24000"))
 INTELLIGENCE_MAX_OUTPUT_TOKENS = int(os.getenv("INTELLIGENCE_MAX_OUTPUT_TOKENS", "4096"))
