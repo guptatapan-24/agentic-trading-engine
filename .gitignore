@@ -36,14 +36,17 @@ dist/
 *.swo
 
 
-# NFO ingestion runner: local secrets and runtime data only (the runner source IS committed)
-ingestion_runner/.env*
-!ingestion_runner/.env.example
-ingestion_runner/work/
-ingestion_runner/quarantine/
-
 # Local investigation output and AI-assistant notes: never part of a deployment
 diagnostics/
 diagnostics_*.zip
 claude *.md
 CLAUDE_*.md
+
+# Kestra nightly ingestion: local secrets only (compose, flow, worker ARE committed)
+kestra/.env
+kestra/.env.secrets
+kestra/secrets.plain.env
+
+# Production image build context (assembled by kestra/prod/build_image.py)
+kestra/prod/.build/
+kestra/qch-env.json

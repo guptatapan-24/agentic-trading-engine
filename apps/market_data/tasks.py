@@ -73,3 +73,11 @@ def verify_pending_finnhub_mappings(limit=100):
     for instrument_id in ids:
         verify_finnhub_mapping.delay(instrument_id)
     return len(ids)
+
+
+@shared_task
+def check_nfo_ingestion_freshness():
+    """Beat entry `nfo-ingestion-freshness`: e-mail when a trading day passes with no COMPLETE ingestion. No-op unless enabled."""
+    from .ingestion_alert import check_and_alert
+
+    return check_and_alert()

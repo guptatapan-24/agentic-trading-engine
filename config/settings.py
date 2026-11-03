@@ -46,7 +46,6 @@ INSTALLED_APPS = [
     "apps.portfolio_construction",
     "apps.research",
     "apps.intelligence",
-    "apps.ingestion",
 ]
 
 MIDDLEWARE = [
@@ -580,6 +579,28 @@ OPTION_PRETRADE_RISK_ENABLED = os.getenv(
 # back to daily bars persisted by the strategy's own subscription, which ties
 # the RPS score to the execution timeframe and leaves IV rank unmeasured.
 REMOTE_FEATURE_DB_URL = os.getenv("REMOTE_FEATURE_DB_URL", "")
+# Ledger profile the nightly NFO ingestion writes (nfo_pipeline.runner.CALCULATION_PROFILE). Only read for the status card.
+NFO_LEDGER_PROFILE = os.getenv("NFO_LEDGER_PROFILE", "INR_INDEX_OPTIONS_6P8_1P2_DECISION_FEATURES_V1")
+# Read-only relay of NSE index spot bars for the nightly NFO ingestion (apps/market_data/nfo_spot.py). Disabled while the token is empty.
+NFO_SPOT_PROXY_TOKEN = os.getenv("NFO_SPOT_PROXY_TOKEN", "")
+NFO_SPOT_GATEWAY_SESSION_ID = os.getenv("NFO_SPOT_GATEWAY_SESSION_ID", "")  # pin one BrokerGatewaySession (UUID); blank = the single connected one
+NFO_SPOT_GATEWAY_MODE = os.getenv("NFO_SPOT_GATEWAY_MODE", "PAPER").upper()
+NFO_SPOT_MIN_INTERVAL_SECONDS = float(os.getenv("NFO_SPOT_MIN_INTERVAL_SECONDS", "5"))
+NFO_SPOT_DAILY_REQUEST_LIMIT = int(os.getenv("NFO_SPOT_DAILY_REQUEST_LIMIT", "20"))
+NFO_SPOT_COMMAND_TIMEOUT_SECONDS = float(os.getenv("NFO_SPOT_COMMAND_TIMEOUT_SECONDS", "45"))
+# Missed-night alert (apps/market_data/ingestion_alert.py): e-mails when a trading day passes with no COMPLETE ingestion. Disabled while empty.
+NFO_FRESHNESS_ALERT_TO = os.getenv("NFO_FRESHNESS_ALERT_TO", "")
+NFO_HOLIDAYS = os.getenv("NFO_HOLIDAYS", "")  # comma-separated YYYY-MM-DD exchange holidays (no calendar is built in)
+EMAIL_HOST = os.getenv("EMAIL_HOST", "")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "true").lower() == "true"
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "nfo-ingestion@localhost")
+CELERY_BEAT_SCHEDULE["nfo-ingestion-freshness"] = {
+    "task": "apps.market_data.tasks.check_nfo_ingestion_freshness",
+    "schedule": __import__("celery.schedules", fromlist=["crontab"]).crontab(minute=30, hour="2,6"),  # 08:00 and 12:00 IST; a no-op unless NFO_FRESHNESS_ALERT_TO is set
+}
 REMOTE_FEATURE_CONNECT_TIMEOUT = int(os.getenv("REMOTE_FEATURE_CONNECT_TIMEOUT", "10"))
 # IBKR qualifies the NSE index as NIFTY50; the remote feed keys it as NIFTY.
 REMOTE_FEATURE_SYMBOLS = {"NIFTY50": "NIFTY"}
@@ -691,14 +712,3 @@ MARKETAUX_BASE_URL = os.getenv("MARKETAUX_BASE_URL", "https://api.marketaux.com/
 MARKETAUX_DAILY_CALL_CAP = int(os.getenv("MARKETAUX_DAILY_CALL_CAP", "60"))
 # Items older than this are deleted unless a frozen trade links to them.
 INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENTION_DAYS", "120"))
-
-# NFO data ingestion (apps/ingestion). Off by default: every ingestion endpoint then answers 503 INGESTION_DISABLED.
-# The backend only records what the separate ingestion runner reports; it never touches the remote DB, TWS or Dropbox.
-INGESTION_ENABLED = os.getenv("INGESTION_ENABLED", "false").lower() == "true"
-INGESTION_RUNNER_TOKEN = os.getenv("INGESTION_RUNNER_TOKEN", "")  # empty rejects every runner request
-# True: operator endpoints need a signed-in staff user. False: open like the rest of the API (anyone who can reach the site).
-INGESTION_REQUIRE_STAFF = os.getenv("INGESTION_REQUIRE_STAFF", "true").lower() == "true"
-INGESTION_HEARTBEAT_MAX_AGE_SECONDS = int(os.getenv("INGESTION_HEARTBEAT_MAX_AGE_SECONDS", "30"))
-INGESTION_LEASE_SECONDS = int(os.getenv("INGESTION_LEASE_SECONDS", "120"))
-INGESTION_MAX_ATTEMPTS = int(os.getenv("INGESTION_MAX_ATTEMPTS", "3"))
-INGESTION_PENDING_TIMEOUT_SECONDS = int(os.getenv("INGESTION_PENDING_TIMEOUT_SECONDS", "600"))
