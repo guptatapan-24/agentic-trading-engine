@@ -47,7 +47,7 @@ tasks:
       DROPBOX_APP_SECRET: "{{ secret('DROPBOX_APP_SECRET') }}"
       DROPBOX_REFRESH_TOKEN: "{{ secret('DROPBOX_REFRESH_TOKEN') }}"
       GDF_DROPBOX_SHARED_LINK: "{{ secret('GDF_DROPBOX_SHARED_LINK') }}"
-      GDF_ACQUIRER: dropbox_api
+      GDF_ACQUIRER: dropbox_shared
       INPUT_DIR: /tmp/nfo/pipeline
       SCRATCH_DIR: /tmp/nfo/scratch
       SPOT_SOURCE: gateway_http

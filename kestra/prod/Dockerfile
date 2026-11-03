@@ -27,12 +27,13 @@ RUN uv python install 3.10 \
 COPY nfo_pipeline /opt/nfo/nfo_pipeline
 COPY run_nightly.py /opt/nfo/worker/run_nightly.py
 COPY spot_gateway.py /opt/nfo/worker/spot_gateway.py
+COPY dropbox_shared.py /opt/nfo/worker/dropbox_shared.py
 COPY flows /opt/nfo/flows
 COPY git-shim.sh /usr/local/bin/git
 COPY start.sh /opt/nfo/start.sh
 RUN sed -i 's/\r$//' /usr/local/bin/git /opt/nfo/start.sh \
     && chmod 0755 /usr/local/bin/git /opt/nfo/start.sh \
-    && /opt/nfo-venv/bin/python -c "import sys; sys.path[:0] = ['/opt/nfo', '/opt/nfo/worker']; import nfo_pipeline.service, nfo_pipeline.runner, nfo_pipeline.acquire, spot_gateway, run_nightly"
+    && /opt/nfo-venv/bin/python -c "import sys; sys.path[:0] = ['/opt/nfo', '/opt/nfo/worker']; import nfo_pipeline.service, nfo_pipeline.runner, nfo_pipeline.acquire, spot_gateway, dropbox_shared, run_nightly"
 
 ARG NFO_CODE_REVISION=UNVERSIONED
 ENV NFO_CODE_REVISION=${NFO_CODE_REVISION} \

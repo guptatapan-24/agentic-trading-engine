@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 COPY run_nightly.py /opt/worker/run_nightly.py
 COPY spot_gateway.py /opt/worker/spot_gateway.py
+COPY dropbox_shared.py /opt/worker/dropbox_shared.py
 
 # Runs from /app so git finds the repository. Scratch and data live on their own mounts.
 WORKDIR /app

@@ -507,7 +507,7 @@ def test_deadline_rolls_to_the_next_morning():
 def test_config_from_env_requires_settings_and_reads_defaults():
     env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "TWS_HOST": "gw", "TWS_PORT": "4002", "MIN_SESSION_DATE": "2026-11-04", "RUN_DEADLINE_IST": "01:30"}
     c = rn.Config.from_env(env)
-    assert (c.tws_client_id, c.max_sessions, c.deadline, c.poll_minutes, c.acquirer, c.spot_source) == (9241, 5, dtime(1, 30), 20.0, "dropbox_api", "tws")
+    assert (c.tws_client_id, c.max_sessions, c.deadline, c.poll_minutes, c.acquirer, c.spot_source) == (9241, 5, dtime(1, 30), 20.0, "dropbox_shared", "tws")
     with pytest.raises(SystemExit):
         rn.Config.from_env({k: v for k, v in env.items() if k != "TWS_HOST"})
 

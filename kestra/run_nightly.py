@@ -87,7 +87,7 @@ class Config:
             max_sessions=max_sessions,
             deadline=dtime(int(hour), int(minute)), poll_minutes=float(env.get("POLL_MINUTES", "20")),
             max_gap_days=int(env.get("MAX_GAP_DAYS", "5")), copy_workers=int(env.get("COPY_WORKERS", "4")),
-            max_scratch_gb=float(env.get("MAX_SCRATCH_GB", "2")), acquirer=env.get("GDF_ACQUIRER", "dropbox_api"),
+            max_scratch_gb=float(env.get("MAX_SCRATCH_GB", "2")), acquirer=env.get("GDF_ACQUIRER", "dropbox_shared"),
             spot_source=spot_source, spot_url=env.get("SPOT_PROXY_URL", "").strip(), spot_token=env.get("SPOT_PROXY_TOKEN", "").strip(),
             spot_spacing=float(env.get("SPOT_SPACING_SECONDS", "7")), spot_retry_wait=float(env.get("SPOT_RETRY_WAIT_SECONDS", "60")),
             spot_min_bars=int(env.get("SPOT_MIN_BARS", "300")),
@@ -106,15 +106,26 @@ class Stop(Exception):
 def load_pipeline():
     """Imported lazily so tests (and --help) need neither the repo nor ibapi."""
     from nfo_pipeline import service
-    from nfo_pipeline.acquire import get_acquirer
+    from nfo_pipeline.acquire import get_acquirer as pipeline_get_acquirer
 
     def progress():
         from nfo_pipeline.progress import IngestionProgress
         return IngestionProgress(enabled=True, log_interval=30.0)
 
+    def get_acquirer(name):
+        """`dropbox_shared` is ours (dropbox_shared.py): the pipeline's DropboxAcquirer asks Dropbox for a recursive listing of a
+        shared link, which Dropbox refuses, and downloads nested files from the wrong path. Other names go to the pipeline."""
+        if name == "dropbox_shared":
+            import dropbox_shared
+            return dropbox_shared.SharedFolderAcquirer(service.IngestError)
+        return pipeline_get_acquirer(name)
+
     def list_remote(latest):
         """Dropbox listing (no download). Network/auth problems become download_failed like the pipeline's own."""
         try:
+            if os.environ.get("GDF_ACQUIRER", "dropbox_shared") == "dropbox_shared":
+                import dropbox_shared
+                return dropbox_shared.SharedFolderAcquirer(service.IngestError).list_sessions(latest)
             return remote_sessions(None, latest)
         except service.IngestError:
             raise

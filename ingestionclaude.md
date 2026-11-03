@@ -524,3 +524,16 @@ The gap guard is unaffected (latest 2 Nov to first new 3 Nov = 1 day).
   15:11 IST it was strategy hours. G1 needs the local paper gateway container logged in via noVNC after 16:30 IST. Starting it with the same paper credentials would log TWS desktop out
   (one session per IBKR login), so close TWS desktop first or use a different paper login.
 
+### 16.12 Dropbox RESOLVED (2026-11-03, 15:35 IST) - supersedes the Dropbox bullets in 16.11
+- New refresh token (scopes account_info.read, files.metadata.read, files.content.read, sharing.read) and the provider's shared-folder link are in the git-ignored
+  `kestra/secrets.plain.env` / `.env.secrets` / `qch-env.json`. All five ingestion secrets are now set; only SMTP (on hold) is missing.
+- **The pipeline's own `DropboxAcquirer` cannot work against the real folder** (found by running it): Dropbox answers HTTP 400 "Recursive list folder is not supported for shared
+  link" to its listing, and entries listed through a shared link have no `path_display`, so its downloads would use the wrong path for nested files. `nfo_pipeline` is NOT edited
+  (constraint 2). `kestra/dropbox_shared.py` (`SharedFolderAcquirer`, `GDF_ACQUIRER=dropbox_shared`, now the default) walks the folder level by level and downloads with the right
+  paths, keeping the pipeline's rules (only sessions newer than the ledger, `.part` + atomic rename, size check, provider mtime restored, nothing outside input_dir, secrets never in
+  errors). 11 tests. Worth reporting to the pipeline owner: the "Ingest Latest Data" feature uses the broken class.
+- **Verified live against the real folder:** 42 daily zips, 2026-09-01 .. 2026-11-02; one file downloaded to a temp folder and accepted by the pipeline's own `validate_session`,
+  then deleted; the production container's dry run lists Dropbox successfully (nothing newer than the ledger's 2026-11-02 yet).
+- **Upload timing:** recent daily files were uploaded about 11:15-11:58 UTC (~16:45-17:30 IST) on the day itself, earlier than the 20:00-21:00 IST assumed; the 3 Nov file had not
+  arrived at 15:35 IST. The 22:00 start with polling to 01:30 IST has ample margin.
+

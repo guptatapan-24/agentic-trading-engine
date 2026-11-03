@@ -51,7 +51,7 @@ def main():
     ctx.mkdir()
     shutil.copytree(package, ctx / "nfo_pipeline", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copytree(HERE / "flows", ctx / "flows")
-    for source in (HERE / "Dockerfile", HERE / "start.sh", HERE / "git-shim.sh", KESTRA / "run_nightly.py", KESTRA / "spot_gateway.py", KESTRA / "requirements.txt"):
+    for source in (HERE / "Dockerfile", HERE / "start.sh", HERE / "git-shim.sh", KESTRA / "run_nightly.py", KESTRA / "spot_gateway.py", KESTRA / "dropbox_shared.py", KESTRA / "requirements.txt"):
         shutil.copy2(source, ctx / source.name)
 
     run("docker", "build", "-t", args.tag, "--build-arg", f"NFO_CODE_REVISION={revision}", str(ctx))
