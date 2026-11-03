@@ -32,7 +32,7 @@ class LlmBusy(LlmError):
 class ConcurrencyLimiter:
     def __init__(self, name, max_concurrency=None, lease_seconds=None, redis_client=None, sleep=time.sleep,
                  clock=time.monotonic):
-        self.key = f"intelligence:llm-slots:{name}"
+        self.key = f"{getattr(settings, 'REDIS_KEY_PREFIX', '')}intelligence:llm-slots:{name}"
         self.max = max(1, int(max_concurrency or getattr(settings, "INTELLIGENCE_LLM_MAX_CONCURRENCY", 3)))
         self.lease = float(lease_seconds or float(getattr(settings, "INTELLIGENCE_LLM_TIMEOUT_SECONDS", 60)) * 2 + 30)
         self._redis = redis_client

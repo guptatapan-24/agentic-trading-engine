@@ -150,7 +150,29 @@ def _redis_url(name, default):
 
 
 REDIS_URL = _redis_url("REDIS_URL", "redis://localhost:6379/0")
-CELERY_BROKER_URL = _redis_url("CELERY_BROKER_URL", "redis://localhost:6379/1")
+# Key prefix of a platform-managed Redis (REDIS_KEY_PREFIX). Empty means unprefixed keys, as before.
+REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "")
+
+
+def _broker_url():
+    """Celery broker URL. An explicit CELERY_BROKER_URL wins. Otherwise the broker uses the same Redis server and
+    credentials as REDIS_URL (the platform injects only REDIS_URL), on CELERY_BROKER_DB if set, else REDIS_URL's db."""
+    explicit = os.getenv("CELERY_BROKER_URL", "").strip()
+    if explicit:
+        return _redis_url("CELERY_BROKER_URL", explicit)
+    if not os.getenv("REDIS_URL", "").strip():
+        return "redis://localhost:6379/1"
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(REDIS_URL)
+    database = os.getenv("CELERY_BROKER_DB", "").strip()
+    return urlunsplit(parts._replace(path=f"/{database}" if database else parts.path))
+
+
+CELERY_BROKER_URL = _broker_url()
+if REDIS_KEY_PREFIX:
+    # kombu prepends this to every queue, binding and unacked key, so an ACL limited to the prefix is respected.
+    CELERY_BROKER_TRANSPORT_OPTIONS = {"global_keyprefix": REDIS_KEY_PREFIX}
 # CELERY_RESULT_BACKEND is "django-db" in deployment; _redis_url leaves any non-redis value untouched.
 CELERY_RESULT_BACKEND = _redis_url("CELERY_RESULT_BACKEND", "redis://localhost:6379/2")
 

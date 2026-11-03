@@ -13,7 +13,10 @@ QUOTED = "p%40ss%3Aw%2Frd%231"
 
 def _run(code, **env):
     environment = {k: v for k, v in os.environ.items() if not k.startswith(("REDIS_", "CELERY_"))}
-    environment.update({"DJANGO_SETTINGS_MODULE": "config.test_settings", "PYTHONPATH": str(ROOT), **env})
+    # Empty values stop a developer's local .env from filling these in (load_dotenv never overrides a set variable).
+    blank = {k: "" for k in ("REDIS_URL", "REDIS_PASSWORD", "REDIS_USERNAME", "REDIS_KEY_PREFIX", "CELERY_BROKER_URL",
+                             "CELERY_BROKER_DB")}
+    environment.update({"DJANGO_SETTINGS_MODULE": "config.test_settings", "PYTHONPATH": str(ROOT), **blank, **env})
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=environment, capture_output=True, text=True,
                             timeout=120)
     assert result.returncode == 0, result.stderr
@@ -43,3 +46,25 @@ def test_celery_app_uses_the_url_with_the_password():
     out = _run("from config.celery import app; print(app.conf.broker_url)", REDIS_PASSWORD=PASSWORD,
                CELERY_BROKER_URL="redis://redis:6379/9")
     assert out == f"redis://:{QUOTED}@redis:6379/9"
+
+
+def test_broker_defaults_to_the_redis_url_server_and_credentials():
+    # The platform injects only REDIS_URL; the broker must reuse its host and credentials, not a stale host.
+    out = _run("from config.celery import app; print(app.conf.broker_url)",
+               REDIS_URL="redis://app_user:s3cret@app-redis:6379/0")
+    assert out == "redis://app_user:s3cret@app-redis:6379/0"
+
+
+def test_broker_db_override_and_explicit_url_still_win():
+    out = _run("from django.conf import settings as s; print(s.CELERY_BROKER_URL)",
+               REDIS_URL="redis://u:p@app-redis:6379/0", CELERY_BROKER_DB="9")
+    assert out == "redis://u:p@app-redis:6379/9"
+    out = _run("from django.conf import settings as s; print(s.CELERY_BROKER_URL)",
+               REDIS_URL="redis://u:p@app-redis:6379/0", CELERY_BROKER_URL="redis://other:6379/3")
+    assert out == "redis://other:6379/3"
+
+
+def test_key_prefix_reaches_celery_transport_options():
+    out = _run("from config.celery import app; print(app.conf.broker_transport_options)",
+               REDIS_URL="redis://u:p@app-redis:6379/0", REDIS_KEY_PREFIX="app:x:")
+    assert out == "{'global_keyprefix': 'app:x:'}"

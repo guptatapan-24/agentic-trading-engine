@@ -38,13 +38,23 @@ def main() -> int:
     for name, url in urls.items():
         for attempt in range(1, max_attempts + 1):
             try:
-                redis.Redis.from_url(url, socket_connect_timeout=5, socket_timeout=5).ping()
+                client = redis.Redis.from_url(url, socket_connect_timeout=5, socket_timeout=5)
+                client.ping()
+                # PING is allowed for every user; a write under the key prefix proves the user can really use it.
+                probe = f"{getattr(settings, 'REDIS_KEY_PREFIX', '')}startup-probe"
+                client.set(probe, "1", ex=30)
+                client.delete(probe)
                 print(f"Redis OK: {name} -> {redacted(url)}")
                 break
             except redis.AuthenticationError:
                 print(f"Redis authentication failed for {name} ({redacted(url)}): check REDIS_PASSWORD.", file=sys.stderr)
                 failed = True
                 break  # retrying a wrong password cannot help
+            except redis.ResponseError as exc:  # e.g. NOPERM: the user may not touch these keys
+                print(f"Redis refused a write for {name} ({redacted(url)}): {exc}. Check the user's key permissions "
+                      f"and REDIS_KEY_PREFIX.", file=sys.stderr)
+                failed = True
+                break
             except redis.RedisError as exc:
                 print(f"Redis not ready for {name} ({redacted(url)}), attempt {attempt}/{max_attempts}: "
                       f"{type(exc).__name__}", file=sys.stderr)
