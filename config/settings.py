@@ -597,6 +597,13 @@ EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "true").lower() == "true"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "nfo-ingestion@localhost")
+# Hosts the nightly ingestion as a QCH sub-container (apps/market_data/nfo_container.py). A no-op while the image is empty.
+NFO_INGEST_CONTAINER_IMAGE = os.getenv("NFO_INGEST_CONTAINER_IMAGE", "")  # docker.io/<user>/<repo>@sha256:<digest>
+NFO_INGEST_CONTAINER_NAME = os.getenv("NFO_INGEST_CONTAINER_NAME", "finflock-nfo-ingestion")
+NFO_INGEST_CHILD_ENV_JSON = os.getenv("NFO_INGEST_CHILD_ENV_JSON", "")  # the child's env as JSON (kestra/qch-env.json format); contains secrets
+NFO_INGEST_SPOT_PROXY_URL = os.getenv("NFO_INGEST_SPOT_PROXY_URL", "")  # blank = PUBLIC_BASE_URL + the relay path
+NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5
+CELERY_BEAT_SCHEDULE["nfo-ingestion-container"] = {"task": "apps.market_data.tasks.ensure_nfo_ingestion_container", "schedule": 600.0}
 CELERY_BEAT_SCHEDULE["nfo-ingestion-freshness"] = {
     "task": "apps.market_data.tasks.check_nfo_ingestion_freshness",
     "schedule": __import__("celery.schedules", fromlist=["crontab"]).crontab(minute=30, hour="2,6"),  # 08:00 and 12:00 IST; a no-op unless NFO_FRESHNESS_ALERT_TO is set

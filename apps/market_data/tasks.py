@@ -81,3 +81,11 @@ def check_nfo_ingestion_freshness():
     from .ingestion_alert import check_and_alert
 
     return check_and_alert()
+
+
+@shared_task
+def ensure_nfo_ingestion_container():
+    """Beat entry `nfo-ingestion-container` (every 10 min): create the ingestion sub-container if QCH lists it as absent. No-op unless configured."""
+    from .nfo_container import ensure
+
+    return ensure()
