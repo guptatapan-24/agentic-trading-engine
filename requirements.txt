@@ -4,6 +4,10 @@ django-cors-headers==4.7.0
 dj-database-url==2.3.0
 psycopg[binary]==3.2.6
 celery[redis]==5.4.0
+# Pinned on purpose: kombu 5.7+ refuses to start its Redis transport with redis-py 5.x ("requires redis-py 6.1.0 or later"), which
+# crash-looped beat and every Celery worker on a fresh build. This pair was verified with a real Redis round trip.
+kombu==5.6.2
+redis==5.3.1
 gunicorn==23.0.0
 uvicorn==0.35.0
 uvicorn-worker==0.3.0
