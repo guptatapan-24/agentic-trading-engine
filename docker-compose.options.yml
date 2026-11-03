@@ -1,4 +1,8 @@
 name: finflock-options-validation
+# Shared by every service: bounded json-file logs (no unbounded disk growth) and a restart policy.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "5"}
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,6 +11,8 @@ services:
       POSTGRES_USER: trading
       POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
     volumes: ["options_postgres:/var/lib/postgresql/data"]
+    restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U trading -d options_validation"]
       interval: 5s
@@ -14,6 +20,19 @@ services:
       retries: 20
   redis:
     image: redis:7-alpine
+    # The password is read from the REDIS_PASSWORD env var (never hardcoded here). The same variable is passed to the
+    # backend, which builds its Redis URLs from it. AOF keeps the Celery queue across restarts.
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    volumes: ["options_redis:/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
   kafka:
     image: apache/kafka:3.9.0
     environment:
@@ -36,6 +55,14 @@ services:
     # every conId against it. Without a durable volume a recreated broker loses
     # it and the whole market data path dead-letters.
     volumes: ["options_kafka:/var/lib/kafka/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
   flink-jobmanager:
     image: flink:1.20.1-scala_2.12-java17
     platform: linux/amd64
@@ -50,6 +77,16 @@ services:
         # 1g heap (-Xms1G -Xms1G) and measured 1.20GiB resident for that work.
         jobmanager.memory.process.size: 1024m
     ports: ["127.0.0.1:18081:8081"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      kafka: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/overview >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
   flink-taskmanager:
     image: flink:1.20.1-scala_2.12-java17
     platform: linux/amd64
@@ -76,6 +113,10 @@ services:
         taskmanager.memory.task.off-heap.size: 256m
         taskmanager.memory.framework.off-heap.size: 256m
         parallelism.default: 1
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      flink-jobmanager: {condition: service_healthy}
   paper-ibkr-gateway:
     # Built from gateway/IB_gateway. The published options-20260923.3 tag matches
     # this tree; override OPTIONS_GATEWAY_IMAGE to run it instead of a local build.
@@ -109,6 +150,8 @@ services:
       GATEWAY_REMOTE_DESKTOP_ENABLED: "false"
     ports: ["127.0.0.1:18082:8080"]
     volumes: ["options_gateway:/data"]
+    restart: unless-stopped
+    logging: *default-logging
     # The image's own HEALTHCHECK is /healthz, which is liveness: it stays green
     # while IB Gateway is crash-looping or still waiting to log in, so gating the
     # backend on it starts a stack that cannot trade. /readyz is the trading
@@ -134,8 +177,14 @@ services:
       POSTGRES_DB: options_validation
       POSTGRES_USER: trading
       POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD}
+      # Host/port/db only. The password comes from REDIS_PASSWORD and is injected by config/settings.py.
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      # QCH LLM gateway (optional locally; the key is read from your shell/.env, never stored here).
+      INTELLIGENCE_LLM_PROVIDER: ${INTELLIGENCE_LLM_PROVIDER:-fake}
+      QCH_BASE_URL: ${QCH_BASE_URL:-https://qfsplatform.com/qch-ai}
+      QCH_API_KEY: ${QCH_API_KEY:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_ENABLED: "true"
       KAFKA_TOPIC_PARTITIONS: 1
@@ -163,13 +212,16 @@ services:
       BROKER_SESSION_ENCRYPTION_KEY: ${LOCAL_ENCRYPTION_KEY:?Set LOCAL_ENCRYPTION_KEY}
     depends_on:
       postgres: {condition: service_healthy}
-      redis: {condition: service_started}
-      kafka: {condition: service_started}
-      flink-jobmanager: {condition: service_started}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      flink-jobmanager: {condition: service_healthy}
       flink-taskmanager: {condition: service_started}
       paper-ibkr-gateway: {condition: service_healthy}
     ports: ["127.0.0.1:18000:8000"]
+    restart: unless-stopped
+    logging: *default-logging
 volumes:
+  options_redis:
   options_kafka:
   options_postgres:
   options_gateway:

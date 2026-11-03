@@ -9,6 +9,11 @@ export RESEARCH_MAX_PARALLEL_BACKTEST_TASKS="${RESEARCH_MAX_PARALLEL_BACKTEST_TA
 echo "Checking PostgreSQL connectivity..."
 python scripts/ensure_database.py
 
+echo "Checking Redis connectivity..."
+if ! python scripts/ensure_redis.py; then
+  echo "WARNING: Redis is unreachable or REDIS_PASSWORD is wrong; Celery workers will not run until it is fixed." >&2
+fi
+
 echo "Running Django migrations..."
 python manage.py migrate --noinput
 

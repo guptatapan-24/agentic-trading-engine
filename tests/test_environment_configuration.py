@@ -69,6 +69,7 @@ def test_compose_renders_one_static_gateway_vnc_password_source():
             "LOCAL_NOVNC_PASSWORD": "dummy-vnc-password",
             "LOCAL_DB_PASSWORD": "dummy-db-password",
             "LOCAL_ENCRYPTION_KEY": "dummy-encryption-key",
+            "REDIS_PASSWORD": "dummy-redis-password",
             "username": "dummy-ib-username",
             "password": "dummy-ib-password",
         }
