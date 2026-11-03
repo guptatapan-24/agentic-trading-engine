@@ -41,3 +41,9 @@ ingestion_runner/.env*
 !ingestion_runner/.env.example
 ingestion_runner/work/
 ingestion_runner/quarantine/
+
+# Local investigation output and AI-assistant notes: never part of a deployment
+diagnostics/
+diagnostics_*.zip
+claude *.md
+CLAUDE_*.md

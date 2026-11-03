@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zip \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/build_flink_python_runtime.sh /usr/local/bin/build-flink-python-runtime
-RUN chmod +x /usr/local/bin/build-flink-python-runtime \
+RUN sed -i 's/\r$//' /usr/local/bin/build-flink-python-runtime \
+    && chmod +x /usr/local/bin/build-flink-python-runtime \
     && /usr/local/bin/build-flink-python-runtime \
         /opt/flink-python-runtime/flink-python-runtime.zip
 
@@ -40,7 +41,7 @@ COPY --from=flink-client /opt/flink /opt/flink
 COPY --from=flink-python-runtime-builder \
     /opt/flink-python-runtime/flink-python-runtime.zip \
     /opt/flink-python-runtime/flink-python-runtime.zip
-RUN curl -fsSL \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
     -o /opt/flink/lib/flink-sql-connector-kafka-3.3.0-1.20.jar \
     https://repo1.maven.org/maven2/org/apache/flink/flink-sql-connector-kafka/3.3.0-1.20/flink-sql-connector-kafka-3.3.0-1.20.jar
 RUN /usr/bin/python3.11 -m venv /opt/pyflink-venv \
@@ -49,7 +50,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 COPY .env.example .env
-RUN chmod +x entrypoint.sh scripts/ensure_flink_jobs.py scripts/build_flink_python_runtime.sh \
+# Tolerate CRLF checkouts (Windows): a CR in a shebang line makes the script unrunnable.
+RUN sed -i 's/\r$//' entrypoint.sh scripts/*.sh \
+    && chmod +x entrypoint.sh scripts/ensure_flink_jobs.py scripts/build_flink_python_runtime.sh \
     && test -x /opt/pyflink-venv/bin/python \
     && /opt/pyflink-venv/bin/python -c "from pyflink.version import __version__; assert __version__ == '1.20.1'" \
     && test -x /opt/flink/bin/flink \
@@ -59,5 +62,6 @@ RUN chmod +x entrypoint.sh scripts/ensure_flink_jobs.py scripts/build_flink_pyth
     && test -r /opt/flink-python-runtime/flink-python-runtime.zip \
     && /opt/pyflink-venv/bin/python -c "from streaming.flink.jobs.python_worker import WorkerPythonConfig; WorkerPythonConfig.from_environment().validate()"
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=5s --retries=5 CMD curl -fsS http://127.0.0.1:${PORT:-8000}/healthz || exit 1
+# start-period covers migrations, Kafka/Flink bootstrap and the Redis wait before the first probe counts.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=180s --retries=5 CMD curl -fsS http://127.0.0.1:${PORT:-8000}/healthz || exit 1
 ENTRYPOINT ["./entrypoint.sh"]
