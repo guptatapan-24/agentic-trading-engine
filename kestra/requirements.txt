@@ -1,0 +1,11 @@
+# Pins copied from the working ingestion venv (options-dashboard/.venv, Python 3.10.11).
+# Only what nfo_pipeline needs; no Django. tzdata: the slim image has no system zoneinfo.
+ibapi==9.81.1.post1
+pandas==2.3.3
+numpy==2.2.6
+pyarrow==25.0.1
+scipy==1.15.3
+psycopg[binary]==3.3.6
+python-dotenv==1.2.4
+requests==2.34.2
+tzdata
