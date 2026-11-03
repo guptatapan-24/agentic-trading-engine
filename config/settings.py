@@ -192,6 +192,11 @@ CELERY_RESULT_EXPIRES = int(os.getenv("CELERY_RESULT_EXPIRES_SECONDS", "86400"))
 # a fanout publish per task on the Redis broker.
 CELERY_WORKER_SEND_TASK_EVENTS = False
 CELERY_TASK_SEND_SENT_EVENT = False
+# The remote-control channel (the worker's "pidbox") is the one thing left that makes a worker SUBSCRIBE to Redis pub/sub.
+# The hosted Redis user has no channel permission, so every worker died on start with
+# NoPermissionError('No permissions to access a channel') and supervisord restarted it forever. Nothing here uses
+# app.control (inspect / ping / broadcast), and worker readiness comes from heartbeats the tasks write to the database.
+CELERY_WORKER_ENABLE_REMOTE_CONTROL = os.getenv("CELERY_WORKER_ENABLE_REMOTE_CONTROL", "false").lower() == "true"
 
 # Poll cadences for the beat entries below. These are the knobs to turn when a
 # deployment needs less idle churn: the order path defaults stay at 1s because
