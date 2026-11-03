@@ -49,7 +49,20 @@ python kestra/make_secrets.py --new-spot-token --import-env "<options-dashboard>
 ```
 `qch-env.json` holds the base64 `SECRET_*` entries (git-ignored). Delete `secrets.plain.env` afterwards. Remember to set the printed relay token in the Backend too.
 
-## 5. Create the child through QCH
+## 5. Create the child through QCH - automatically (default)
+The Backend already holds the QCH credentials, so it creates and keeps the container itself (`apps/market_data/nfo_container.py`):
+set these on the Backend, then within 10 minutes the beat task `nfo-ingestion-container` creates `finflock-nfo-ingestion` if QCH lists it as absent
+(or run `python manage.py nfo_ingestion_container ensure` to do it now, `... status` to look).
+- `NFO_INGEST_CONTAINER_IMAGE=docker.io/<user>/<repo>@sha256:<digest>` (from step 3). Empty = the feature is off.
+- `NFO_INGEST_CHILD_ENV_JSON=<the contents of kestra/qch-env.json>` (it holds the secrets; paste it as one value).
+- `NFO_SPOT_PROXY_TOKEN=<the same token as SECRET_NFO_SPOT_PROXY_TOKEN decodes to>` (`make_secrets.py --new-spot-token` prints which file holds it).
+- Optional: `NFO_INGEST_SPOT_PROXY_URL` (defaults to `PUBLIC_BASE_URL` + the relay path), `NFO_INGEST_CONTAINER_NAME`, `QCH_SUBCONTAINER_NETWORK` (already used for the gateways).
+- Go-live gate G5: set `NFO_INGEST_SCHEDULE_ENABLED=true`, then `python manage.py nfo_ingestion_container recreate --yes` (the container reads it at start).
+Rules: it creates only when absent, never replaces a healthy container by itself, recreates a dead one at most once an hour, refuses an unsafe image
+(latest tag, non-Docker-Hub, placeholder) or an env missing the relay token / DB URL / UI password, and does nothing if QCH does not answer.
+To roll out a new image: build and push, change `NFO_INGEST_CONTAINER_IMAGE`, run `... recreate --yes`. To stop it: `... delete --yes` and clear the image setting.
+
+### Manual alternative (no Backend involved)
 Same call the Backend makes (`apps/broker_gateway/qch.py`); the service token and app id are the Backend's `QCH_SERVICE_TOKEN` / `QCH_APP_ID`.
 ```
 POST {QCH_API_HOST}/api/apps/{QCH_APP_ID}/containers

@@ -55,6 +55,8 @@ def main():
     Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
     if args.qch_json:
         env = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in lines}
+        ui_password = parse(HERE / ".env").get("KESTRA_UI_PASSWORD") if (HERE / ".env").exists() else None
+        env["KESTRA_UI_PASSWORD"] = ui_password or _secrets.token_urlsafe(16) + "Aa1"   # the child's UI login; not a SECRET_ entry
         Path(args.qch_json).write_text(json.dumps({"env": env}, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {args.qch_json} (QCH env entries; contains secrets, do not commit)")
     present = {name for name, value in values.items() if value}

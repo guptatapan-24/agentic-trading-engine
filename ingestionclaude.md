@@ -506,3 +506,21 @@ A mismatch or any stall at G1 stops everything: report, do not work around it.
 Ledger (read-only check, 2026-11-03 ~14:06 IST): newest COMPLETE session **2026-11-02**; the manual backlog load is finished through it. The **3 Nov zip has not arrived**.
 `MIN_SESSION_DATE` is **2026-11-03** (it was 2026-11-04), so the first nightly run waits for the 3 Nov file until 01:30 IST and, if it is still missing, the following run catches up.
 The gap guard is unaffected (latest 2 Nov to first new 3 Nov = 1 day).
+
+### 16.11 Automatic hosting as a sub-container, and the Dropbox findings (2026-11-03, afternoon)
+- **Automatic creation** (`apps/market_data/nfo_container.py`, command `manage.py nfo_ingestion_container status|ensure|recreate|delete`, beat task every 10 min):
+  the Backend, which already holds the QCH credentials, creates `finflock-nfo-ingestion` from `NFO_INGEST_CONTAINER_IMAGE` with the env in `NFO_INGEST_CHILD_ENV_JSON`.
+  Creates only when absent; never replaces a healthy container; a dead one is recreated at most once an hour; unsafe image references and an env without the relay
+  token / DB URL / UI password are refused; a QCH outage changes nothing. The schedule gate G5 is `NFO_INGEST_SCHEDULE_ENABLED` (then `recreate --yes`). No-op while the image is empty.
+- **E-mail is on hold** by the user: no SMTP secrets are set, so Kestra's failure e-mail and the Backend missed-night alert are inactive. Failures still show in the Kestra
+  execution log, the exit codes and the System-page panel. Turn on later with `SMTP_*` secrets and `NFO_FRESHNESS_ALERT_TO` + `EMAIL_*`.
+- **Dropbox credentials** (given by the user from the old Kestra container's environment) are in the git-ignored `kestra/secrets.plain.env`: app key, app secret, refresh token. The refresh
+  token works (token exchange 200). **Two things are still missing:** (1) the Dropbox app (ID 8709329) does **not** have the `sharing.read` scope the pipeline's acquirer needs to list a shared
+  folder (Dropbox answered "not permitted ... required scope 'sharing.read'"): enable it in the app console (Permissions), then re-authorize with `kestra/dropbox_refresh_token.py` for a new
+  refresh token, because scopes are fixed when a token is issued; (2) the provider's **shared-folder link** (`GDF_DROPBOX_SHARED_LINK`), which is not in any file on this machine.
+  The user's own Dropbox holds a stale copy of the data (`/03.09.2027_Kalastri Jagannathan_NFO(Contractwise)_1 Min Data/...`, 29 daily zips, newest 2026-10-13, uploaded in one batch on 14 Oct) and
+  the `Apps/Global data feed Ingester` folder is empty, so new daily files come only through the provider's link. The old container's `sl.` access token is short-lived and not usable.
+- **IBKR check not done:** the IBKR process running locally is **TWS desktop (tws.exe, port 7497)**, not the gateway container, so the Option 2 HTTP path cannot be exercised against it, and at
+  15:11 IST it was strategy hours. G1 needs the local paper gateway container logged in via noVNC after 16:30 IST. Starting it with the same paper credentials would log TWS desktop out
+  (one session per IBKR login), so close TWS desktop first or use a different paper login.
+

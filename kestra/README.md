@@ -46,7 +46,7 @@ Docker Desktop (or a server)
 4. **Secrets**: copy `secrets.plain.env.example` to `secrets.plain.env`, fill it in, then
    `python make_secrets.py --import-env "<options-dashboard>/.env"` (takes `TIMESCALE_DB_URL`), then delete `secrets.plain.env`.
    It writes `.env.secrets` (base64 `SECRET_<NAME>` lines, which is the format Kestra OSS reads). It lists what is still missing.
-   - Dropbox: create/open your Dropbox app with scopes `files.metadata.read` + `sharing.read`, then run
+   - Dropbox (the app key/secret/refresh token on this machine lack the `sharing.read` scope, so enable it in the Dropbox app console under Permissions and re-run the token helper): create/open your Dropbox app with scopes `files.metadata.read` + `sharing.read`, then run
      `python dropbox_refresh_token.py` and paste the printed refresh token into the plain file. Also needs the app key, app
      secret and the provider's shared-folder link.
    - E-mail: `SMTP_HOST SMTP_PORT SMTP_TRANSPORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM ALERT_TO` (Gmail: `smtp.gmail.com`, 587, `SMTP_TLS`, a Google app password).
