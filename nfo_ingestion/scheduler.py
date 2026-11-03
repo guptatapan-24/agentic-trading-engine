@@ -60,7 +60,9 @@ def worker_environment(*, schedule_enabled: bool) -> dict:
         "SCHEDULE_ENABLED": "true" if schedule_enabled else "false",
         "DJANGO_SETTINGS_MODULE": "config.settings", "PYTHONUNBUFFERED": "1",
     })
-    env.setdefault("TIMESCALE_DB_URL", str(getattr(settings, "REMOTE_FEATURE_DB_URL", "") or ""))
+    # A blank TIMESCALE_DB_URL (e.g. an empty line in the baked .env) means "not set": fall back to the same database.
+    if not str(env.get("TIMESCALE_DB_URL") or "").strip():
+        env["TIMESCALE_DB_URL"] = str(getattr(settings, "REMOTE_FEATURE_DB_URL", "") or "")
     return env
 
 

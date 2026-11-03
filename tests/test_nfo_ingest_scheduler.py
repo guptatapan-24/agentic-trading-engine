@@ -188,6 +188,24 @@ def test_worker_environment_is_isolated_from_baked_files_and_carries_the_gates(s
     assert sch.worker_environment(schedule_enabled=False)["SCHEDULE_ENABLED"] == "false"
 
 
+def test_a_blank_timescale_url_falls_back_to_the_remote_feature_db(settings, monkeypatch):
+    # The baked .env once carried an empty TIMESCALE_DB_URL= line that hid the real value: blank must mean "not set".
+    settings.REMOTE_FEATURE_DB_URL = "postgresql://u:p@h/d"
+    monkeypatch.setenv("TIMESCALE_DB_URL", "  ")
+    assert sch.worker_environment(schedule_enabled=False)["TIMESCALE_DB_URL"] == "postgresql://u:p@h/d"
+    monkeypatch.setenv("TIMESCALE_DB_URL", "postgresql://x:y@other/db")
+    assert sch.worker_environment(schedule_enabled=False)["TIMESCALE_DB_URL"] == "postgresql://x:y@other/db"
+    monkeypatch.delenv("TIMESCALE_DB_URL")
+    assert sch.worker_environment(schedule_enabled=False)["TIMESCALE_DB_URL"] == "postgresql://u:p@h/d"
+
+
+def test_the_baked_env_file_yields_a_real_database_url():
+    from dotenv import dotenv_values
+    values = dotenv_values(".env.example")
+    # A later blank line wins over an earlier real value, so TIMESCALE_DB_URL must be either absent or non-blank.
+    assert values.get("TIMESCALE_DB_URL") is None or values["TIMESCALE_DB_URL"].strip()
+
+
 def test_worker_output_is_streamed_and_the_summary_is_parsed():
     summary = {"status": "OK", "exit_code": 0, "code": None, "sessions": [{"session": "2026-11-03", "rows": 5}]}
     lines = ["step 1\n", sch.SUMMARY_PREFIX + json.dumps(summary) + "\n"]
