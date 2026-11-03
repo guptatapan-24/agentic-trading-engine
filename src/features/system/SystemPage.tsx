@@ -8,7 +8,7 @@ import type {AuditEvent, FinnhubProviderStatus, ReconciliationBreak, Reconciliat
 import {ActivityTimeline} from '../../components/ActivityTimeline'
 import {ConfirmActionDialog, DataTable, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatCompact, formatDateTime, formatNumber} from '../../components/ui'
 import {executionModeReadiness} from '../../executionMode'
-import {IngestionCard} from './IngestionCard'
+import {NfoIngestionPanel} from './NfoIngestionPanel'
 
 interface KillAction {enabled: boolean; title: string; confirm: string}
 
@@ -79,6 +79,7 @@ export function SystemPage() {
     <PageHeader eyebrow="Operations & safety" title="System" description="Separate Paper and Live readiness with Gateway, streaming, reconciliation, risk, and audit controls." actions={<Freshness updatedAt={newest} stale={system.isStale || sessions.isStale || gateway.isStale || diagnostics.isStale} fetching={system.isFetching || sessions.isFetching || gateway.isFetching || streaming.isFetching || diagnostics.isFetching} onRefresh={() => void refresh()} />} />
     <section className="metric-grid compact"><TerminalMetric label="Paper readiness" value={<StatusBadge status={paperReadiness.status} />} helper={paperReadiness.reason} /><TerminalMetric label="Live readiness" value={<StatusBadge status={liveReadiness.status} />} helper={liveReadiness.reason} /><TerminalMetric label="IBKR connection" value={<StatusBadge status={gateway.data?.connected ? 'CONNECTED' : 'DISCONNECTED'} />} /><TerminalMetric label="Reconciliation" value={<StatusBadge status={gateway.data?.reconciled ? 'RECONCILED' : 'BLOCKED'} />} /><TerminalMetric label="Material breaks" value={formatNumber(system.data?.material_breaks)} /><TerminalMetric label="Global kill switch" value={<StatusBadge status={globalSwitch ? 'ENGAGED' : 'CLEAR'} />} /></section>
     <div className="system-sections">
+      <NfoIngestionPanel />
       <TerminalPanel id="market-data-providers" title="Market data providers" description="Secure historical and reference-data credentials. Environment configuration is preferred by default." badge={<StatusBadge status={finnhub.data?.configured ? 'CONFIGURED' : 'NOT CONFIGURED'} />}>
         {finnhub.isLoading ? <Skeleton lines={4} /> : finnhub.isError ? <ErrorState title="Finnhub status is unavailable" error={finnhub.error} onRetry={() => void finnhub.refetch()} compact /> : <FinnhubPanel status={finnhub.data!} onChanged={() => queryClient.invalidateQueries({queryKey: ['finnhub']})} />}
       </TerminalPanel>
@@ -98,7 +99,6 @@ export function SystemPage() {
         <div className="danger-zone"><div><ShieldAlert /><div><strong>Global trading halt</strong><p>Requires a reason and explicit confirmation. This control does not weaken any account, portfolio, or strategy-level checks.</p></div></div>{globalSwitch ? <button className="button-secondary" onClick={() => setKillAction({enabled: false, title: 'Release global kill switch?', confirm: 'Release kill switch'})}><Power />Release</button> : <button className="button-danger" onClick={() => setKillAction({enabled: true, title: 'Confirm global trading halt', confirm: 'Engage kill switch'})}><ShieldAlert />Engage global</button>}</div>
         {risk.isError ? <ErrorState error={risk.error} onRetry={() => void risk.refetch()} compact /> : <DataTable rows={risk.data?.decisions || []} columns={riskColumns} getRowKey={(item) => item.id} emptyTitle="No risk decisions" />}
       </TerminalPanel>
-      <IngestionCard />
       <TerminalPanel id="audit-log" title="Audit log" description="Persisted operator, strategy, OMS, and broker facts." className="system-wide" defaultOpen={false}>
         {audit.isError ? <ErrorState error={audit.error} onRetry={() => void audit.refetch()} compact /> : <DataTable rows={audit.data || []} columns={auditColumns} getRowKey={(item) => item.id} emptyTitle="No audit events" />}
       </TerminalPanel>
