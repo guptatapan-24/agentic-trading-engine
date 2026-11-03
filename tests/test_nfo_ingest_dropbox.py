@@ -1,14 +1,10 @@
 """Shared-folder acquirer against a fake Dropbox. No network."""
-import os
-import sys
 from datetime import date
-from pathlib import Path
 
 import pytest
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import dropbox_shared as ds  # noqa: E402
+from nfo_ingestion import dropbox_shared as ds
 
 LINK = "https://www.dropbox.com/scl/fo/SECRETLINKID/AAA?rlkey=SECRETKEY&dl=0"
 ENV = {"DROPBOX_APP_KEY": "key", "DROPBOX_APP_SECRET": "sec-sec", "DROPBOX_REFRESH_TOKEN": "rt-SECRET", "GDF_DROPBOX_SHARED_LINK": LINK}

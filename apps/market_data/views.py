@@ -1,6 +1,5 @@
 import json
 from django.conf import settings
-from django.views.decorators.csrf import csrf_exempt
 
 from apps.audit.models import AuditEvent
 from apps.core.throttling import throttle_response
@@ -37,27 +36,6 @@ def ingestion_status(request):
         return response(status=405, error={"code": "METHOD_NOT_ALLOWED", "message": "GET required", "details": {}})
     from .ingestion_status import ingestion_status as read_status
     return response(read_status())
-
-
-@csrf_exempt
-def nfo_spot_bars(request):
-    """Service-token relay of one index's spot bars to the nightly ingestion. Off unless NFO_SPOT_PROXY_TOKEN is set."""
-    if request.method != "POST":
-        return response(status=405, error={"code": "METHOD_NOT_ALLOWED", "message": "POST required", "details": {}})
-    from . import nfo_spot
-    if not getattr(settings, "NFO_SPOT_PROXY_TOKEN", ""):
-        return response(status=503, error={"code": "NFO_SPOT_DISABLED", "message": "The spot relay is not enabled", "details": {}})
-    if not nfo_spot.authorized(request.headers.get("Authorization", "")):
-        return response(status=401, error={"code": "UNAUTHORIZED", "message": "Valid service token required", "details": {}})
-    try:
-        body = json.loads(request.body or b"{}")
-    except ValueError:
-        return response(status=400, error={"code": "INVALID_REQUEST", "message": "Body must be JSON", "details": {}})
-    try:
-        data = nfo_spot.fetch_spot_bars(body)
-    except nfo_spot.SpotError as exc:
-        return response(status=exc.status, error={"code": exc.code, "message": str(exc), "details": exc.details})
-    return response(data)
 
 
 def _mapping_row(item):

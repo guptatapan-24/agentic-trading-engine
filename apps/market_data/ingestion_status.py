@@ -81,13 +81,29 @@ def read_ledger(url, profile):
     return latest, recent
 
 
+def last_run():
+    """The newest scheduler run record (what the nightly job did and why it stopped), or None. Never raises."""
+    try:
+        from apps.audit.models import AuditEvent
+
+        event = AuditEvent.objects.filter(event_type="NFO_INGEST_RUN").order_by("-created_at").first()
+        if event is None:
+            return None
+        data = event.data or {}
+        return {"run_date": data.get("run_date"), "attempt": data.get("attempt"), "status": data.get("status"), "exit_code": data.get("exit_code"),
+                "code": data.get("code"), "message": str(data.get("message") or "")[:300], "sessions": [s.get("session") for s in data.get("sessions") or []],
+                "failed": data.get("failed"), "at": event.created_at.isoformat()}
+    except Exception:  # noqa: BLE001 - the status endpoint must work even if this table cannot be read
+        return None
+
+
 def ingestion_status(now=None, reader=read_ledger):
     now = now or timezone.now()
     url = getattr(settings, "REMOTE_FEATURE_DB_URL", "") or ""
     expected = expected_session(now, configured_holidays())
     base = {"configured": bool(url), "available": False, "state": "UNAVAILABLE", "message": "",
             "expected_session": expected.isoformat(), "latest_session": None, "latest_completed_at": None,
-            "latest_rows": None, "latest_source": None, "failure": None, "recent": [], "checked_at": now.isoformat()}
+            "latest_rows": None, "latest_source": None, "failure": None, "recent": [], "last_run": last_run(), "checked_at": now.isoformat()}
     if not url:
         base["message"] = "No remote database is configured (REMOTE_FEATURE_DB_URL), so ingestion status cannot be read."
         return base

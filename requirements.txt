@@ -32,3 +32,5 @@ django-celery-results==2.6.0
 # Keep in sync with Dockerfile: flink:1.20.1-scala_2.12-java17 + flink-sql-connector-kafka-3.3.0-1.20.
 # PDF export of intelligence reports (pure Python wheel; pulls in pillow and charset-normalizer)
 reportlab==5.0.0
+# NFO nightly ingestion (vendored nfo_pipeline imports it at load time; no IBKR API connection is ever opened from here)
+ibapi==9.81.1.post1

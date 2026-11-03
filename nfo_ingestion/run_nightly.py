@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Nightly NFO ingestion worker, run by Kestra (see ingestionclaude.md and kestra/README.md).
+"""Nightly NFO ingestion worker, started by the Backend's scheduler (nfo_ingestion/scheduler.py; see ingestionclaude.md section 17).
 
 Orchestration only: every real step (Dropbox download, validation, spot enrichment, load, verification) is the
 existing `nfo_pipeline` code, unchanged. Nothing here changes the ledger, the staging logic or the DB safety checks.
 Safe to re-run: the batch ledger skips sessions that are already COMPLETE and `resume=True` reuses a retained scratch
 file after a crash.
 
-Spot source (SPOT_SOURCE): `gateway_http` (production) fetches the index bars through the Backend's read-only relay
-(spot_gateway.py) and installs that adapter in place of the pipeline's direct-IBKR client at runtime; `tws` connects to
-a TWS/Gateway API port directly (local testing only). In `gateway_http` mode the order per session is fixed:
+Spot source (SPOT_SOURCE): `gateway` (production) fetches the index bars through the Backend's own read-only spot access
+(nfo_ingestion/spot.py -> apps.market_data.nfo_spot -> the paper IB Gateway's HTTP history endpoint) and installs that adapter in
+place of the pipeline's direct-IBKR client at runtime; `tws` connects to a TWS/Gateway API port directly (local testing only).
+In `gateway` mode the order per session is fixed:
   window check -> fetch + validate all five spot series -> ONLY THEN download the zip -> validate -> ingest -> verify.
 A bad or missing spot reply therefore stops the night before anything is downloaded or written.
 
-Exit codes: 0 done / nothing to do, 10 no new file by the deadline, 20 infrastructure or precondition (DB, relay,
+Exit codes: 0 done / nothing to do, 10 no new file by the deadline, 20 infrastructure or precondition (DB, gateway,
 Dropbox, disk, backlog gap), 30 data quality (incl. an untrustworthy spot reply), 40 verification,
 50 outside the idle window (never contacts the gateway while the strategy trades).
 """
@@ -57,8 +58,6 @@ class Config:
     max_scratch_gb: float
     acquirer: str
     spot_source: str = "tws"
-    spot_url: str = ""
-    spot_token: str = ""
     spot_spacing: float = 7.0
     spot_retry_wait: float = 60.0
     spot_min_bars: int = 300
@@ -73,22 +72,22 @@ class Config:
             return value
 
         hour, minute = need("RUN_DEADLINE_IST").split(":")
-        spot_source = env.get("SPOT_SOURCE", "tws").strip().lower()
-        if spot_source not in ("tws", "gateway_http"):
-            raise SystemExit("SPOT_SOURCE must be 'tws' or 'gateway_http'")
+        spot_source = env.get("SPOT_SOURCE", "gateway").strip().lower()
+        if spot_source not in ("tws", "gateway"):
+            raise SystemExit("SPOT_SOURCE must be 'tws' or 'gateway'")
         max_sessions = int(env.get("MAX_SESSIONS_PER_RUN", "5"))
-        if spot_source == "gateway_http":
+        if spot_source == "gateway":
             max_sessions = min(max_sessions, MAX_SESSIONS_GATEWAY)
         return cls(
             input_dir=need("INPUT_DIR"), scratch_dir=need("SCRATCH_DIR"),
-            tws_host=env.get("TWS_HOST", "").strip() or ("unused" if spot_source == "gateway_http" else need("TWS_HOST")),
+            tws_host=env.get("TWS_HOST", "").strip() or ("unused" if spot_source == "gateway" else need("TWS_HOST")),
             tws_port=int(env.get("TWS_PORT", "4002")), tws_client_id=int(env.get("TWS_CLIENT_ID", "9241")),
             min_session=date.fromisoformat(need("MIN_SESSION_DATE")),
             max_sessions=max_sessions,
             deadline=dtime(int(hour), int(minute)), poll_minutes=float(env.get("POLL_MINUTES", "20")),
             max_gap_days=int(env.get("MAX_GAP_DAYS", "5")), copy_workers=int(env.get("COPY_WORKERS", "4")),
             max_scratch_gb=float(env.get("MAX_SCRATCH_GB", "2")), acquirer=env.get("GDF_ACQUIRER", "dropbox_shared"),
-            spot_source=spot_source, spot_url=env.get("SPOT_PROXY_URL", "").strip(), spot_token=env.get("SPOT_PROXY_TOKEN", "").strip(),
+            spot_source=spot_source,
             spot_spacing=float(env.get("SPOT_SPACING_SECONDS", "7")), spot_retry_wait=float(env.get("SPOT_RETRY_WAIT_SECONDS", "60")),
             spot_min_bars=int(env.get("SPOT_MIN_BARS", "300")),
             schedule_enabled=env.get("SCHEDULE_ENABLED", "false").strip().lower() == "true",
@@ -116,7 +115,7 @@ def load_pipeline():
         """`dropbox_shared` is ours (dropbox_shared.py): the pipeline's DropboxAcquirer asks Dropbox for a recursive listing of a
         shared link, which Dropbox refuses, and downloads nested files from the wrong path. Other names go to the pipeline."""
         if name == "dropbox_shared":
-            import dropbox_shared
+            from nfo_ingestion import dropbox_shared
             return dropbox_shared.SharedFolderAcquirer(service.IngestError)
         return pipeline_get_acquirer(name)
 
@@ -124,7 +123,7 @@ def load_pipeline():
         """Dropbox listing (no download). Network/auth problems become download_failed like the pipeline's own."""
         try:
             if os.environ.get("GDF_ACQUIRER", "dropbox_shared") == "dropbox_shared":
-                import dropbox_shared
+                from nfo_ingestion import dropbox_shared
                 return dropbox_shared.SharedFolderAcquirer(service.IngestError).list_sessions(latest)
             return remote_sessions(None, latest)
         except service.IngestError:
@@ -134,11 +133,11 @@ def load_pipeline():
 
     def install_spot(spot):
         """Swap the pipeline's direct-IBKR client for the gateway adapter, at runtime (no pipeline file is edited)."""
-        import spot_gateway
+        from nfo_ingestion import spot as spot_adapter
         from nfo_pipeline import runner
 
         runner.ReadOnlyIBKRClient = lambda: spot
-        runner.audit_api_surface = spot_gateway.audit_gateway_adapter
+        runner.audit_api_surface = spot_adapter.audit_gateway_adapter
 
     return SimpleNamespace(service=service, get_acquirer=get_acquirer, progress=progress, list_remote=list_remote,
                            install_spot=install_spot)
@@ -186,9 +185,9 @@ def fail(summary, session, code):
 
 
 def _spot_module():
-    import spot_gateway   # lazy: needs pandas/requests, which the dry-run path does not
+    from nfo_ingestion import spot   # lazy: the dry-run path does not need it
 
-    return spot_gateway
+    return spot
 
 
 def run(cfg: Config, pipe, args, *, clock=lambda: datetime.now(IST), sleep=time.sleep, probe=tcp_open, log=print,
@@ -230,7 +229,7 @@ def _spot_stop(exc, session, summary):
 
 def _run(cfg, pipe, args, summary, started, clock, sleep, probe, log, spot_factory, holder):
     service = pipe.service
-    gateway = cfg.spot_source == "gateway_http"
+    gateway = cfg.spot_source == "gateway"
     manual = args.session is not None
     floor = date.fromisoformat(args.session) if manual else cfg.min_session
     cap = min(args.max_sessions or cfg.max_sessions, cfg.max_sessions)
@@ -267,12 +266,12 @@ def _run(cfg, pipe, args, summary, started, clock, sleep, probe, log, spot_facto
         summary.update(planned_local=[str(d) for d in sorted(d for d in local if d > latest and d >= floor)[:cap]],
                        planned=[str(d) for d in planned[:cap]],
                        dropbox_newer_than_db=None if remote is None else [str(d) for d in remote],
-                       message="dry run: nothing downloaded, nothing written, IBKR and the spot relay not contacted")
+                       message="dry run: nothing downloaded, nothing written, IBKR and the gateway not contacted")
         return
 
     spot = None
     if gateway:
-        log("step 2 spot source: Backend relay (no IBKR API connection from here)")
+        log("step 2 spot source: the Backend's gateway access (no IBKR API connection from here)")
         spot = holder["spot"] = (spot_factory or _default_spot_factory)(cfg, log)
     else:
         log(f"step 2 gateway port {cfg.tws_host}:{cfg.tws_port} open? (port check only, no API login)")
@@ -391,9 +390,13 @@ def _download(cfg, pipe, acquirer, service, sleep, log, session, known):
 def _default_spot_factory(cfg, log):
     import uuid
 
+    import django
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    django.setup()   # the in-process spot access uses the Backend's ORM and Redis
     spot = _spot_module()
-    return spot.GatewaySpotClient(url=cfg.spot_url, token=cfg.spot_token, run_id=uuid.uuid4().hex, spacing=cfg.spot_spacing,
-                                  retry_wait=cfg.spot_retry_wait, min_bars=cfg.spot_min_bars, log=log)
+    return spot.GatewaySpotClient(run_id=uuid.uuid4().hex, spacing=cfg.spot_spacing, retry_wait=cfg.spot_retry_wait,
+                                  min_bars=cfg.spot_min_bars, log=log)
 
 
 def main(argv=None) -> int:

@@ -13,7 +13,7 @@ Run from trading-engine/ with the backend virtualenv, AFTER 16:30 IST, with the 
     set GATEWAY_URL=http://127.0.0.1:18082/api/v1
     set GATEWAY_SERVICE_TOKEN=<the gateway's service token>
     set TIMESCALE_DB_URL=<read access to the ingestion database>
-    python kestra/tools/equivalence_check.py --sessions 2026-11-02,2026-10-30
+    python scripts/nfo_equivalence_check.py --sessions 2026-11-02,2026-10-30
 Exit code 0 only if every session and index matches exactly (same bar count, identical timestamps, OHLC within 1e-6, same volume).
 """
 from __future__ import annotations
@@ -25,11 +25,10 @@ import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]                      # trading-engine/
-sys.path[:0] = [str(HERE.parent), str(ROOT)]  # spot_gateway.py and the Backend's apps package (for the exact request builder)
+ROOT = Path(__file__).resolve().parents[1]   # trading-engine/
+sys.path.insert(0, str(ROOT))                # the nfo_ingestion package and the Backend's apps (for the exact request builder)
 
-import spot_gateway as sg  # noqa: E402
+from nfo_ingestion import spot as sg  # noqa: E402
 
 TOLERANCE = 1e-6
 

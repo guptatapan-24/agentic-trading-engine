@@ -1,19 +1,16 @@
 """run_nightly orchestration tests. The whole pipeline, the Dropbox listing and the spot adapter are faked:
 no network, no ibapi, no Kestra.
 
-Run:  python -m pytest kestra/tests -q      (from trading-engine/)
+Run:  python -m pytest tests/test_nfo_ingest_worker.py -q      (from trading-engine/)
 """
 import argparse
-import sys
 from datetime import date, datetime, time as dtime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import run_nightly as rn  # noqa: E402
-import spot_gateway as sg  # noqa: E402
+from nfo_ingestion import run_nightly as rn
+from nfo_ingestion import spot as sg
 
 IST = rn.IST
 D = lambda day: date(2026, 11, day)  # noqa: E731
@@ -125,7 +122,7 @@ def cfg(**over):
 
 
 def gateway_cfg(**over):
-    return cfg(spot_source="gateway_http", spot_url="https://backend/relay/", spot_token="t", max_sessions=2, **over)
+    return cfg(spot_source="gateway", max_sessions=2, **over)
 
 
 def args(**over):
@@ -146,7 +143,7 @@ def position(events, prefix):
 
 
 # =====================================================================================================
-# Spot source = gateway_http (production): validate spot first, only then download and ingest
+# Spot source = gateway (production): validate spot first, only then download and ingest
 # =====================================================================================================
 
 def test_gateway_order_is_window_then_spot_then_download_then_ingest():
@@ -155,7 +152,7 @@ def test_gateway_order_is_window_then_spot_then_download_then_ingest():
     assert out["exit_code"] == 0 and pipe.ingested == ["2026-11-04"]
     e = pipe.events
     assert position(e, "prefetch") < position(e, "acquire") < position(e, "validate") < position(e, "install_spot") < position(e, "ingest") < position(e, "verify")
-    assert out["spot_requests"] == 5 and out["spot_source"] == "gateway_http"
+    assert out["spot_requests"] == 5 and out["spot_source"] == "gateway"
 
 
 def test_a_bad_spot_reply_stops_before_any_download_or_write():
@@ -240,9 +237,9 @@ def test_tws_mode_still_works_without_any_spot_step():
 
 def test_config_clamps_gateway_mode_to_two_sessions_and_needs_no_tws_host():
     env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "MIN_SESSION_DATE": "2026-11-04", "RUN_DEADLINE_IST": "01:30",
-           "SPOT_SOURCE": "gateway_http", "MAX_SESSIONS_PER_RUN": "9", "SPOT_PROXY_URL": "https://b/r/", "SPOT_PROXY_TOKEN": "t"}
+           "SPOT_SOURCE": "gateway", "MAX_SESSIONS_PER_RUN": "9"}
     c = rn.Config.from_env(env)
-    assert (c.max_sessions, c.spot_source, c.spot_spacing, c.spot_retry_wait, c.spot_min_bars) == (2, "gateway_http", 7.0, 60.0, 300)
+    assert (c.max_sessions, c.spot_source, c.spot_spacing, c.spot_retry_wait, c.spot_min_bars) == (2, "gateway", 7.0, 60.0, 300)
     with pytest.raises(SystemExit):
         rn.Config.from_env({**env, "SPOT_SOURCE": "ibkr"})
     assert rn.Config.from_env({**env, "SPOT_SOURCE": "tws", "TWS_HOST": "x"}).max_sessions == 9
@@ -455,7 +452,7 @@ def test_manual_and_dry_runs_work_while_the_schedule_is_off():
 
 
 def test_schedule_switch_reads_the_environment_and_defaults_to_off():
-    env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "TWS_HOST": "x", "MIN_SESSION_DATE": "2026-11-03", "RUN_DEADLINE_IST": "01:30"}
+    env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "SPOT_SOURCE": "tws", "TWS_HOST": "x", "MIN_SESSION_DATE": "2026-11-03", "RUN_DEADLINE_IST": "01:30"}
     assert rn.Config.from_env(env).schedule_enabled is False
     assert rn.Config.from_env({**env, "SCHEDULE_ENABLED": "TRUE"}).schedule_enabled is True
 
@@ -505,7 +502,7 @@ def test_deadline_rolls_to_the_next_morning():
 
 
 def test_config_from_env_requires_settings_and_reads_defaults():
-    env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "TWS_HOST": "gw", "TWS_PORT": "4002", "MIN_SESSION_DATE": "2026-11-04", "RUN_DEADLINE_IST": "01:30"}
+    env = {"INPUT_DIR": "/i", "SCRATCH_DIR": "/s", "SPOT_SOURCE": "tws", "TWS_HOST": "gw", "TWS_PORT": "4002", "MIN_SESSION_DATE": "2026-11-04", "RUN_DEADLINE_IST": "01:30"}
     c = rn.Config.from_env(env)
     assert (c.tws_client_id, c.max_sessions, c.deadline, c.poll_minutes, c.acquirer, c.spot_source) == (9241, 5, dtime(1, 30), 20.0, "dropbox_shared", "tws")
     with pytest.raises(SystemExit):

@@ -61,7 +61,6 @@ new_api = [
     path("position-sizing/decisions/<int:decision_id>/",sizing_views.decision),
     path("data-providers/finnhub/",market_data_views.status),
     path("data-providers/nfo-ingestion/",market_data_views.ingestion_status),
-    path("data-providers/nfo-ingestion/spot-bars/",market_data_views.nfo_spot_bars),
     path("data-providers/finnhub/configure/",market_data_views.configure),
     path("data-providers/finnhub/test/",market_data_views.test),
     path("data-providers/finnhub/mappings/",market_data_views.mappings),

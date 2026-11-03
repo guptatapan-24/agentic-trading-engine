@@ -1,29 +1,26 @@
-"""Index spot bars for the nightly ingestion, fetched through the Backend's read-only relay instead of a direct IBKR API
-connection (the IB Gateway child only publishes HTTP). Drop-in replacement for `nfo_pipeline.ibkr.ReadOnlyIBKRClient`,
-installed by run_nightly.py at runtime; `nfo_pipeline` itself is not edited.
+"""Index spot bars for the nightly ingestion, fetched through the Backend's own read-only spot access
+(`apps.market_data.nfo_spot`, which asks the paper IB Gateway's HTTP history endpoint) instead of a direct IBKR API connection.
+Drop-in replacement for `nfo_pipeline.ibkr.ReadOnlyIBKRClient`, installed by run_nightly.py at runtime; `nfo_pipeline` is not edited.
 
-Guardrails enforced here in code (the Backend relay enforces them again on its side):
+Guardrails enforced here in code (`nfo_spot` enforces the window, the lock, the gap and the daily budget again on its side):
   * never call outside the idle window 16:30-08:30 IST (the strategy trades 09:00-16:00 IST) -> OutsideWindow
-  * the five index requests go strictly one at a time, SPACING seconds apart, each with its own timeout
+  * the five index requests go strictly one at a time, SPACING seconds apart
   * a failed request is retried ONCE after RETRY_WAIT seconds; if that fails too, the adapter halts and sends nothing more
   * every reply is checked before anything is downloaded or written: right index, right contract, non-empty, every bar on the
     session date, enough bars, sane prices. Any doubt -> SpotDataInvalid
-  * the service token is only ever placed in the Authorization header; it is never logged or put in an exception message
 """
 from __future__ import annotations
 
-import re
 import threading
 import time as _time
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-import requests
 
 IST = ZoneInfo("Asia/Kolkata")
 WINDOW_OPENS, WINDOW_CLOSES = time(16, 30), time(8, 30)
-# Same pinned identities as nfo_pipeline.ibkr.INDEX_REQUESTS (checked against the relay's reply on every request).
+# Same pinned identities as nfo_pipeline.ibkr.INDEX_REQUESTS (checked against the reply on every request).
 INDEXES = {
     "NIFTY": (51497778, "NIFTY50"), "BANKNIFTY": (56994300, "BANKNIFTY"), "FINNIFTY": (468436436, "NSEFIN"),
     "MIDCPNIFTY": (657342268, "MIDCAPSEL"), "NIFTYNXT50": (279064251, "NIFTYNXT50"),
@@ -41,7 +38,7 @@ class OutsideWindow(SpotError):
 
 
 class SpotUnavailable(SpotError):
-    """Infrastructure: relay, gateway or session not answering. Retrying later is safe."""
+    """Infrastructure: the gateway or its session is not answering. Retrying later is safe."""
     code = "spot_unavailable"
 
 
@@ -50,12 +47,26 @@ class SpotDataInvalid(SpotError):
     code = "spot_invalid"
 
 
-_BEARER = re.compile(r"(?i)bearer\s+\S+")
-
-
 def in_window(now: datetime) -> bool:
     local = now.astimezone(IST).time()
     return local >= WINDOW_OPENS or local < WINDOW_CLOSES
+
+
+def backend_transport(body: dict) -> dict:
+    """Ask the Backend's own spot access, in this process. Needs Django set up (the scheduler's worker process does that)."""
+    from apps.market_data import nfo_spot
+
+    try:
+        return nfo_spot.fetch_spot_bars(body)
+    except nfo_spot.SpotError as exc:
+        label = f"{body.get('underlying')}: {exc.code}: {str(exc)[:200]}"
+        if exc.code == "OUTSIDE_WINDOW":
+            raise OutsideWindow(str(exc)) from None
+        if exc.code == "WRONG_CONTRACT":
+            raise SpotDataInvalid(label) from None
+        failure = SpotUnavailable(label)
+        failure.retryable = exc.code in RETRYABLE_CODES
+        raise failure from None
 
 
 def validate_bars(underlying: str, session_date: date, reply: dict, min_bars: int) -> list[dict]:
@@ -100,13 +111,11 @@ def to_frame(underlying: str, bars: list[dict]) -> pd.DataFrame:
 class GatewaySpotClient:
     """Duck-types ReadOnlyIBKRClient for NFOIndexIngestion (connect_ready, resolve_index, historical_index, close)."""
 
-    def __init__(self, *, url, token, run_id, spacing=7.0, retry_wait=60.0, request_timeout=75.0, min_bars=300,
-                 clock=lambda: datetime.now(IST), sleep=_time.sleep, http=None, log=print):
-        if not url or not token:
-            raise SpotUnavailable("SPOT_PROXY_URL and SPOT_PROXY_TOKEN must be set")
-        self._url, self._token, self.run_id = url, token, run_id
-        self.spacing, self.retry_wait, self.request_timeout, self.min_bars = spacing, retry_wait, request_timeout, min_bars
-        self._clock, self._sleep, self._http, self._log = clock, sleep, http or requests.Session(), log
+    def __init__(self, *, transport=backend_transport, run_id, spacing=7.0, retry_wait=60.0, min_bars=300,
+                 clock=lambda: datetime.now(IST), sleep=_time.sleep, log=print):
+        self._transport, self.run_id = transport, run_id
+        self.spacing, self.retry_wait, self.min_bars = spacing, retry_wait, min_bars
+        self._clock, self._sleep, self._log = clock, sleep, log
         self._lock = threading.Lock()   # the pipeline calls historical_index from 5 threads: serialize them
         self._cache: dict[tuple[str, date], pd.DataFrame] = {}
         self._halted: SpotError | None = None
@@ -115,7 +124,7 @@ class GatewaySpotClient:
 
     # -- the ReadOnlyIBKRClient surface the pipeline uses --------------------------------------
     def connect_ready(self, host, port, client_id, timeout):
-        self._assert_window()   # no network here: the first real request is the connectivity check
+        self._assert_window()   # nothing to connect: the first real request is the connectivity check
 
     def resolve_index(self, underlying, timeout=None):
         conid, symbol = INDEXES[underlying]
@@ -165,10 +174,6 @@ class GatewaySpotClient:
                 self._log(f"{underlying}: {exc}; retrying once in {self.retry_wait:g}s")
                 self._sleep(self.retry_wait)
 
-    def _scrub(self, text: str) -> str:
-        """The token must never reach an exception message or a log line, even if a server echoed it back."""
-        return _BEARER.sub("Bearer [REDACTED]", text.replace(self._token, "[REDACTED]"))
-
     def _respect_spacing(self):
         if self._last_request_at is not None:
             wait = self.spacing - (_time.monotonic() - self._last_request_at)
@@ -179,25 +184,7 @@ class GatewaySpotClient:
         body = {"underlying": underlying, "session_date": session_date.isoformat(), "run_id": self.run_id, "attempt": attempt}
         self._last_request_at = _time.monotonic()
         self.requests_sent += 1
-        try:
-            reply = self._http.post(self._url, json=body, headers={"Authorization": f"Bearer {self._token}"}, timeout=(10, self.request_timeout))
-        except requests.RequestException as exc:
-            raise SpotUnavailable(f"{underlying}: the spot relay is unreachable ({type(exc).__name__})") from None
-        try:
-            payload = reply.json()
-        except ValueError:
-            payload = {}
-        if reply.status_code == 200 and payload.get("ok"):
-            return payload["data"]
-        error = payload.get("error") or {}
-        code, message = str(error.get("code", f"HTTP_{reply.status_code}")), self._scrub(str(error.get("message", ""))[:200])
-        if code == "OUTSIDE_WINDOW":
-            raise OutsideWindow(message or "outside the idle window")
-        failure = SpotUnavailable(f"{underlying}: {code}: {message}" if message else f"{underlying}: {code}")
-        failure.retryable = code in RETRYABLE_CODES or (not error and reply.status_code in (502, 503, 504))
-        if code == "WRONG_CONTRACT":
-            raise SpotDataInvalid(f"{underlying}: {code}: {message}")
-        raise failure
+        return self._transport(body)
 
 
 def audit_gateway_adapter(client) -> int:

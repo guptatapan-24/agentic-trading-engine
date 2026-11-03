@@ -17,7 +17,6 @@ It is a layer on top of the trading system and is built so it cannot disturb it:
 """
 
 import re
-import secrets
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -212,8 +211,3 @@ def _shape(result, underlying, session_date):
              "close": str(bar["close"]), "volume": str(bar.get("volume", "0"))} for bar in result.get("bars", [])]
     return {"underlying": underlying, "session_date": session_date.isoformat(), "conid": conid, "symbol": symbol,
             "bar_count": len(bars), "bars": bars}
-
-
-def authorized(header):
-    expected = str(getattr(settings, "NFO_SPOT_PROXY_TOKEN", "") or "")
-    return bool(expected) and secrets.compare_digest(str(header or ""), f"Bearer {expected}")

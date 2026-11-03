@@ -1,15 +1,15 @@
 """The G1 comparison logic and its refusals. No network, no database."""
+import importlib.util
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import equivalence_check as eq  # noqa: E402
-import spot_gateway as sg  # noqa: E402
+_spec = importlib.util.spec_from_file_location("nfo_equivalence_check", Path(__file__).resolve().parents[1] / "scripts" / "nfo_equivalence_check.py")
+eq = importlib.util.module_from_spec(_spec)
+sys.modules["nfo_equivalence_check"] = eq
+_spec.loader.exec_module(eq)
 
 START = datetime(2026, 11, 2, 3, 45, tzinfo=timezone.utc)   # 09:15 IST
 

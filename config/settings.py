@@ -581,8 +581,15 @@ OPTION_PRETRADE_RISK_ENABLED = os.getenv(
 REMOTE_FEATURE_DB_URL = os.getenv("REMOTE_FEATURE_DB_URL", "")
 # Ledger profile the nightly NFO ingestion writes (nfo_pipeline.runner.CALCULATION_PROFILE). Only read for the status card.
 NFO_LEDGER_PROFILE = os.getenv("NFO_LEDGER_PROFILE", "INR_INDEX_OPTIONS_6P8_1P2_DECISION_FEATURES_V1")
-# Read-only relay of NSE index spot bars for the nightly NFO ingestion (apps/market_data/nfo_spot.py). Disabled while the token is empty.
-NFO_SPOT_PROXY_TOKEN = os.getenv("NFO_SPOT_PROXY_TOKEN", "")
+# Nightly NFO ingestion, hosted INSIDE this Backend (nfo_ingestion/, vendored nfo_pipeline/). See ingestionclaude.md section 17.
+NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5; off = the scheduler idles
+NFO_INGEST_MIN_SESSION_DATE = os.getenv("NFO_INGEST_MIN_SESSION_DATE", "2026-11-03")  # earlier sessions are never ingested by the job
+NFO_INGEST_MAX_SESSIONS = int(os.getenv("NFO_INGEST_MAX_SESSIONS", "2"))  # per night; the worker also clamps to 2 in gateway mode
+NFO_INGEST_RUN_DEADLINE_IST = os.getenv("NFO_INGEST_RUN_DEADLINE_IST", "01:30")  # stop waiting for the provider's file
+NFO_INGEST_WORK_DIR = os.getenv("NFO_INGEST_WORK_DIR", "/tmp/nfo")  # ephemeral: the DB ledger, not the disk, is the record
+NFO_INGEST_NICE = int(os.getenv("NFO_INGEST_NICE", "10"))  # the worker runs as a separate low-priority process
+NFO_INGEST_TIMEOUT_HOURS = float(os.getenv("NFO_INGEST_TIMEOUT_HOURS", "5"))
+# Read-only spot-bar access through the paper IB Gateway (apps/market_data/nfo_spot.py). Used in-process by the worker.
 NFO_SPOT_GATEWAY_SESSION_ID = os.getenv("NFO_SPOT_GATEWAY_SESSION_ID", "")  # pin one BrokerGatewaySession (UUID); blank = the single connected one
 NFO_SPOT_GATEWAY_MODE = os.getenv("NFO_SPOT_GATEWAY_MODE", "PAPER").upper()
 NFO_SPOT_MIN_INTERVAL_SECONDS = float(os.getenv("NFO_SPOT_MIN_INTERVAL_SECONDS", "5"))
@@ -597,13 +604,6 @@ EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "true").lower() == "true"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "nfo-ingestion@localhost")
-# Hosts the nightly ingestion as a QCH sub-container (apps/market_data/nfo_container.py). A no-op while the image is empty.
-NFO_INGEST_CONTAINER_IMAGE = os.getenv("NFO_INGEST_CONTAINER_IMAGE", "")  # docker.io/<user>/<repo>@sha256:<digest>
-NFO_INGEST_CONTAINER_NAME = os.getenv("NFO_INGEST_CONTAINER_NAME", "finflock-nfo-ingestion")
-NFO_INGEST_CHILD_ENV_JSON = os.getenv("NFO_INGEST_CHILD_ENV_JSON", "")  # the child's env as JSON (kestra/qch-env.json format); contains secrets
-NFO_INGEST_SPOT_PROXY_URL = os.getenv("NFO_INGEST_SPOT_PROXY_URL", "")  # blank = PUBLIC_BASE_URL + the relay path
-NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5
-CELERY_BEAT_SCHEDULE["nfo-ingestion-container"] = {"task": "apps.market_data.tasks.ensure_nfo_ingestion_container", "schedule": 600.0}
 CELERY_BEAT_SCHEDULE["nfo-ingestion-freshness"] = {
     "task": "apps.market_data.tasks.check_nfo_ingestion_freshness",
     "schedule": __import__("celery.schedules", fromlist=["crontab"]).crontab(minute=30, hour="2,6"),  # 08:00 and 12:00 IST; a no-op unless NFO_FRESHNESS_ALERT_TO is set

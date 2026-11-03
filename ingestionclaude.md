@@ -7,6 +7,8 @@
 > authoritative decision on how the ingestion reaches IBKR (via the Backend relay) and replaces the conflicting parts of 1-15,
 > which are marked `[SUPERSEDED]`.** `kestra/README.md` and `kestra/prod/DEPLOY.md` are the operating manuals. Re-read section 2 before touching anything. Last updated 2026-11-03.
 
+> **FINAL (2026-11-03 evening): section 17 supersedes the separate-container / Kestra / QCH design in sections 4-16.** The ingestion runs INSIDE the hosted Backend, using only this repo. Read section 17 first.
+
 ## 0. Goal
 
 Every trading day the data provider (Global Data Feeds / GDF) uploads
@@ -366,7 +368,7 @@ Requirement: the app must show whether the nightly ingestion happened.
 - Verified against the real ledger (read-only) over NetBird. Known unrelated failing tests: frontend 14 (also fail on the original code),
   backend 20 (research/broker/recommendation/finnhub tests).
 
-## 15. Production hosting (the real target) - findings 2026-11-03
+## 15. Production hosting - findings 2026-11-03  [SUPERSEDED by section 17: no separate container, no Docker Hub, no QCH container]
 
 The user requires everything in production, with Kestra hosted as a sub-container, nothing on a laptop. How production works:
 the Backend is one container on the QFS platform; IB Gateway runs as **child containers created through QCH**
@@ -406,7 +408,7 @@ Backend holds the token; Claude has none); Dropbox and SMTP secrets; confirm QCH
 
 ---
 
-## 16. DECISION (2026-11-03): spot bars via the gateway HTTP history endpoint, "Option 2" - AUTHORITATIVE
+## 16. DECISION (2026-11-03): spot bars via the gateway HTTP history endpoint, "Option 2"  [still valid for the spot path and guardrails; the relay/Kestra/container parts are SUPERSEDED by section 17]
 
 This section supersedes every earlier statement about how the ingestion reaches IBKR in production (sections 1, 4, 6, 7, 8,
 10, 13 and the blocker in 15 carry a `[SUPERSEDED]` note pointing here). Everything else in 1-15 still holds.
@@ -507,7 +509,7 @@ Ledger (read-only check, 2026-11-03 ~14:06 IST): newest COMPLETE session **2026-
 `MIN_SESSION_DATE` is **2026-11-03** (it was 2026-11-04), so the first nightly run waits for the 3 Nov file until 01:30 IST and, if it is still missing, the following run catches up.
 The gap guard is unaffected (latest 2 Nov to first new 3 Nov = 1 day).
 
-### 16.11 Automatic hosting as a sub-container, and the Dropbox findings (2026-11-03, afternoon)
+### 16.11 Automatic hosting as a sub-container, and the Dropbox findings (2026-11-03, afternoon)  [container part SUPERSEDED by 17; Dropbox findings still valid]
 - **Automatic creation** (`apps/market_data/nfo_container.py`, command `manage.py nfo_ingestion_container status|ensure|recreate|delete`, beat task every 10 min):
   the Backend, which already holds the QCH credentials, creates `finflock-nfo-ingestion` from `NFO_INGEST_CONTAINER_IMAGE` with the env in `NFO_INGEST_CHILD_ENV_JSON`.
   Creates only when absent; never replaces a healthy container; a dead one is recreated at most once an hour; unsafe image references and an env without the relay
@@ -536,4 +538,60 @@ The gap guard is unaffected (latest 2 Nov to first new 3 Nov = 1 day).
   then deleted; the production container's dry run lists Dropbox successfully (nothing newer than the ledger's 2026-11-02 yet).
 - **Upload timing:** recent daily files were uploaded about 11:15-11:58 UTC (~16:45-17:30 IST) on the day itself, earlier than the 20:00-21:00 IST assumed; the 3 Nov file had not
   arrived at 15:35 IST. The 22:00 start with polling to 01:30 IST has ample margin.
+
+---
+
+## 17. FINAL ARCHITECTURE (2026-11-03 evening): the ingestion runs INSIDE the hosted Backend - AUTHORITATIVE
+
+**Why:** the user cannot use Docker Hub or a separate container, and wants everything to run once the Backend is hosted, from this repo only (`options-dashboard`
+is reference code and is not to be considered). So there is no Kestra, no separate image, no QCH container, no HTTP relay and no relay token.
+
+### 17.1 What runs where
+```
+Hosted Backend container (built by QFS from this repo, supervisor)
+ ├─ program nfo-ingest-scheduler   manage.py nfo_ingest_scheduler: idles unless NFO_INGEST_SCHEDULE_ENABLED=true
+ │     Mon-Fri 22:00 IST (or back up before 01:30) -> starts, as a SEPARATE low-priority process:
+ └─ python -m nfo_ingestion.run_nightly     (nice 10, own process: a crash/hang/memory spike cannot take the Backend down)
+       Dropbox listing -> for each session (max 2/night): fetch+validate 5 spot series FIRST -> download -> validate -> ingest -> verify
+       spot bars: nfo_ingestion/spot.py -> apps.market_data.nfo_spot (in-process) -> paper IB Gateway child's HTTP history endpoint
+       ingestion code: nfo_pipeline/ (vendored, UNCHANGED, restored from this repo's own history)
+       state: remote TimescaleDB ledger (nfo_ingestion_batch); scheduler state/lock: the Backend's Redis
+```
+- New code (all in this repo): `nfo_ingestion/` (worker `run_nightly.py`, `spot.py`, `dropbox_shared.py`, `scheduler.py`), `nfo_pipeline/` (vendored pipeline),
+  `apps/market_data/{nfo_spot,ingestion_status,ingestion_alert}.py`, management commands `nfo_ingest_scheduler` and `run_nfo_ingestion`, `scripts/nfo_equivalence_check.py`,
+  `scripts/dropbox_refresh_token.py`, a supervisor program, and `ibapi==9.81.1.post1` in `requirements.txt` (the vendored `runner.py` imports it at load time; no IBKR API
+  connection is ever opened from the Backend).
+- Removed: `kestra/` (compose, flows, prod image), `apps/market_data/nfo_container.py` and its command/task/tests, the HTTP relay view/route/`NFO_SPOT_PROXY_TOKEN`.
+- Everything in section 16.4 (guardrails) still applies: idle window 16:30-08:30 IST only (exit 50), one request at a time 7 s apart, one retry after 60 s then halt, max 2
+  sessions a night, strict bar validation before any download/DB write, NIFTY canary first. `nfo_spot` additionally enforces the window, a Redis one-at-a-time lock, a 5 s gap and a
+  daily budget of 20 requests on its side, and prefers the single connected PAPER session.
+- Scheduler policy: Mon-Fri evenings only; an infrastructure failure (exit 20) is retried after 30 min, at most 3 times a night; data-quality / verification / outside-window
+  failures (exit 30/40/50) are not retried; the run belongs to the evening it started (00:00-01:30 counts for the previous weekday); Redis down = it does nothing.
+  Every run leaves a secret-free `AuditEvent` (NFO_INGEST_RUN) that the System page shows as "last nightly run".
+- Visibility without e-mail (e-mail is on hold): worker output goes to the Backend log with prefix `[nfo-ingest]`; the System-page panel shows the ledger state and the last run;
+  the missed-night alert (Backend beat 08:00/12:00 IST) is off until `NFO_FRESHNESS_ALERT_TO` + `EMAIL_*` are set.
+
+### 17.2 Verified (2026-11-03)
+- Pipeline numerics in the Backend's own environment: in `python:3.12-slim-bookworm` with the Backend's exact pins (numpy 2.2.3, pandas 2.2.3, scipy 1.16.3, pyarrow 19.0.1,
+  psycopg 3.2.6), the vendored pipeline's transform (select, identity, spot match, IV and Greeks) was run on the real 2026-11-02 session with the spot bars from the DB and compared with
+  the production rows: **250,533 of 250,533 rows matched, every IV/Greek within 3.3e-10, 0 quality-flag and 0 spot-match mismatches**. Peak memory of that step 770 MB (the chain-feature
+  step comes on top; the worker is a separate process, and the Backend container's memory limit is not known to us).
+- Real Dropbox listing/download with `nfo_ingestion/dropbox_shared.py` (see 16.12). Tests: 119 worker/spot/dropbox/equivalence + 24 scheduler tests + relay/status/alert tests;
+  critical guards were mutation-checked.
+
+### 17.3 What the owner must do (nothing needs Docker Hub or QCH access)
+1. Set these on the hosted Backend (the real values are in the git-ignored `.nfo-ingest.env` at the repo root; never commit them): `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`,
+   `DROPBOX_REFRESH_TOKEN`, `GDF_DROPBOX_SHARED_LINK`. `TIMESCALE_DB_URL` is optional (defaults to `REMOTE_FEATURE_DB_URL`). Leave `NFO_INGEST_SCHEDULE_ENABLED=false`.
+2. Deploy as usual. The `nfo-ingest-scheduler` program starts with the Backend and idles.
+3. Gates, in order (each must pass before the next): G1 equivalence (`python scripts/nfo_equivalence_check.py --sessions 2026-11-02,2026-10-30`, after 16:30 IST, paper gateway logged in,
+   read-only); G2 `python manage.py run_nfo_ingestion --dry-run`; G3 one real session by hand in the evening (`run_nfo_ingestion --session YYYY-MM-DD`); G4 run it again, the ledger
+   must skip it; G5 set `NFO_INGEST_SCHEDULE_ENABLED=true` and watch two nights.
+4. Optional later: SMTP + `NFO_FRESHNESS_ALERT_TO` for e-mails; `NFO_HOLIDAYS` for exchange holidays.
+
+### 17.4 Known limits
+- The Backend container's disk is ephemeral: downloaded zips and scratch files are re-created as needed; the DB ledger is the record. A restart mid-night resumes from the ledger.
+- The Backend container's memory limit is unknown; the ingestion is a separate low-priority process and the first real run (G3) should be watched for memory.
+- History calls still share the strategy's gateway connection and command loop (section 16.2); G1 and the canary exist for that reason. Option 1 (exposing the TWS API) remains a later,
+  quiet-window improvement.
+- The options-dashboard repo got one local-only commit earlier (`459c064`, `acquire.py` + `service.py`); nothing in this repo depends on it any more.
 

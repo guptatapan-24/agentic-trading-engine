@@ -1,4 +1,4 @@
-"""NFO spot relay + missed-night alert. Everything external (Redis, gateway, SMTP, ledger) is faked."""
+"""NFO spot access (used in-process by the ingestion worker) + missed-night alert. Everything external (Redis, gateway, SMTP, ledger) is faked."""
 import json
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -224,39 +224,6 @@ def test_session_resolution_requires_exactly_one_connected_paper_session(setting
     settings.NFO_SPOT_GATEWAY_SESSION_ID = str(paper.pk)
     assert nfo_spot.resolve_session().pk == paper.pk
     assert live.pk != paper.pk
-
-
-# ---- HTTP view -----------------------------------------------------------------------------
-
-def post(client, body, token="secret-token"):
-    headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}
-    return client.post("/api/v1/data-providers/nfo-ingestion/spot-bars/", data=json.dumps(body), content_type="application/json", **headers)
-
-
-def test_view_is_off_until_a_token_is_configured(client, settings):
-    settings.NFO_SPOT_PROXY_TOKEN = ""
-    reply = post(client, BODY)
-    assert reply.status_code == 503 and reply.json()["error"]["code"] == "NFO_SPOT_DISABLED"
-
-
-def test_view_requires_the_service_token(client, settings, monkeypatch):
-    settings.NFO_SPOT_PROXY_TOKEN = "secret-token"
-    monkeypatch.setattr(nfo_spot, "fetch_spot_bars", lambda body: pytest.fail("must not run unauthenticated"))
-    assert post(client, BODY, token=None).status_code == 401
-    assert post(client, BODY, token="wrong").status_code == 401
-    assert client.get("/api/v1/data-providers/nfo-ingestion/spot-bars/").status_code == 405
-
-
-def test_view_returns_the_envelope_and_maps_errors(client, settings, monkeypatch):
-    settings.NFO_SPOT_PROXY_TOKEN = "secret-token"
-    monkeypatch.setattr(nfo_spot, "fetch_spot_bars", lambda body: {"bar_count": 1})
-    assert post(client, BODY).json() == {"ok": True, "data": {"bar_count": 1}, "error": None, "meta": {}}
-
-    def refuse(body):
-        raise SpotError("OUTSIDE_WINDOW", "no", status=403)
-    monkeypatch.setattr(nfo_spot, "fetch_spot_bars", refuse)
-    reply = post(client, BODY)
-    assert reply.status_code == 403 and reply.json()["error"]["code"] == "OUTSIDE_WINDOW"
 
 
 # ---- holidays and the missed-night alert ---------------------------------------------------
