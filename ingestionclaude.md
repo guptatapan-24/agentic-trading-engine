@@ -628,3 +628,37 @@ with a custom command? (2) do gateway sessions and service sub-containers share 
 Not recommended even as a sub-container: QCH could pull the public `docker.io/kestra/kestra` image, but our worker code cannot be injected into it without an image of our own; Kestra would need
 ~1 GB RAM plus a slot and a network hop, and the Backend scheduler (section 17) already provides the schedule, retries, run history and the System-page panel. Reconsider only if a separate UI is required.
 
+---
+
+## 19. Hosting the whole Backend properly on the platform (2026-11-03, late evening)
+
+### 19.1 Root causes found from the hosted logs and the System page
+1. **Celery crash loop = the CPU spike (240%, 97% throttled).** kombu 5.7.0 + redis-py 5.3.1 -> `VersionMismatch` (section 18.1). Seven Celery programs (beat, core, data, research,
+   trading, broker-commands, intelligence) each take about 1.5 s to import Django/Celery and then exit. That is just over supervisord's default `startsecs` of 1 s, so each start counts as
+   "successful" (the retry counter resets) and `autorestart=true` restarts it forever: seven imports every couple of seconds saturate the 4-core limit and the workers never serve a task
+   (System page: strategy / target / intent / broker workers MISSING). **Fixed and pushed: remote `Ai-backend` a2ccbe0 (kombu==5.6.2, redis==5.3.1).** The platform reused the old image for
+   v5 and v6 ("commit and dependencies unchanged") because the fix had not been pushed; a rebuild happens only once requirements change.
+2. **Kafka and Flink do not exist on the platform.** docker-compose.options.yml runs `apache/kafka:3.9.0` (single KRaft broker) and `flink:1.20.1-scala_2.12-java17` as JobManager + TaskManager as
+   separate services; QFS attaches only Postgres and Redis ("3 attached" in the deploy log). The Backend therefore reports KAFKA_UNAVAILABLE, OUTBOX_PUBLISHER_UNHEALTHY and
+   EXECUTION_WORKERS_ABSENT and automatic execution stays NOT READY. The celery fix does not change this.
+3. Minor: Celery workers run as root (SecurityWarning); `.env.example` is baked into the image as `.env` (it contains real credentials and `kafka:9092`).
+
+### 19.2 Kafka + Flink as sub-containers (built, OFF by default, not yet verified on the platform)
+`apps/broker_gateway/platform_services.py` creates three QCH sub-containers from PUBLIC Docker Hub images with the compose file's settings: `finflock-kafka` (docker.io/apache/kafka:3.9.0),
+`finflock-flink-jobmanager` and `finflock-flink-taskmanager` (docker.io/library/flink:1.20.1-scala_2.12-java17, command `jobmanager` / `taskmanager`, FLINK_PROPERTIES as in compose).
+Rules: only when `PLATFORM_SERVICES_ENABLED=true`; creates a service only when QCH lists it absent (create_container resolves name conflicts, so no duplicates); never deletes or replaces anything; a QCH
+refusal changes nothing and never blocks the Backend. Run by `scripts/ensure_service_containers.py` from entrypoint.sh BEFORE `ensure_kafka_topics.py` (which already waits ~8 minutes for Kafka and
+Flink), and every 5 minutes by the beat task `ensure-platform-services`. Uses 3 of the 10 slots (plus one per IB Gateway session). 9 tests.
+To turn on (after the Celery fix is healthy): set on the Backend `PLATFORM_SERVICES_ENABLED=true`, `KAFKA_ENABLED=true`, `KAFKA_BOOTSTRAP_SERVERS=finflock-kafka:9092`,
+`FLINK_REST_URL=http://finflock-flink-jobmanager:8081`; optional `PLATFORM_SERVICE_PREFIX`, `PLATFORM_KAFKA_IMAGE`, `PLATFORM_FLINK_IMAGE`.
+**Run `manage.py qch_probe` first** (create a `probe-*` container from `docker.io/apache/kafka:3.9.0`, then delete it) to confirm QCH pulls public images and accepts a command.
+Open questions for the platform owner: per-sub-container CPU/memory limits (the compose file sizes the Flink TaskManager at 3 GB, JobManager 1 GB, Kafka heap 512 MB); sub-container DNS and ports
+(the gateway children are reached by name, so Kafka 9092 and Flink 8081 should be too); restart policy; and storage.
+Known limits: no volumes, so Kafka data is ephemeral (the compacted `instrument.registry.v1` topic is republished by the Backend's 60 s beat task `publish_instrument_registry_snapshot`) and Flink
+checkpoints are lost on a restart (jobs are resubmitted when the Backend starts; a Flink restart while the Backend runs needs the Backend restarted or the jobs resubmitted).
+
+### 19.3 What to do, in order
+1. Redeploy now (QFS rebuilds because requirements changed). Verify: no `VersionMismatch`, no `exited ... not expected`, CPU well below the limit, the four worker rows leave MISSING.
+2. Only then deploy the rest of the local work (ingestion layer, qch_probe, platform services): rebase the local `Ai-backend` onto `origin/Ai-backend` first (the pin commit exists twice with different hashes).
+3. Run `qch_probe`, then enable `PLATFORM_SERVICES_ENABLED` and re-check the System page diagnostics (Kafka, outbox, execution workers).
+

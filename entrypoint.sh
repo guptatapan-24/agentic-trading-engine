@@ -39,6 +39,11 @@ if [ "${cleanup_database_on_start}" = "true" ]; then
   echo "Database and streaming-state reset completed; the next Backend restart will repeat this cleanup while CLEANUP_DATABASE_ON_START=true."
 fi
 
+if [ "${PLATFORM_SERVICES_ENABLED:-false}" = "true" ]; then
+  echo "Ensuring the Kafka and Flink sub-containers..."
+  python scripts/ensure_service_containers.py || echo "WARNING: could not ensure the platform service sub-containers; continuing." >&2
+fi
+
 echo "Checking required Kafka topics..."
 python scripts/ensure_kafka_topics.py
 

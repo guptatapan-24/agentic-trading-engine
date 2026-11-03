@@ -581,6 +581,12 @@ OPTION_PRETRADE_RISK_ENABLED = os.getenv(
 REMOTE_FEATURE_DB_URL = os.getenv("REMOTE_FEATURE_DB_URL", "")
 # Ledger profile the nightly NFO ingestion writes (nfo_pipeline.runner.CALCULATION_PROFILE). Only read for the status card.
 NFO_LEDGER_PROFILE = os.getenv("NFO_LEDGER_PROFILE", "INR_INDEX_OPTIONS_6P8_1P2_DECISION_FEATURES_V1")
+# Kafka and Flink as QCH sub-containers from public Docker Hub images (apps/broker_gateway/platform_services.py). Off = a no-op.
+PLATFORM_SERVICES_ENABLED = os.getenv("PLATFORM_SERVICES_ENABLED", "false").lower() == "true"
+PLATFORM_SERVICE_PREFIX = os.getenv("PLATFORM_SERVICE_PREFIX", "finflock")
+PLATFORM_KAFKA_IMAGE = os.getenv("PLATFORM_KAFKA_IMAGE", "docker.io/apache/kafka:3.9.0")
+PLATFORM_FLINK_IMAGE = os.getenv("PLATFORM_FLINK_IMAGE", "docker.io/library/flink:1.20.1-scala_2.12-java17")
+CELERY_BEAT_SCHEDULE["ensure-platform-services"] = {"task": "apps.broker_gateway.tasks.ensure_platform_services", "schedule": 300.0}
 # Nightly NFO ingestion, hosted INSIDE this Backend (nfo_ingestion/, vendored nfo_pipeline/). See ingestionclaude.md section 17.
 NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5; off = the scheduler idles
 NFO_INGEST_MIN_SESSION_DATE = os.getenv("NFO_INGEST_MIN_SESSION_DATE", "2026-11-03")  # earlier sessions are never ingested by the job

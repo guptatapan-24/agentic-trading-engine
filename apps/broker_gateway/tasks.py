@@ -134,3 +134,11 @@ def sync_broker_events():
         "local_paper_status":local.status if local else "disabled",
         "managed":managed,
     }
+
+
+@shared_task
+def ensure_platform_services():
+    """Beat entry `ensure-platform-services` (every 5 min): create the Kafka/Flink sub-containers if QCH lists them as absent. No-op unless enabled."""
+    from .platform_services import ensure_all
+
+    return ensure_all()
