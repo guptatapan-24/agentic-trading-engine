@@ -595,3 +595,36 @@ Hosted Backend container (built by QFS from this repo, supervisor)
   quiet-window improvement.
 - The options-dashboard repo got one local-only commit earlier (`459c064`, `acquire.py` + `service.py`); nothing in this repo depends on it any more.
 
+---
+
+## 18. Production logs and the sub-container question (2026-11-03, evening)
+
+### 18.1 What the hosted deployment's logs show
+- Platform facts: QFS builds the Backend image itself from the app source (`trading_engine_20:v4`), attaches Postgres and Redis as resources (autowired `POSTGRES_*`, `REDIS_*`),
+  routes `https://finflockqfsplatform.cloud/qfsplatform/ai_trading_engine_backend1/`, no extra volumes, and gives the Backend container **4 CPU cores and 8192 MB RAM**
+  (so the ingestion's ~0.8-2 GB, run as a separate low-priority process, fits). The platform UI shows "Sub-containers: 0 of 10 in use, started by the app through QFS".
+- **Defect found and fixed (commit f9926bc): Celery was crash-looping.** `kombu.exceptions.VersionMismatch: Redis transport requires redis-py versions 6.1.0 or later. You have 5.3.1`;
+  `beat` and `celery-research` exited and restarted repeatedly, and the other Celery programs use the same broker, so they cannot work either. Cause: neither kombu nor redis was pinned,
+  so the new server's fresh build resolved kombu 5.7.0 beside redis-py 5.3.1 (`pip check` does not catch it, it is a runtime check). Fix: `kombu==5.6.2`, `redis==5.3.1`, verified in a clean
+  python:3.12 with a fresh `pip install -r requirements.txt` and a real Redis round trip (kombu 5.5.4 also works, 5.7.0 does not). Until this is deployed, periodic tasks (including the
+  missed-night alert) do not run. Minor: the workers run as root (`SecurityWarning`); `ENV_FILE` is read without a default (harmless).
+- The ingestion scheduler (supervisor program `nfo-ingest-scheduler`) does not use Celery, so it is independent of that defect; it uses Redis through redis-py directly.
+
+### 18.2 Running services as sub-containers (the senior's direction)
+Facts from the code: the Backend creates IB Gateway children through `QCHBrokerClient.create_container(name, image, command=None, env=None, network=None)`. The Backend's own validator only
+accepts Docker Hub references for the gateway image; whether QCH itself accepts the app's own QFS-built image, a custom `command`, and how many slots gateways consume is NOT known from the code.
+Considerations: 10 slots are shared with IB Gateway sessions (one per session); the Backend has ~10 supervisor programs, so it cannot be one container per program; sub-containers get no autowired
+Postgres/Redis, so connection settings must be passed explicitly in the create call (QCH may echo a container's env when listing, so treat the QCH API as a secret store); nothing restarts a dead
+sub-container unless the app does it; a split moves risk from "one process crashes" to "a platform feature we cannot test from here".
+Recommendation (phased, reversible): (0) deploy the Celery fix first; (1) leave everything trading-critical where it is (web, beat, celery-trading, celery-broker-commands, celery-core, celery-data);
+(2) only if isolation is wanted, move the heavy non-trading services (celery-research, celery-intelligence, the NFO ingestion) into sub-containers started from the app's own image with a different
+command, one at a time, each behind an env switch and with the old supervisor program kept as the fallback; (3) do not use Kestra (18.3).
+**Measure before building:** `python manage.py qch_probe list | create --image <app image> --command "sleep 120" --yes | delete --name probe-sleep --yes` (apps/broker_gateway/management/commands/qch_probe.py)
+creates a harmless `probe-*` container with NO environment variables and tells us what QCH accepts. Questions for the senior: (1) can a sub-container use the app's own image (`trading_engine_20:v4`)
+with a custom command? (2) do gateway sessions and service sub-containers share the 10 slots? (3) per-container CPU/memory limits and restart policy? (4) do sub-containers reach Postgres/Redis
+(network `qch-app-resources`) and how are credentials passed?
+
+### 18.3 Kestra
+Not recommended even as a sub-container: QCH could pull the public `docker.io/kestra/kestra` image, but our worker code cannot be injected into it without an image of our own; Kestra would need
+~1 GB RAM plus a slot and a network hop, and the Backend scheduler (section 17) already provides the schedule, retries, run history and the System-page panel. Reconsider only if a separate UI is required.
+
