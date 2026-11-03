@@ -662,3 +662,11 @@ checkpoints are lost on a restart (jobs are resubmitted when the Backend starts;
 2. Only then deploy the rest of the local work (ingestion layer, qch_probe, platform services): rebase the local `Ai-backend` onto `origin/Ai-backend` first (the pin commit exists twice with different hashes).
 3. Run `qch_probe`, then enable `PLATFORM_SERVICES_ENABLED` and re-check the System page diagnostics (Kafka, outbox, execution workers).
 
+### 19.4 Platform rules learned on deploy (2026-11-03, night)
+- The platform builds `.env` from `.env.example` and treats every BLANK `KEY=` line there as a secret it must attach; one it cannot attach FAILS the deploy
+  (it failed on EMAIL_HOST, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD, DEFAULT_FROM_EMAIL, NFO_FRESHNESS_ALERT_TO, NFO_HOLIDAYS). Only REDIS_PASSWORD, REDIS_USERNAME,
+  QCH_APP_ID, QCH_API_HOST, QCH_SERVICE_TOKEN may be blank (the platform fills them). Leave optional settings commented. Guarded by tests/test_env_example_platform.py.
+- E-mail is ON HOLD and removed: no EMAIL_* settings and no beat entry; the missed-night alert code stays dormant. The System page still shows missed nights.
+  The platform offers a "Mail sender" resource (gives QCH_MAIL_URL, QCH_MAIL_FROM_NAME): use that when e-mail is wanted.
+- The Dropbox credentials are baked into `.env.example` by the owner's decision (a473f23). There is no shell inside the hosted container.
+

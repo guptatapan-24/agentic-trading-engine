@@ -601,19 +601,12 @@ NFO_SPOT_GATEWAY_MODE = os.getenv("NFO_SPOT_GATEWAY_MODE", "PAPER").upper()
 NFO_SPOT_MIN_INTERVAL_SECONDS = float(os.getenv("NFO_SPOT_MIN_INTERVAL_SECONDS", "5"))
 NFO_SPOT_DAILY_REQUEST_LIMIT = int(os.getenv("NFO_SPOT_DAILY_REQUEST_LIMIT", "20"))
 NFO_SPOT_COMMAND_TIMEOUT_SECONDS = float(os.getenv("NFO_SPOT_COMMAND_TIMEOUT_SECONDS", "45"))
-# Missed-night alert (apps/market_data/ingestion_alert.py): e-mails when a trading day passes with no COMPLETE ingestion. Disabled while empty.
+# Missed-night e-mail (apps/market_data/ingestion_alert.py) is ON HOLD: no SMTP settings and no beat entry, so it never runs.
+# The System page still shows a missed night. To revive it later: SMTP settings + recipients + a beat entry for
+# apps.market_data.tasks.check_nfo_ingestion_freshness. Never put a blank KEY= line for these in .env.example: the
+# platform treats every blank line there as a secret it must attach and fails the deploy.
 NFO_FRESHNESS_ALERT_TO = os.getenv("NFO_FRESHNESS_ALERT_TO", "")
 NFO_HOLIDAYS = os.getenv("NFO_HOLIDAYS", "")  # comma-separated YYYY-MM-DD exchange holidays (no calendar is built in)
-EMAIL_HOST = os.getenv("EMAIL_HOST", "")
-EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
-EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
-EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
-EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "true").lower() == "true"
-DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "nfo-ingestion@localhost")
-CELERY_BEAT_SCHEDULE["nfo-ingestion-freshness"] = {
-    "task": "apps.market_data.tasks.check_nfo_ingestion_freshness",
-    "schedule": __import__("celery.schedules", fromlist=["crontab"]).crontab(minute=30, hour="2,6"),  # 08:00 and 12:00 IST; a no-op unless NFO_FRESHNESS_ALERT_TO is set
-}
 REMOTE_FEATURE_CONNECT_TIMEOUT = int(os.getenv("REMOTE_FEATURE_CONNECT_TIMEOUT", "10"))
 # IBKR qualifies the NSE index as NIFTY50; the remote feed keys it as NIFTY.
 REMOTE_FEATURE_SYMBOLS = {"NIFTY50": "NIFTY"}

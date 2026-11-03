@@ -77,7 +77,7 @@ def verify_pending_finnhub_mappings(limit=100):
 
 @shared_task
 def check_nfo_ingestion_freshness():
-    """Beat entry `nfo-ingestion-freshness`: e-mail when a trading day passes with no COMPLETE ingestion. No-op unless enabled."""
+    """Missed-night e-mail (ON HOLD: not scheduled, no SMTP). No-op unless NFO_FRESHNESS_ALERT_TO is set."""
     from .ingestion_alert import check_and_alert
 
     return check_and_alert()
