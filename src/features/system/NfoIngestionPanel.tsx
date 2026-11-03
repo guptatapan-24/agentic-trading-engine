@@ -42,6 +42,7 @@ export function NfoIngestionPanel() {
               <TerminalMetric label="Expected by now" value={data.expected_session} />
             </section>
           ) : null}
+          {data.last_run ? <p>Last nightly run ({data.last_run.run_date || '—'}, attempt {data.last_run.attempt ?? 1}): {data.last_run.status === 'OK' ? 'completed' : `stopped (${data.last_run.code || `exit ${data.last_run.exit_code}`})`}{data.last_run.sessions.length ? `, ingested ${data.last_run.sessions.join(', ')}` : ''}{data.last_run.message ? ` — ${data.last_run.message}` : ''}</p> : null}
           {data.failure ? <p role="alert">Latest failure: session {data.failure.session} ({data.failure.error_category || data.failure.state}).</p> : null}
           {recent.length ? <><h3>Recent sessions</h3><DataTable rows={recent} columns={columns} getRowKey={(item) => item.session} emptyTitle="No sessions" /></> : null}
         </div>

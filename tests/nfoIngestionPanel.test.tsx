@@ -32,6 +32,12 @@ test('shows the ingested session, row count and state', async () => {
   expect(screen.getByText('Ingested')).toBeInTheDocument()
 })
 
+test('shows what the last nightly run did', async () => {
+  mount({...ok, last_run: {run_date: '2026-11-04', attempt: 2, status: 'FAILED', exit_code: 20, code: 'spot_unavailable', message: 'gateway not connected',
+    sessions: [], failed: null, at: '2026-11-04T17:00:00Z'}})
+  expect(await screen.findByText(/Last nightly run \(2026-11-04, attempt 2\): stopped \(spot_unavailable\)/)).toBeInTheDocument()
+})
+
 test('surfaces a failed night', async () => {
   mount({...ok, state: 'FAILED', message: 'Session 2026-11-05 failed to ingest; the last good session is 2026-11-04.',
     failure: {session: '2026-11-05', state: 'FAILED_RETRYABLE', error_category: 'TimeoutError', updated_at: null}})

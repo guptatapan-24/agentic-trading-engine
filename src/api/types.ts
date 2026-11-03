@@ -1090,6 +1090,18 @@ export interface NfoIngestionSession {
   error_category: string | null
 }
 
+export interface NfoIngestionLastRun {
+  run_date: string | null
+  attempt: number | null
+  status: string | null
+  exit_code: number | null
+  code: string | null
+  message: string
+  sessions: Array<string | null>
+  failed: {session: string; code: string} | null
+  at: string
+}
+
 export interface NfoIngestionStatus {
   configured: boolean
   available: boolean
@@ -1102,6 +1114,7 @@ export interface NfoIngestionStatus {
   latest_source: string | null
   failure: {session: string; state: string; error_category: string | null; updated_at: string | null} | null
   recent: NfoIngestionSession[]
+  last_run?: NfoIngestionLastRun | null
   checked_at: string
 }
 
