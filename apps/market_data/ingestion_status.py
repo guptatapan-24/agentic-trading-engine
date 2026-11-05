@@ -10,11 +10,16 @@ A failure to read is reported as `available: false`, never as an exception, so t
 still renders when the remote database is unreachable.
 """
 
+import logging
+import re
 from datetime import date, datetime, time, timedelta
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
 # Kestra starts at 22:00 IST and stops waiting for the provider's file at 01:30 IST.
@@ -110,7 +115,9 @@ def ingestion_status(now=None, reader=read_ledger):
     try:
         latest, recent = reader(url, getattr(settings, "NFO_LEDGER_PROFILE", ""))
     except Exception as exc:  # noqa: BLE001 - psycopg raises several unrelated types
-        base["message"] = f"The ingestion ledger could not be read ({type(exc).__name__}). Check the database connection."
+        detail = _redacted_error(exc, url)
+        logger.warning("nfo_ingestion_status stage=ledger_unreadable error=%s", detail)
+        base["message"] = f"The ingestion ledger could not be read ({detail}). Check the database connection."
         return base
     base["available"] = True
     base["recent"] = [{"session": _iso(session), "state": state, "rows": int(rows or 0),
@@ -136,3 +143,28 @@ def ingestion_status(now=None, reader=read_ledger):
         base["message"] = (f"Latest ingested session is {session}; {expected} was expected. If {expected} was an "
                            "exchange holiday this is normal, otherwise check the nightly run.")
     return base
+
+
+def _redacted_error(exc, url):
+    """`Type: message` for the operator, with the URL's user, password and host masked.
+
+    The driver's own text (e.g. "could not translate host name", "password authentication failed")
+    is what tells a network problem from a credentials problem, so it is kept; the connection
+    secrets and the host are never shown or logged.
+    """
+    text = " ".join(str(exc).split())
+    try:
+        parts = urlsplit(url)
+        masks = {}
+        for secret, mask in ((parts.hostname, "<host>"), (parts.username, "<user>"), (parts.password, "<password>")):
+            for form in {secret or "", unquote(secret or "")} - {""}:
+                masks[form] = mask
+        if masks:
+            # Whole tokens only, longest first, in one pass: a short secret never masks part of a
+            # longer word or of another mask.
+            pattern = "|".join(re.escape(form) for form in sorted(masks, key=len, reverse=True))
+            text = re.sub(rf"(?<![\w.-])(?:{pattern})(?![\w-])", lambda m: masks[m.group(0)], text)
+    except ValueError:
+        text = ""
+    name = type(exc).__name__
+    return f"{name}: {text[:300]}" if text else name

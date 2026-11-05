@@ -62,6 +62,14 @@ def test_unreadable_ledger_is_reported_not_raised():
     assert "u:p" not in data["message"] and "db.example" not in data["message"]
 
 
+
+def test_unreadable_ledger_shows_the_driver_reason_without_secrets():
+    def broken(url, profile):
+        raise OSError('failed to resolve host "db.example": [Errno -2] Name or service not known')
+    message = module.ingestion_status(IST_NIGHT, broken)["message"]
+    assert "OSError: failed to resolve host" in message and "Name or service not known" in message
+    assert "db.example" not in message and "<host>" in message
+
 def test_unconfigured(settings):
     settings.REMOTE_FEATURE_DB_URL = ""
     data = module.ingestion_status(IST_NIGHT, reader(None, []))
