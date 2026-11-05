@@ -71,9 +71,14 @@ def validate_request(body, now):
         session = date.fromisoformat(str(body.get("session_date", "")))
     except ValueError:
         raise SpotError("INVALID_SESSION_DATE", "session_date must be YYYY-MM-DD") from None
-    today = now.astimezone(IST).date()
-    if session.weekday() >= 5 or session >= today or (today - session).days > MAX_SESSION_AGE_DAYS:
-        raise SpotError("INVALID_SESSION_DATE", f"session_date must be a past weekday within {MAX_SESSION_AGE_DAYS} days")
+    local = now.astimezone(IST)
+    today = local.date()
+    # Today's session is finished once the idle window opens (16:30 IST, an hour after the 15:30 close),
+    # so the nightly run can fetch the session it is ingesting. After midnight "today" has not traded yet.
+    finished_through = today if local.time() >= WINDOW_OPENS else today - timedelta(days=1)
+    if session.weekday() >= 5 or session > finished_through or (today - session).days > MAX_SESSION_AGE_DAYS:
+        raise SpotError("INVALID_SESSION_DATE",
+                        f"session_date must be a finished weekday session within {MAX_SESSION_AGE_DAYS} days")
     run_id = str(body.get("run_id", ""))
     if not RUN_ID.fullmatch(run_id):
         raise SpotError("INVALID_RUN_ID", "run_id must be 8-64 characters of letters, digits, '-' or '_'")

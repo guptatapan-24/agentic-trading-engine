@@ -84,7 +84,7 @@ def test_all_five_contracts_match_the_pipelines_pinned_ids():
 @pytest.mark.parametrize("change,code", [
     ({"underlying": "SENSEX"}, "INVALID_UNDERLYING"), ({"session_date": "02-11-2026"}, "INVALID_SESSION_DATE"),
     ({"session_date": "2026-11-07"}, "INVALID_SESSION_DATE"),   # a Saturday
-    ({"session_date": "2026-11-03"}, "INVALID_SESSION_DATE"),   # today, not a finished session
+    ({"session_date": "2026-11-04"}, "INVALID_SESSION_DATE"),   # tomorrow, not traded yet
     ({"session_date": "2026-10-01"}, "INVALID_SESSION_DATE"),   # too old
     ({"run_id": "x"}, "INVALID_RUN_ID"), ({"attempt": 3}, "INVALID_ATTEMPT"), ({"use_rth": True}, "INVALID_REQUEST"),
 ])
@@ -93,6 +93,17 @@ def test_bad_requests_are_rejected_before_anything_is_contacted(change, code):
     with pytest.raises(SpotError) as info:
         run(client=client, body={**BODY, **change})
     assert info.value.code == code and client.requests == []
+
+
+def test_todays_session_is_accepted_once_the_window_opens_but_not_after_midnight():
+    # 23:30 IST: today's session closed at 15:30, so the nightly run may fetch it.
+    nfo_spot.validate_request({**BODY, "session_date": "2026-11-03"}, NIGHT)
+    # 02:00 IST on Wednesday: Wednesday has not traded yet; Tuesday is the latest finished session.
+    after_midnight = datetime(2026, 11, 3, 20, 30, tzinfo=timezone.utc)
+    nfo_spot.validate_request({**BODY, "session_date": "2026-11-03"}, after_midnight)
+    with pytest.raises(SpotError) as info:
+        nfo_spot.validate_request({**BODY, "session_date": "2026-11-04"}, after_midnight)
+    assert info.value.code == "INVALID_SESSION_DATE"
 
 
 # ---- guardrails ----------------------------------------------------------------------------
