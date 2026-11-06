@@ -219,8 +219,13 @@ def test_shared_strategies_reuse_and_reference_count_market_subscription(portfol
     second=make(portfolio,item,"FIXED_WEIGHT_REBALANCE","SHARED_B",{"direction":"LONG"})
     activate_strategy(first,gateway=gateway);activate_strategy(second,gateway=gateway)
     subscription=MarketDataSubscription.objects.get();assert subscription.consumer_count==2 and len(gateway.subscribes)==1
-    pause_instance(first,gateway);assert MarketDataSubscription.objects.get().consumer_count==1 and not gateway.cancels
-    pause_instance(second,gateway);assert MarketDataSubscription.objects.get().consumer_count==0 and len(gateway.cancels)==1
+    # Only releases count here; the cancel queued ahead of the one subscribe
+    # just clears a stale Gateway entry for that key.
+    preflight=[item for item in gateway.cancels if item[0].get("resubscribe")]
+    assert len(preflight)==1 and preflight[0][0]["subscription_key"]==gateway.subscribes[0][0]["subscription_key"]
+    releases=lambda:[item for item in gateway.cancels if not item[0].get("resubscribe")]
+    pause_instance(first,gateway);assert MarketDataSubscription.objects.get().consumer_count==1 and not releases()
+    pause_instance(second,gateway);assert MarketDataSubscription.objects.get().consumer_count==0 and len(releases())==1
 
 
 def test_strategy_activation_rolls_back_when_subscription_setup_fails(portfolio):

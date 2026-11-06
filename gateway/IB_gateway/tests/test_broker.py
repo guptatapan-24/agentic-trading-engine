@@ -326,3 +326,69 @@ def test_zone_less_execution_time_is_read_as_the_gateway_zone_not_the_process_zo
             os.environ["TZ"] = previous
         time.tzset()
     assert execution["executed_at"] == "2026-09-28T06:36:34+00:00"
+
+
+class _Event(list):
+    def __iadd__(self, handler):
+        self.append(handler);return self
+
+
+class _ReconnectingIB:
+    """Just enough of ib_async.IB for the market-data subscription path."""
+    def __init__(self):
+        self.history_requests=0;self.realtime_requests=0;self.cancelled=[];self.connected=False;self._next=40
+    def connect(self,*args,**kwargs):self.connected=True
+    def isConnected(self):return self.connected
+    def qualifyContracts(self,contract):return [SimpleNamespace(conId=51497778)]
+    def reqMarketDataType(self,value):pass
+    def reqHistoricalData(self,*args,**kwargs):
+        self.history_requests+=1
+        return [SimpleNamespace(date=datetime(2026,11,6,4,0,tzinfo=timezone.utc),open=1,high=2,low=1,close=2,volume=0)]
+    def reqRealTimeBars(self,*args,**kwargs):
+        self.realtime_requests+=1;self._next+=1
+        return SimpleNamespace(reqId=self._next,updateEvent=_Event())
+    def cancelRealTimeBars(self,live):self.cancelled.append(live.reqId)
+
+
+def _subscription_adapter():
+    adapter=IBAsyncBrokerAdapter.__new__(IBAsyncBrokerAdapter)
+    adapter.ib=_ReconnectingIB();adapter.contracts={};adapter.market_subscriptions={};adapter.market_events=deque()
+    adapter.market_request_ids={};adapter.recent_errors=deque(maxlen=50)
+    adapter._contract=lambda payload:SimpleNamespace()
+    return adapter
+
+
+def _index_payload(generation):
+    return {"subscription_key":"s:7:5m","instrument_id":7,"conid":51497778,"symbol":"NIFTY50",
+        "asset_class":"IND","exchange":"NSE","currency":"INR","timeframe":"5m","historical_bars":1,
+        "provider":"IBKR","provider_generation":generation}
+
+
+@override_settings(IBKR_MARKET_DATA_TYPE="LIVE")
+def test_reconnect_drops_dead_streams_so_the_next_subscribe_is_full():
+    adapter=_subscription_adapter();adapter.connect()
+    adapter.subscribe_market_data(_index_payload("g-1"))
+    assert adapter.ib.history_requests==1 and list(adapter.market_subscriptions)==["s:7:5m"]
+
+    adapter.connect()  # the broker loop reconnects after a lost TWS socket
+    assert adapter.market_subscriptions=={} and adapter.market_request_ids=={}
+    adapter.market_events.clear()
+
+    result=adapter.subscribe_market_data(_index_payload("g-1"))
+    assert "reused" not in result and adapter.ib.history_requests==2 and adapter.ib.realtime_requests==2
+    assert [event["source"] for event in adapter.market_events]==["ibkr_historical"]
+
+
+@override_settings(IBKR_MARKET_DATA_TYPE="LIVE")
+def test_a_new_provider_generation_replaces_the_held_stream():
+    adapter=_subscription_adapter();adapter.connect()
+    adapter.subscribe_market_data(_index_payload("g-1"));adapter.market_events.clear()
+
+    same=adapter.subscribe_market_data(_index_payload("g-1"))
+    assert same["reused"] is True and adapter.ib.history_requests==1
+
+    result=adapter.subscribe_market_data(_index_payload("g-2"))
+    assert "reused" not in result and result["provider_generation"]=="g-2"
+    assert adapter.ib.cancelled==[41] and adapter.ib.history_requests==2
+    assert adapter.market_subscriptions["s:7:5m"]["payload"]["provider_generation"]=="g-2"
+    assert [event["provider_generation"] for event in adapter.market_events]==["g-2"]

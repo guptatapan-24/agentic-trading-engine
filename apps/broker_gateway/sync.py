@@ -524,6 +524,12 @@ def process_snapshot(event, gateway_session=None):
         record_gateway_command_completed(payload,gateway_session);return
     if event_type=="command.failed" and payload.get("command_type") in {"SUBSCRIBE_MARKET_DATA","CANCEL_MARKET_DATA"}:
         command_payload=payload.get("payload") or {};key=str(command_payload.get("subscription_key") or "")
+        if payload.get("command_type")=="CANCEL_MARKET_DATA" and command_payload.get("resubscribe"):
+            # The cancel queued ahead of a resubscribe only clears a stale
+            # Gateway entry; its failure says nothing about market data.
+            logger.info("market_data stage=resubscribe_cancel_command_failed subscription_key=%s error=%s",
+                key,str(payload.get("error") or "")[:500])
+            return
         if ":" in key:
             instrument_id,timeframe=_subscription_identity(key);reason=str(payload.get("error") or "Gateway market-data command failed")[:2000]
             subscription=MarketDataSubscription.objects.select_related("instrument__broker_contract").filter(

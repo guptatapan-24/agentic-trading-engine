@@ -28,14 +28,24 @@ def _case(settings,symbol="LEASE"):
     return portfolio,session,instrument
 
 
+class _Calls(list):
+    pass
+
+
 def _gateway(monkeypatch,generation="generation-1"):
     monkeypatch.setattr(GatewayClient,"health",lambda self:{
         "connected":True,"connection_generation":generation})
-    calls=[]
+    calls=_Calls()
     monkeypatch.setattr(GatewayClient,"subscribe_market_data",
         lambda self,payload,key:calls.append((payload,key)) or {"command_id":len(calls)})
-    monkeypatch.setattr(GatewayClient,"cancel_market_data",
-        lambda self,payload,key:calls.append((payload,key)) or {"command_id":len(calls)})
+    # The cancel queued ahead of every subscribe (it clears a stale Gateway
+    # entry) is recorded apart, so `calls` stays the demand-driven commands.
+    calls.preflight_cancels=[]
+    def cancel(self,payload,key):
+        if payload.get("resubscribe"):
+            calls.preflight_cancels.append((payload,key));return {"command_id":0}
+        calls.append((payload,key));return {"command_id":len(calls)}
+    monkeypatch.setattr(GatewayClient,"cancel_market_data",cancel)
     return calls
 
 
@@ -54,6 +64,7 @@ def test_manual_quote_demand_activates_without_a_strategy(client,settings,monkey
     assert result.status_code==202
     assert subscription.consumer_count==1 and subscription.state=="SUBSCRIBING"
     assert len(calls)==1
+    assert [payload["subscription_key"] for payload,_ in calls.preflight_cancels]==[calls[0][0]["subscription_key"]]
     data=result.json()["data"]
     assert data["subscription_id"]==subscription.pk
     assert data["subscription_state"]=="SUBSCRIBING"

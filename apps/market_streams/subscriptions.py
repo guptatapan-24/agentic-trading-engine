@@ -77,6 +77,27 @@ def refresh_market_subscription_counts(subscription):
     return subscription
 
 
+def _cancel_stale_gateway_subscription(client,subscription_key,command_key,subscription_id):
+    """Queue a cancel ahead of every subscribe for the same key.
+
+    The Gateway answers a subscribe for a key it already holds with
+    "ACTIVE, reused": no warm-up history and no switch to the new provider
+    generation. After an IBKR reconnect those held entries are dead streams,
+    so the strategy never receives a bar; on a live stream every bar carries
+    the superseded generation and is dropped. Commands run in id order, so
+    this cancel clears the entry and the subscribe that follows is a full
+    one. Best-effort: a failed cancel never blocks the subscribe.
+    """
+    cancel_key=command_key.replace("market-subscribe:","market-resubscribe-cancel:",1)
+    try:
+        client.cancel_market_data({"subscription_key":subscription_key,"resubscribe":True},cancel_key)
+    except Exception as exc:
+        logger.warning(
+            "market_data stage=resubscribe_cancel_failed subscription_id=%s error_type=%s error=%s",
+            subscription_id,type(exc).__name__,exc,
+        )
+
+
 def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,connection_generation=None,gateway_session=None):
     contract=getattr(instrument,"broker_contract",None)
     if not contract:raise ValueError("Instrument does not have a qualified IBKR contract")
@@ -145,6 +166,8 @@ def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,
             subscription_id, gateway_session.pk if gateway_session else "", instrument.pk,
             action, timeframe,
         )
+        if action=="subscribe":
+            _cancel_stale_gateway_subscription(client,payload["subscription_key"],command_key,subscription_id)
         queued=(client.subscribe_market_data(payload,command_key) if action=="subscribe"
             else client.cancel_market_data(payload,command_key))
         MarketDataSubscription.objects.filter(pk=subscription_id).update(gateway_command_id=queued.get("command_id"),last_error="")
@@ -201,12 +224,37 @@ def restore_market_subscriptions(gateway=None,gateway_session=None):
         (item.instrument_id,item.timeframe):item
         for item in MarketDataSubscription.objects.filter(gateway_session=gateway_session)
     }
+    now=timezone.now()
+    stall_seconds=float(getattr(settings,"MARKET_SUBSCRIPTION_STALL_SECONDS",180))
+    retry_seconds=float(getattr(settings,"MARKET_SUBSCRIPTION_RETRY_SECONDS",60))
     for instrument_id,timeframe in pairs:
         instrument=instruments.get(instrument_id)
         if instrument is None:continue
         current=existing.get((instrument_id,timeframe))
         if current and current.active_provider=="FINNHUB" and current.consumer_count:
             continue
-        force=bool(current and current.consumer_count and current.gateway_connection_generation!=generation)
+        reconnected=bool(current and current.consumer_count and current.gateway_connection_generation!=generation)
+        since_request=(now-current.requested_at).total_seconds() if current and current.requested_at else None
+        if (current and current.state=="ERROR" and not reconnected
+                and since_request is not None and since_request<retry_seconds):
+            # Every subscribe now runs a real IBKR history request; IBKR
+            # rejects identical ones repeated within 15 s (pacing), which would
+            # fail the retry and keep the subscription in ERROR.
+            continue
+        stalled=bool(
+            current and current.consumer_count and not reconnected
+            and current.state=="SUBSCRIBING" and current.active_provider=="IBKR"
+            and since_request is not None and since_request>=stall_seconds
+            and (current.last_event_at is None or current.last_event_at<current.requested_at)
+        )
+        if stalled:
+            # The subscribe was accepted but no event arrived for it (lost
+            # command, dead stream, restarted Gateway). Waiting is never going
+            # to fix that; request it again under a fresh generation.
+            logger.warning(
+                "market_data stage=subscription_stalled subscription_id=%s instrument_id=%s timeframe=%s seconds_since_request=%.0f",
+                current.pk,instrument_id,timeframe,since_request,
+            )
+        force=reconnected or stalled
         reconcile_market_subscription(instrument,timeframe,client,force=force,connection_generation=generation,gateway_session=gateway_session);restored+=int(force)
     return restored

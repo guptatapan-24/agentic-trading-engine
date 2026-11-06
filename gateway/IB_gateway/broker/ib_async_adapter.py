@@ -21,6 +21,10 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
         self.ib.orderStatusEvent += self._on_order_status
         self.ib.errorEvent += self._on_error
     def connect(self):
+        # Market-data streams die with the previous TWS connection and are not
+        # restored by a reconnect. Keeping their entries made every later
+        # subscribe for the same key answer "reused" while no bar ever came.
+        self.market_subscriptions.clear();self.market_request_ids.clear()
         self.ib.connect("127.0.0.1", settings.TWS_PORT, clientId=settings.IBKR_CLIENT_ID, readonly=False, timeout=15)
         return {"connected":self.ib.isConnected()}
     def disconnect(self): self.ib.disconnect()
@@ -253,6 +257,12 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
                 current["bucket"]=None
     def subscribe_market_data(self,payload):
         key=payload["subscription_key"];runtime_key=payload.get("gateway_subscription_key") or key
+        held=self.market_subscriptions.get(runtime_key)
+        if held and str(held["payload"].get("provider_generation") or "")!=str(payload.get("provider_generation") or ""):
+            # A new generation supersedes the held stream: its bars carry the
+            # old generation and the backend drops them. Replace it with a
+            # full subscribe (warm-up history plus a stream on the new one).
+            self.cancel_market_data({"subscription_key":key,"gateway_subscription_key":runtime_key})
         if runtime_key in self.market_subscriptions:return {"subscription_key":key,"gateway_subscription_key":runtime_key,
             "state":"ACTIVE","historical_bar_count":0,"reused":True,"probe":bool(payload.get("probe")),
             "provider_generation":str(payload.get("provider_generation") or "")}

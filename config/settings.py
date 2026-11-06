@@ -208,6 +208,11 @@ OUTBOX_PUBLISH_INTERVAL_SECONDS = float(os.getenv("OUTBOX_PUBLISH_INTERVAL_SECON
 BROKER_SYNC_INTERVAL_SECONDS = float(os.getenv("BROKER_SYNC_INTERVAL_SECONDS", "5"))
 MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS = float(os.getenv("MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS", "5"))
 MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS = float(os.getenv("MARKET_SUBSCRIPTION_RESTORE_INTERVAL_SECONDS", "15"))
+# A SUBSCRIBING subscription with no event this long after its request is
+# requested again; an ERROR one is retried no faster than the retry interval
+# (each subscribe runs an IBKR history request, which IBKR paces).
+MARKET_SUBSCRIPTION_STALL_SECONDS = float(os.getenv("MARKET_SUBSCRIPTION_STALL_SECONDS", "180"))
+MARKET_SUBSCRIPTION_RETRY_SECONDS = float(os.getenv("MARKET_SUBSCRIPTION_RETRY_SECONDS", "60"))
 STREAM_HEALTH_INTERVAL_SECONDS = float(os.getenv("STREAM_HEALTH_INTERVAL_SECONDS", "30"))
 EXECUTION_RECOVERY_INTERVAL_SECONDS = float(os.getenv("EXECUTION_RECOVERY_INTERVAL_SECONDS", "30"))
 # How long a worker-role heartbeat row may go unwritten while the worker is
