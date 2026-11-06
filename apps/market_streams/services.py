@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import json
 from datetime import timedelta
 from decimal import Decimal
@@ -10,6 +11,8 @@ from django.utils.dateparse import parse_datetime
 from apps.event_bus.identity import processing_mode
 from apps.event_bus.services import consume_once
 from .models import IndicatorValue, InstrumentMarketState, MarketBar
+
+logger = logging.getLogger(__name__)
 
 
 def _dt(value):
@@ -176,6 +179,46 @@ def _warmup_inputs_ready(instance,bindings,bars,required):
     return False,[]
 
 
+def _backfill_stored_windows(instance, subscription, selected, limit):
+    """Count earlier windows the current history re-sent but could not store.
+
+    A bar's id is (instrument, timeframe, window_start) only, so a window
+    already stored by an earlier subscription (yesterday's live bars, or a
+    previous warm-up) rejects the re-sent copy as a conflicting payload: the
+    window exists, but never under the current provider generation, and the
+    count stalled short of the requirement. The stored final bar for that
+    window is the same market fact, so it is counted when it comes from the
+    same provider and the same LIVE/DELAYED data type as the current history,
+    lies before the earliest current bar (the current subscription remains the
+    source of every recent window) and falls inside the backfill lookback.
+    """
+    newest_current=max(selected.values(),key=lambda item:(item.window_end,item.version))
+    earliest_current=min(item.window_start for item in selected.values())
+    since=timezone.now()-timedelta(days=int(getattr(settings,"WARMUP_BACKFILL_LOOKBACK_DAYS",10)))
+    earlier=MarketBar.objects.filter(
+        instrument=instance.instrument,
+        interval=instance.timeframe,
+        is_final=True,
+        processing_mode__in=["WARMUP","LIVE"],
+        provider=subscription.active_provider,
+        market_data_type=newest_current.market_data_type,
+        window_start__lt=earliest_current,
+        window_start__gte=since,
+    ).order_by("-window_end","-version","-pk")
+    added=0
+    for bar in earlier:
+        if bar.bar_id in selected:
+            continue
+        selected[bar.bar_id]=bar;added+=1
+        if len(selected)>=limit:
+            break
+    if added:
+        logger.info(
+            "warmup stage=stored_windows_counted instance_id=%s subscription_id=%s current_generation_bars=%s stored_bars=%s total=%s",
+            instance.pk,subscription.pk,len(selected)-added,added,len(selected),
+        )
+
+
 def _warmup_bars(instance, subscription, required):
     if required <= 0:
         return []
@@ -204,6 +247,8 @@ def _warmup_bars(instance, subscription, required):
         selected.setdefault(bar.bar_id,bar)
         if len(selected)>=limit:
             break
+    if generation and selected and len(selected)<limit:
+        _backfill_stored_windows(instance,subscription,selected,limit)
     return sorted(
         selected.values(),
         key=lambda item:(item.window_end,item.bar_id,item.version),
