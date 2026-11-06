@@ -1,8 +1,10 @@
+from contextlib import contextmanager
 from datetime import timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import logging
+import uuid
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
@@ -551,8 +553,19 @@ def process_snapshot(event, gateway_session=None):
             _record_broker_status(order,{"broker_status":"Unknown","error_code":"CONNECTION_LOST",
                 "error_message":reason,"occurred_at":occurred},f"broker-disconnect:{event.get('id')}:{order.internal_id}")
         from apps.market_data.fallback import handle_ibkr_failure
+        disconnected_at=parse_datetime(str(occurred or ""))or parse_datetime(str(event.get("created_at") or ""))
+        if disconnected_at is not None and timezone.is_naive(disconnected_at):
+            disconnected_at=timezone.make_aware(disconnected_at,dt_timezone.utc)
         for subscription in MarketDataSubscription.objects.filter(gateway_session=gateway_session,consumer_count__gt=0,active_provider="IBKR").select_related(
                 "instrument__broker_contract"):
+            if disconnected_at is not None and subscription.requested_at and subscription.requested_at>disconnected_at:
+                # The subscription was (re)requested after this disconnect, on
+                # a later connection: a replayed old disconnect must not fail it.
+                logger.info(
+                    "market_data stage=stale_disconnect_ignored subscription_id=%s event_id=%s disconnected_at=%s requested_at=%s",
+                    subscription.pk,event.get("id"),disconnected_at.isoformat(),subscription.requested_at.isoformat(),
+                )
+                continue
             handle_ibkr_failure(subscription,"1100",reason,historical=False)
         return
     rows=payload.get("value",[])
@@ -570,22 +583,75 @@ def process_snapshot(event, gateway_session=None):
     elif event_type=="snapshot.completed_orders": sync_orders(rows,"completed",gateway_session)
     elif event_type=="snapshot.executions": sync_executions(rows,gateway_session)
 
+_SYNC_LOCK_SECONDS=120
+_RELEASE_LOCK_SCRIPT="if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"
+
+
+@contextmanager
+def _session_sync_lock(gateway_session):
+    """Keep two overlapping beat runs from applying the same gateway events twice.
+
+    The lock expires on its own, so a crashed worker can never wedge the sync.
+    If Redis is unreachable the sync runs unlocked, exactly as it did before.
+    """
+    if gateway_session is None:
+        yield True;return
+    key=f"{settings.REDIS_KEY_PREFIX}broker-gateway:sync-events:{gateway_session.pk}"
+    token=uuid.uuid4().hex;redis_client=None
+    try:
+        import redis
+        redis_client=redis.Redis.from_url(settings.REDIS_URL,socket_connect_timeout=2,socket_timeout=2)
+        acquired=bool(redis_client.set(key,token,nx=True,ex=_SYNC_LOCK_SECONDS))
+    except Exception as exc:
+        logger.warning("gateway_sync stage=lock_unavailable session_id=%s error=%s",gateway_session.pk,exc)
+        redis_client=None;acquired=True
+    try:
+        yield acquired
+    finally:
+        if redis_client is not None and acquired:
+            try:redis_client.eval(_RELEASE_LOCK_SCRIPT,1,key,token)
+            except Exception:pass
+
+
 def sync_events(client, gateway_session=None, connection_generation=None):
     gateway_session=gateway_session or getattr(client,"gateway_session",None)
+    with _session_sync_lock(gateway_session) as acquired:
+        if not acquired:
+            logger.info("gateway_sync stage=skipped_overlap session_id=%s",gateway_session.pk)
+            return 0
+        return _sync_events(client,gateway_session,connection_generation)
+
+
+def _sync_events(client, gateway_session, connection_generation):
     cursor,_=BrokerSyncCursor.objects.get_or_create(session=gateway_session,name="gateway-events")
     generation=str(connection_generation or "").strip()
     if generation and cursor.connection_generation!=generation:
+        # A new connection generation means the Gateway reconnected to IBKR.
+        # Its event log keeps counting in the same database, so the cursor is
+        # kept: rewinding to 0 replays days of history, including the old
+        # session.disconnected that re-fails every fresh subscription. A
+        # Gateway that restarted with a fresh database is detected below from
+        # the sequence it returns.
         with transaction.atomic():
             cursor=BrokerSyncCursor.objects.select_for_update().get(pk=cursor.pk)
             if cursor.connection_generation!=generation:
                 cursor.connection_generation=generation
-                cursor.last_sequence=0
-                cursor.last_synced_at=None
                 cursor.last_error=""
-                cursor.save(update_fields=[
-                    "connection_generation","last_sequence","last_synced_at","last_error",
-                ])
-    events=client.events(cursor.last_sequence) or []
+                cursor.save(update_fields=["connection_generation","last_error"])
+    requested_after=cursor.last_sequence
+    events=client.events(requested_after) or []
+    if events and requested_after and events[0]["id"]<=requested_after:
+        # The Gateway only returns ids at or below `after` when its sequence
+        # restarted (a fresh database): it then pages from the beginning.
+        logger.warning(
+            "gateway_sync stage=sequence_reset session_id=%s previous_sequence=%s first_event_id=%s",
+            gateway_session.pk if gateway_session else "",requested_after,events[0]["id"],
+        )
+        with transaction.atomic():
+            cursor=BrokerSyncCursor.objects.select_for_update().get(pk=cursor.pk)
+            cursor.last_sequence=0
+            cursor.last_synced_at=None
+            cursor.save(update_fields=["last_sequence","last_synced_at"])
     for event in events:
         if event["id"] <= cursor.last_sequence:
             continue

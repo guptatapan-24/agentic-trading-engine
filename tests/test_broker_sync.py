@@ -14,6 +14,10 @@ class FakeGateway:
     def __init__(self, events): self._events=events; self.acked=0; self.requested_after=[]
     def events(self, after=0):
         self.requested_after.append(after)
+        # Mirrors the Gateway endpoint: an `after` beyond its latest id means
+        # its sequence restarted, so it pages from the beginning.
+        latest=max((event["id"] for event in self._events),default=0)
+        if after>latest and latest>0:after=0
         return [event for event in self._events if event["id"]>after]
     def ack_events(self, sequence): self.acked=sequence
 
@@ -78,10 +82,59 @@ def test_gateway_generation_change_replays_a_restarted_event_sequence():
     assert sync_events(second,session,connection_generation="generation-b")==1
 
     cursor=BrokerSyncCursor.objects.get(session=session)
-    assert first.requested_after==[0] and second.requested_after==[0]
+    assert first.requested_after==[0] and second.requested_after==[9]
     assert cursor.connection_generation=="generation-b"
     assert cursor.last_sequence==1 and second.acked==1
     assert BrokerAccount.objects.filter(account_id="DU-B").exists()
+
+
+def test_gateway_reconnect_on_the_same_event_log_does_not_replay_history():
+    session=BrokerGatewaySession.objects.create(
+        display_name="Reconnect",username_hint="test",mode="paper",
+        status=BrokerGatewaySession.Status.CONNECTED,child_container_name="reconnect-gateway",
+        encrypted_gateway_token="test",encrypted_novnc_password="test",commands_enabled=True,
+    )
+    gateway=FakeGateway([event(1,"accounts",[{"account_id":"DU-R"}]),event(2,"accounts",[{"account_id":"DU-R"}])])
+    assert sync_events(gateway,session,connection_generation="generation-a")==2
+    gateway._events.append(event(3,"accounts",[{"account_id":"DU-R"}]))
+
+    assert sync_events(gateway,session,connection_generation="generation-b")==1
+
+    cursor=BrokerSyncCursor.objects.get(session=session)
+    assert gateway.requested_after==[0,2]
+    assert cursor.connection_generation=="generation-b" and cursor.last_sequence==3
+
+
+def test_replayed_disconnect_does_not_fail_a_subscription_requested_after_it(monkeypatch):
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.broker_gateway.sync import process_snapshot
+    from apps.market_streams.models import MarketDataSubscription
+    from apps.instruments.models import BrokerContract
+    import apps.market_data.fallback as fallback
+
+    session=BrokerGatewaySession.objects.create(
+        display_name="Stale",username_hint="test",mode="paper",
+        status=BrokerGatewaySession.Status.CONNECTED,child_container_name="stale-gateway",
+        encrypted_gateway_token="test",encrypted_novnc_password="test",commands_enabled=True,
+    )
+    instrument=Instrument.objects.create(symbol="NIFTY50",asset_class="IND",exchange="NSE",currency="INR")
+    BrokerContract.objects.create(instrument=instrument,conid=51497778,local_symbol="NIFTY50")
+    now=timezone.now()
+    fresh=MarketDataSubscription.objects.create(gateway_session=session,instrument=instrument,timeframe="5m",
+        conid=51497778,consumer_count=1,active_provider="IBKR",state="SUBSCRIBING",requested_at=now)
+    failed=[]
+    monkeypatch.setattr(fallback,"handle_ibkr_failure",lambda subscription,*args,**kwargs:failed.append(subscription.pk))
+
+    old={"id":10,"event_type":"session.disconnected","created_at":(now-timedelta(hours=20)).isoformat(),
+        "payload":{"error":"Socket disconnect","occurred_at":(now-timedelta(hours=20)).isoformat()}}
+    process_snapshot(old,session)
+    assert failed==[]
+
+    current={"id":11,"event_type":"session.disconnected","created_at":(now+timedelta(seconds=5)).isoformat(),
+        "payload":{"error":"Socket disconnect","occurred_at":(now+timedelta(seconds=5)).isoformat()}}
+    process_snapshot(current,session)
+    assert failed==[fresh.pk]
 
 
 def _position(account, quantity, *, conid=265598, symbol="AAPL"):
