@@ -279,3 +279,31 @@ def test_execution_times_are_utc_and_a_re_reported_time_corrects_the_fill():
     assert fill.executed_at==datetime(2026,9,28,6,36,34,tzinfo=timezone.utc)
     assert Fill.objects.filter(execution_id=f"{session.pk}:E-TZ").count()==1
     assert fill.order.filled_quantity==5
+
+
+def test_sync_lock_is_released_without_lua_so_back_to_back_syncs_both_run(monkeypatch):
+    import redis
+
+    class AclRestrictedRedis:
+        """Managed Redis whose ACL user may SET/GET/DEL but not run scripts."""
+        def __init__(self): self.store={}
+        def set(self, key, value, nx=False, ex=None):
+            if nx and key in self.store:return None
+            self.store[key]=value.encode() if isinstance(value,str) else value;return True
+        def get(self, key): return self.store.get(key)
+        def delete(self, key): self.store.pop(key,None)
+        def eval(self, *args): raise redis.exceptions.NoPermissionError("NOPERM no permissions to run the 'eval' command")
+
+    fake=AclRestrictedRedis()
+    monkeypatch.setattr(redis.Redis,"from_url",classmethod(lambda cls,*args,**kwargs:fake))
+    session=BrokerGatewaySession.objects.create(
+        display_name="Lock",username_hint="test",mode="paper",
+        status=BrokerGatewaySession.Status.CONNECTED,child_container_name="lock-gateway",
+        encrypted_gateway_token="test",encrypted_novnc_password="test",commands_enabled=True,
+    )
+    gateway=FakeGateway([event(1,"accounts",[{"account_id":"DU-L"}])])
+    assert sync_events(gateway,session)==1
+    assert fake.store=={}
+    gateway._events.append(event(2,"accounts",[{"account_id":"DU-L"}]))
+    assert sync_events(gateway,session)==1
+    assert BrokerSyncCursor.objects.get(session=session).last_sequence==2

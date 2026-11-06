@@ -583,8 +583,9 @@ def process_snapshot(event, gateway_session=None):
     elif event_type=="snapshot.completed_orders": sync_orders(rows,"completed",gateway_session)
     elif event_type=="snapshot.executions": sync_executions(rows,gateway_session)
 
-_SYNC_LOCK_SECONDS=120
-_RELEASE_LOCK_SCRIPT="if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"
+# A sync normally takes 0.2-7 s. The expiry only matters if a release is ever
+# lost, so it is kept short: at worst one or two 5 s beat ticks are skipped.
+_SYNC_LOCK_SECONDS=30
 
 
 @contextmanager
@@ -609,8 +610,14 @@ def _session_sync_lock(gateway_session):
         yield acquired
     finally:
         if redis_client is not None and acquired:
-            try:redis_client.eval(_RELEASE_LOCK_SCRIPT,1,key,token)
-            except Exception:pass
+            # Plain GET/DEL, not a Lua script: the platform-managed Redis runs
+            # with an ACL user, and a silently refused EVAL left the lock held
+            # until expiry, skipping every sync in between.
+            try:
+                if redis_client.get(key)==token.encode():
+                    redis_client.delete(key)
+            except Exception as exc:
+                logger.warning("gateway_sync stage=lock_release_failed session_id=%s error=%s",gateway_session.pk,exc)
 
 
 def sync_events(client, gateway_session=None, connection_generation=None):
