@@ -40,9 +40,12 @@ class FakeRedis:
     def expire(self, key, seconds):
         return True
 
-    def eval(self, script, numkeys, key, token):
-        if self.store.get(key) == token:
-            del self.store[key]
+    def eval(self, *args, **kwargs):
+        raise PermissionError("NOPERM this user has no permissions to run the 'eval' command")
+
+    def delete(self, key):
+        self._check()
+        return 1 if self.store.pop(key, None) is not None else 0
 
 
 class Harness:

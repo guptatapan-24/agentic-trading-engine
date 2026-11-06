@@ -141,9 +141,12 @@ class RunState:
         return token if self._client().set(f"{self.prefix}lock", token, nx=True, px=int(lease_seconds * 1000)) else None
 
     def release(self, token):
-        script = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+        # The hosted Redis user may not run scripts (EVAL is refused), so compare and delete with two
+        # plain commands. The gap between them is harmless: only one scheduler process takes this lock.
         try:
-            self._client().eval(script, 1, f"{self.prefix}lock", token)
+            client, key = self._client(), f"{self.prefix}lock"
+            if _same_token(client.get(key), token):
+                client.delete(key)
         except Exception:  # noqa: BLE001 - the lease expires on its own
             pass
 
@@ -215,3 +218,10 @@ class Scheduler:
             if once:
                 return
             sleep(interval)
+
+
+def _same_token(value, token):
+    """True when the stored lock value is our token (str, or bytes from a client without decode_responses)."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return value == token

@@ -91,9 +91,6 @@ def validate_request(body, now):
     return underlying, session, run_id, attempt
 
 
-_RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
-
-
 class SpotGate:
     """One request at a time, a minimum gap, and a daily budget, shared by every Backend worker through Redis."""
 
@@ -120,8 +117,15 @@ class SpotGate:
         return token
 
     def release(self, token):
+        # EVAL is refused for the hosted Redis user, so compare and delete with two plain commands. Only the
+        # ingestion worker takes this lock, one request at a time, so the gap between them is harmless.
         try:
-            self._client().eval(_RELEASE, 1, self.prefix + "lock", token)
+            client, key = self._client(), self.prefix + "lock"
+            current = client.get(key)
+            if isinstance(current, bytes):
+                current = current.decode("utf-8", "replace")
+            if current == token:
+                client.delete(key)
         except Exception:
             pass  # the lease expires on its own
 

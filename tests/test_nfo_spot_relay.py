@@ -33,11 +33,14 @@ class FakeRedis:
     def expire(self, key, seconds):
         return True
 
-    def eval(self, script, numkeys, key, token):
-        if self.store.get(key) == token:
-            del self.store[key]
-            return 1
-        return 0
+    def eval(self, *args, **kwargs):
+        raise PermissionError("NOPERM this user has no permissions to run the 'eval' command")
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def delete(self, key):
+        return 1 if self.store.pop(key, None) is not None else 0
 
 
 class FakeClient:
