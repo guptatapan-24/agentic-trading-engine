@@ -51,7 +51,11 @@ python scripts/ensure_kafka_topics.py
 # bootstrap below treats RUNNING as healthy and would leave it stuck. With this
 # flag the job is canceled first so it is resubmitted fresh. Touches only Flink:
 # no database rows and no Kafka records; consumers resume from committed offsets.
-if [ "${FLINK_RESUBMIT_ON_START:-false}" = "true" ]; then
+# Read through dotenv like CLEANUP_DATABASE_ON_START above: values in /app/.env
+# are not exported into this shell, only platform-injected variables are.
+flink_resubmit_on_start="$(python -c 'import os; from dotenv import load_dotenv; load_dotenv("/app/.env", override=False); print(os.getenv("FLINK_RESUBMIT_ON_START", "false").strip().lower())')"
+echo "FLINK_RESUBMIT_ON_START=${flink_resubmit_on_start}"
+if [ "${flink_resubmit_on_start}" = "true" ]; then
   echo "FLINK_RESUBMIT_ON_START=true: canceling required Flink jobs so they are resubmitted fresh..."
   python -u scripts/ensure_flink_jobs.py --cancel-required || echo "WARNING: Flink job cancel failed; continuing." >&2
 fi
