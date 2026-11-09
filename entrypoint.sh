@@ -47,6 +47,15 @@ fi
 echo "Checking required Kafka topics..."
 python scripts/ensure_kafka_topics.py
 
+# A required job can stay RUNNING while its checkpoints stop completing; the
+# bootstrap below treats RUNNING as healthy and would leave it stuck. With this
+# flag the job is canceled first so it is resubmitted fresh. Touches only Flink:
+# no database rows and no Kafka records; consumers resume from committed offsets.
+if [ "${FLINK_RESUBMIT_ON_START:-false}" = "true" ]; then
+  echo "FLINK_RESUBMIT_ON_START=true: canceling required Flink jobs so they are resubmitted fresh..."
+  python -u scripts/ensure_flink_jobs.py --cancel-required || echo "WARNING: Flink job cancel failed; continuing." >&2
+fi
+
 echo "Checking required Flink jobs..."
 if python -u scripts/ensure_flink_jobs.py; then
   echo "Flink job bootstrap finished."
