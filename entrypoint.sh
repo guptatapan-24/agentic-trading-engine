@@ -68,5 +68,14 @@ else
   echo "Flink job bootstrap failed with status ${bootstrap_status}; continuing so Backend diagnostics remain available." >&2
 fi
 
+# Skip an old backlog on market.quality.v1 (freshness marks; only the newest
+# matters) so it cannot hold new bars and indicators behind it. Runs before the
+# market consumer starts. Bars and indicators are never skipped.
+skip_market_backlog="$(python -c 'import os; from dotenv import load_dotenv; load_dotenv("/app/.env", override=False); print(os.getenv("MARKET_CONSUMER_SKIP_BACKLOG_ON_START", "false").strip().lower())')"
+echo "MARKET_CONSUMER_SKIP_BACKLOG_ON_START=${skip_market_backlog}"
+if [ "${skip_market_backlog}" = "true" ]; then
+  python -u scripts/skip_kafka_backlog.py || echo "WARNING: could not skip the market consumer backlog; continuing." >&2
+fi
+
 echo "Starting Backend services..."
 exec supervisord -c /app/supervisord.conf
