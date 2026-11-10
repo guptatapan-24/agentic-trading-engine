@@ -67,6 +67,9 @@ services:
     image: flink:1.20.1-scala_2.12-java17
     platform: linux/amd64
     command: jobmanager
+    # The image starts as root and drops to the `flink` user; a fresh volume is
+    # root-owned, so hand it to `flink` before the normal entrypoint runs.
+    entrypoint: ["/bin/bash", "-c", "chown flink:flink /flink-checkpoints && exec /docker-entrypoint.sh \"$$@\"", "--"]
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
@@ -76,6 +79,9 @@ services:
         # parallelism-1 job. The image default of 1600m reserves a pre-touched
         # 1g heap (-Xms1G -Xms1G) and measured 1.20GiB resident for that work.
         jobmanager.memory.process.size: 1024m
+    # Durable checkpoints (FLINK_CHECKPOINT_DIR on the backend): the same
+    # volume at the same path in the JobManager and the TaskManager.
+    volumes: ["options_flink_checkpoints:/flink-checkpoints"]
     ports: ["127.0.0.1:18081:8081"]
     restart: unless-stopped
     logging: *default-logging
@@ -91,6 +97,9 @@ services:
     image: flink:1.20.1-scala_2.12-java17
     platform: linux/amd64
     command: taskmanager
+    # The image starts as root and drops to the `flink` user; a fresh volume is
+    # root-owned, so hand it to `flink` before the normal entrypoint runs.
+    entrypoint: ["/bin/bash", "-c", "chown flink:flink /flink-checkpoints && exec /docker-entrypoint.sh \"$$@\"", "--"]
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
@@ -113,6 +122,7 @@ services:
         taskmanager.memory.task.off-heap.size: 256m
         taskmanager.memory.framework.off-heap.size: 256m
         parallelism.default: 1
+    volumes: ["options_flink_checkpoints:/flink-checkpoints"]
     restart: unless-stopped
     logging: *default-logging
     depends_on:
@@ -189,6 +199,7 @@ services:
       KAFKA_ENABLED: "true"
       KAFKA_TOPIC_PARTITIONS: 1
       FLINK_REST_URL: http://flink-jobmanager:8081
+      FLINK_CHECKPOINT_DIR: /flink-checkpoints
       # No FLINK_JOB_BOOTSTRAP_MAX_ATTEMPTS override: the script's own default of
       # 30 attempts (2s apart) is what lets the backend outwait a JobManager whose
       # REST endpoint is not yet serving. Overriding it to 3 gave up after ~8
@@ -222,6 +233,7 @@ services:
     logging: *default-logging
 volumes:
   options_redis:
+  options_flink_checkpoints:
   options_kafka:
   options_postgres:
   options_gateway:

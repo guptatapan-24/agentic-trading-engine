@@ -634,7 +634,9 @@ def submit_python_job(
         str(config.kafka_connector_jar),
     ]
     if restore_path:
-        command.extend(["-s", restore_path])
+        # --allowNonRestoredState: an operator whose state layout was replaced
+        # (new uid) must not block resuming everything else from the checkpoint.
+        command.extend(["-s", restore_path, "--allowNonRestoredState"])
     try:
         result = run(
             command,

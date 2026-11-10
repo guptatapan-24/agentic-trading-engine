@@ -6,6 +6,20 @@ from apps.core.views import method_guard, response, _serialize
 from .models import DeadLetterEvent, ReplayRequest, StreamHealthMetric
 
 
+def flink_jobs_healthy(jobs):
+    """Every required job has a RUNNING instance.
+
+    Flink keeps finished (e.g. CANCELED) jobs in /jobs/overview for a while
+    after a resubmission; those history rows are not a running problem.
+    """
+    from apps.execution.flink_diagnostics import DEFAULT_REQUIRED_FLINK_JOBS, _setting_tuple
+    required=_setting_tuple("EXECUTION_REQUIRED_FLINK_JOBS",DEFAULT_REQUIRED_FLINK_JOBS)
+    running={job.get("name") for job in jobs if job.get("state")=="RUNNING"}
+    active=[job for job in jobs if job.get("state") not in {"CANCELED","FINISHED","FAILED"}]
+    return bool(jobs) and all(name in running for name in required) and all(
+        job.get("state")=="RUNNING" for job in active)
+
+
 def health(request):
     invalid=method_guard(request,"GET")
     if invalid:return invalid
@@ -26,7 +40,7 @@ def health(request):
         import requests
         value = requests.get(settings.FLINK_REST_URL + "/jobs/overview", timeout=2).json()
         jobs=value.get("jobs",[])
-        flink = {"status":"HEALTHY" if jobs and all(job.get("state")=="RUNNING" for job in jobs) else "DEGRADED", "jobs": jobs}
+        flink = {"status":"HEALTHY" if flink_jobs_healthy(jobs) else "DEGRADED", "jobs": jobs}
     except Exception as exc:
         flink = {"status":"DEGRADED" if settings.KAFKA_ENABLED else "DISABLED", "error":str(exc)[:120]}
     from apps.strategies.models import StrategyInstance

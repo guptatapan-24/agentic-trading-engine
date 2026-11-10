@@ -46,11 +46,66 @@ def _offset_initializer(policy):
     return KafkaOffsetsInitializer.committed_offsets(KafkaOffsetResetStrategy.LATEST)
 
 
+def checkpoint_settings(environ=None):
+    """Job-level checkpoint and restart settings, from the environment.
+
+    * A few failed checkpoints are tolerated (Flink's default is zero: one
+      failed save restarts the whole job and replays from the last good one).
+    * Restarts back off exponentially instead of looping every few seconds.
+    * When ``FLINK_CHECKPOINT_DIR`` is set (a folder mounted into both the
+      JobManager and the TaskManager), checkpoints are written there and kept
+      on cancellation, so a resubmission resumes from the latest one instead of
+      starting empty. Unset, checkpoints stay in JobManager memory as before.
+    """
+    environ = os.environ if environ is None else environ
+    settings = {
+        "interval_ms": int(environ.get("FLINK_CHECKPOINT_INTERVAL_MS", "30000")),
+        "timeout_ms": int(environ.get("FLINK_CHECKPOINT_TIMEOUT_MS", "120000")),
+        "tolerable_failures": int(environ.get("FLINK_TOLERABLE_CHECKPOINT_FAILURES", "3")),
+        "checkpoint_dir": str(environ.get("FLINK_CHECKPOINT_DIR", "") or "").strip() or None,
+        "configuration": {
+            "restart-strategy.type": "exponential-delay",
+            "restart-strategy.exponential-delay.initial-backoff": environ.get(
+                "FLINK_RESTART_INITIAL_BACKOFF", "10s"),
+            "restart-strategy.exponential-delay.max-backoff": environ.get(
+                "FLINK_RESTART_MAX_BACKOFF", "5min"),
+            "restart-strategy.exponential-delay.backoff-multiplier": "2.0",
+            "restart-strategy.exponential-delay.reset-backoff-threshold": "1h",
+            "restart-strategy.exponential-delay.jitter-factor": "0.1",
+        },
+    }
+    if settings["checkpoint_dir"] and not settings["checkpoint_dir"].startswith(("file:/", "s3:", "hdfs:")):
+        settings["checkpoint_dir"] = "file://" + settings["checkpoint_dir"]
+    return settings
+
+
 def environment(job_name):
+    from pyflink.common import Configuration
+    from pyflink.datastream import ExternalizedCheckpointCleanup
+
     env = StreamExecutionEnvironment.get_execution_environment()
     configure_worker_python(env, job_name)
-    env.enable_checkpointing(int(os.getenv("FLINK_CHECKPOINT_INTERVAL_MS", "30000")))
-    env.get_checkpoint_config().set_checkpoint_timeout(int(os.getenv("FLINK_CHECKPOINT_TIMEOUT_MS", "120000")))
+    settings = checkpoint_settings()
+    configuration = Configuration()
+    for key, value in settings["configuration"].items():
+        configuration.set_string(key, value)
+    env.configure(configuration)
+    env.enable_checkpointing(settings["interval_ms"])
+    checkpoints = env.get_checkpoint_config()
+    checkpoints.set_checkpoint_timeout(settings["timeout_ms"])
+    checkpoints.set_tolerable_checkpoint_failure_number(settings["tolerable_failures"])
+    if settings["checkpoint_dir"]:
+        checkpoints.set_checkpoint_storage_dir(settings["checkpoint_dir"])
+        # set_externalized_checkpoint_retention is broken in PyFlink 1.20.1
+        # (it names a JVM class that does not exist); the cleanup variant
+        # sets the same retention.
+        checkpoints.set_externalized_checkpoint_cleanup(
+            ExternalizedCheckpointCleanup.RETAIN_ON_CANCELLATION)
+    LOGGER.info(
+        "Checkpoints for job '%s': interval=%sms tolerable_failures=%s storage=%s",
+        job_name, settings["interval_ms"], settings["tolerable_failures"],
+        settings["checkpoint_dir"] or "jobmanager-memory",
+    )
     env.set_parallelism(int(os.getenv("FLINK_PARALLELISM", "1")))
     return env
 

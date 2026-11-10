@@ -595,6 +595,13 @@ PLATFORM_SERVICE_PREFIX = os.getenv("PLATFORM_SERVICE_PREFIX", "finflock")
 PLATFORM_KAFKA_IMAGE = os.getenv("PLATFORM_KAFKA_IMAGE", "docker.io/apache/kafka:3.9.0")
 PLATFORM_FLINK_IMAGE = os.getenv("PLATFORM_FLINK_IMAGE", "docker.io/library/flink:1.20.1-scala_2.12-java17")
 CELERY_BEAT_SCHEDULE["ensure-platform-services"] = {"task": "apps.broker_gateway.tasks.ensure_platform_services", "schedule": 300.0}
+# Flink checkpoint watchdog (apps/execution/flink_watchdog.py): records evidence and resubmits a
+# required job whose checkpoints stopped, instead of waiting for a redeploy.
+FLINK_WATCHDOG_STALE_SECONDS = int(os.getenv("FLINK_WATCHDOG_STALE_SECONDS", "600"))
+FLINK_WATCHDOG_AUTO_REPAIR = os.getenv("FLINK_WATCHDOG_AUTO_REPAIR", "true").lower() == "true"
+FLINK_WATCHDOG_REPAIR_COOLDOWN_SECONDS = int(os.getenv("FLINK_WATCHDOG_REPAIR_COOLDOWN_SECONDS", "1800"))
+FLINK_WATCHDOG_LOG_TAIL_CHARS = int(os.getenv("FLINK_WATCHDOG_LOG_TAIL_CHARS", "20000"))
+CELERY_BEAT_SCHEDULE["flink-checkpoint-watchdog"] = {"task": "apps.execution.tasks.flink_checkpoint_watchdog", "schedule": 60.0}
 # Nightly NFO ingestion, hosted INSIDE this Backend (nfo_ingestion/, vendored nfo_pipeline/). See ingestionclaude.md section 17.
 NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5; off = the scheduler idles
 NFO_INGEST_MIN_SESSION_DATE = os.getenv("NFO_INGEST_MIN_SESSION_DATE", "2026-11-03")  # earlier sessions are never ingested by the job

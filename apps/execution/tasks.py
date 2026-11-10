@@ -2,6 +2,7 @@ import logging
 import socket
 
 from celery import shared_task
+from django.conf import settings
 
 from .readiness import record_worker_heartbeat
 from .dispatch import (
@@ -78,3 +79,12 @@ def recover_order_intents():
         "intent_execution",
         recover_stuck_order_intents,
     )
+
+
+@shared_task
+def flink_checkpoint_watchdog():
+    from .flink_watchdog import run_flink_watchdog
+
+    if not getattr(settings, "KAFKA_ENABLED", False):
+        return {"status": "DISABLED"}
+    return run_flink_watchdog()

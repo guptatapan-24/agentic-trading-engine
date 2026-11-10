@@ -13,6 +13,15 @@ from jobs.identity import (
 
 REQUIREMENTS=MapStateDescriptor("active-strategy-inputs-v1",Types.STRING(),Types.STRING())
 
+# Only these fields are read back from the rolling history (ordering in
+# process_element, values in processing.compute_indicator). Storing the whole
+# bar envelope payload made each kept bar ~2-3x larger in every checkpoint.
+HISTORY_FIELDS=("bar_id","version","window_end","open","high","low","close","volume","is_final")
+
+
+def history_entry(bar):
+    return {field:bar[field] for field in HISTORY_FIELDS if field in bar}
+
 
 class RegistryIndicators(KeyedBroadcastProcessFunction):
     def open(self,runtime_context):
@@ -43,7 +52,7 @@ class RegistryIndicators(KeyedBroadcastProcessFunction):
                 accepted_orders and current_order<max(accepted_orders)
             ):
                 return
-        history=[x for x in history if x.get("bar_id")!=bar.get("bar_id")]+[bar]
+        history=[x for x in history if x.get("bar_id")!=bar.get("bar_id")]+[history_entry(bar)]
         history=sorted(history,key=lambda x:(x["window_end"],int(x.get("version",1))))[-10000:]
         stored[state_scope]=history
         self.history.update(json.dumps(stored,separators=(",",":")))
