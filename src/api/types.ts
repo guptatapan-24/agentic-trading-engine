@@ -1109,6 +1109,8 @@ export interface NfoIngestionManualControls {
   run_active: boolean | null
   window_open: boolean | null
   window: string
+  daytime_allowed?: boolean
+  enabled_strategies?: number | null
 }
 
 export interface NfoIngestionRunStarted {

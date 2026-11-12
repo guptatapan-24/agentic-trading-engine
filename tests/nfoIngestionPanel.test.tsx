@@ -91,7 +91,7 @@ test('during market hours the run buttons are disabled with the reason, but a ch
   expect(await screen.findByRole('button', {name: /Run catch-up now/})).toBeDisabled()
   expect(screen.getByRole('button', {name: /Ingest 2026-11-10/})).toBeDisabled()
   expect(screen.getByRole('button', {name: /Check \(dry run\)/})).toBeEnabled()
-  expect(screen.getByText(/Ingestion only runs 16:30-08:30 IST/)).toBeInTheDocument()
+  expect(screen.getByText(/Ingestion runs 16:30-08:30 IST so it never shares the gateway with trading/)).toBeInTheDocument()
 })
 
 test('while a run is active every button is disabled', async () => {
@@ -106,4 +106,17 @@ test('shows a manual run and the skipped weekend session in the last-run line', 
   mount({...behind, last_run: {run_date: '2026-11-12', attempt: null, status: 'OK', exit_code: 0, code: null, message: 'ingested 2 session(s)',
     sessions: ['2026-11-09', '2026-11-10'], failed: null, skipped: ['2026-11-08'], manual: true, dry_run: false, at: '2026-11-12T13:00:00Z'}})
   expect(await screen.findByText(/Last manual run \(2026-11-12\): completed, ingested 2026-11-09, 2026-11-10, skipped weekend session 2026-11-08/)).toBeInTheDocument()
+})
+
+test('during the day the run buttons work when no strategy is enabled, and say so', async () => {
+  mount({...behind, manual: {run_active: false, window_open: false, window: '16:30-08:30 IST', daytime_allowed: true, enabled_strategies: 0}})
+  expect(await screen.findByRole('button', {name: /Run catch-up now/})).toBeEnabled()
+  expect(screen.getByRole('button', {name: /Ingest 2026-11-09/})).toBeEnabled()
+  expect(screen.getByText(/Daytime run allowed: no strategy is enabled/)).toBeInTheDocument()
+})
+
+test('during the day an enabled strategy keeps the run buttons off, with the count', async () => {
+  mount({...behind, manual: {run_active: false, window_open: false, window: '16:30-08:30 IST', daytime_allowed: false, enabled_strategies: 2}})
+  expect(await screen.findByRole('button', {name: /Run catch-up now/})).toBeDisabled()
+  expect(screen.getByText(/2 strategy\(ies\) are enabled — pause them to ingest now/)).toBeInTheDocument()
 })

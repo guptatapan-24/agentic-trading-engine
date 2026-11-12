@@ -36,11 +36,14 @@ function ManualIngestion({data, onStarted}: {data: NfoIngestionStatus; onStarted
   const manual = data.manual
   const missing = data.missing_sessions ?? []
   const active = manual?.run_active === true
-  const windowClosed = manual?.window_open === false
+  const daytime = manual?.window_open === false && manual?.daytime_allowed === true
+  const windowClosed = manual?.window_open === false && !daytime
   const blocked = active || run.isPending
+  const enabled = manual?.enabled_strategies
   const reason = active ? 'An ingestion run is in progress.'
-    : windowClosed ? `Ingestion only runs ${manual?.window ?? '16:30-08:30 IST'} (never while strategies trade). A check works any time.`
-    : manual?.run_active == null && manual ? 'The run state cannot be read right now.' : null
+    : windowClosed ? `Ingestion runs ${manual?.window ?? '16:30-08:30 IST'} so it never shares the gateway with trading${enabled ? `; ${enabled} strategy(ies) are enabled — pause them to ingest now` : ''}. A check works any time.`
+    : manual?.run_active == null && manual ? 'The run state cannot be read right now.'
+    : daytime ? 'Daytime run allowed: no strategy is enabled. If one is enabled while the run is going, the run stops at its next request.' : null
   const started = run.data
   return <section className="page-stack" aria-label="Manual ingestion">
     <h3>Manual ingestion</h3>
