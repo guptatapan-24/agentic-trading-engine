@@ -65,6 +65,13 @@ ELIGIBLE_DEFINITION_KEYS = frozenset(
 )
 
 
+BREACH_PROBABILITY_KEYS = frozenset({
+    "rps_max_upper_breach_probability",
+    "rps_max_lower_breach_probability",
+    "rps_max_two_sided_breach_probability",
+})
+
+
 class RiskProfileConfigError(RuntimeError):
     """A preset breaks a spec rule. Raised at import so the process never starts with it."""
 
@@ -133,9 +140,37 @@ def _validate_presets(presets):
         for key, requirement, check in RULES:
             if key not in resolved or not check(resolved[key]):
                 errors.append(f"{name}: {key} {requirement} (found {resolved.get(key, 'nothing')!r})")
+    errors.extend(_validate_definition_overrides(presets.get("definition_overrides", {}), set(base), overridden))
     if errors:
         raise RiskProfileConfigError("Invalid risk profile presets: " + "; ".join(errors))
     return presets
+
+
+def _validate_definition_overrides(overrides, base_keys, profile_keys):
+    """Per-definition values layered over base + profile (e.g. IRON_CONDOR only).
+
+    An override may only replace a `base` key: the three profile values and their
+    bands stay identical for every definition, and a definition that is not
+    profile-eligible can never be targeted.
+    """
+    if not isinstance(overrides, dict):
+        return ["definition_overrides must be an object"]
+    errors = []
+    for definition_key, values in overrides.items():
+        if definition_key not in ELIGIBLE_DEFINITION_KEYS:
+            errors.append(f"definition_overrides: {definition_key!r} is not a risk-profile definition")
+            continue
+        if not isinstance(values, dict) or not values:
+            errors.append(f"definition_overrides.{definition_key} must be a non-empty object")
+            continue
+        for key, value in values.items():
+            if key in profile_keys:
+                errors.append(f"definition_overrides.{definition_key}.{key} is a profile value and cannot be overridden")
+            elif key not in base_keys:
+                errors.append(f"definition_overrides.{definition_key}.{key} is not a base parameter")
+            elif key in BREACH_PROBABILITY_KEYS and not (_number(value) and 0 < value <= 1):
+                errors.append(f"definition_overrides.{definition_key}.{key} must be a fraction in (0, 1] (found {value!r})")
+    return errors
 
 
 def _load():
@@ -157,16 +192,25 @@ def normalise_profile(value):
     return value
 
 
-def resolve_profile(profile=None):
-    """The full configuration under the spec's own key names."""
+def definition_overrides(definition_key=None):
+    """The base values replaced for one definition only ({} for every other one)."""
+    key = str(definition_key or "").upper()
+    return dict(_PRESETS.get("definition_overrides", {}).get(key, {}))
+
+
+def resolve_profile(profile=None, definition_key=None):
+    """The full configuration under the spec's own key names: base, then the
+    profile, then any override for `definition_key` alone."""
     name = normalise_profile(profile)
-    return {**_PRESETS["base"], **_PRESETS["profiles"][name]}
+    return {**_PRESETS["base"], **_PRESETS["profiles"][name], **definition_overrides(definition_key)}
 
 
-def resolve_parameters(profile=None):
+def resolve_parameters(profile=None, definition_key=None):
     """The full configuration under the schema's field names, ready for
     `plugin.validate_configuration`, the same path the form submission takes."""
-    return _coerce_to_schema(_to_schema_keys(resolve_profile(profile)), option_parameter_schema())
+    return _coerce_to_schema(
+        _to_schema_keys(resolve_profile(profile, definition_key)), option_parameter_schema()
+    )
 
 
 def diff_parameters(legacy, resolved):
@@ -199,6 +243,11 @@ def catalogue():
         "definition_keys": sorted(ELIGIBLE_DEFINITION_KEYS),
         "summary_fields": summary,
         "profiles": profiles,
+        # Base values replaced for one definition only, under schema key names.
+        "definition_overrides": {
+            key: _to_schema_keys(values)
+            for key, values in _PRESETS.get("definition_overrides", {}).items()
+        },
     }
 
 
@@ -210,7 +259,7 @@ def prepare_create(payload):
         )
     profile = normalise_profile(payload.get("risk_profile"))
     target_configuration = {**(payload.get("target_configuration") or {}), "risk_profile": profile}
-    return resolve_parameters(profile), target_configuration
+    return resolve_parameters(profile, payload.get("definition_key")), target_configuration
 
 
 def apply_to_changes(instance, payload, changes):
@@ -230,7 +279,7 @@ def apply_to_changes(instance, payload, changes):
                 "Individual parameters are not accepted with risk_profile; send only risk_profile"
             )
         profile = normalise_profile(payload["risk_profile"])
-        changes["parameters"] = resolve_parameters(profile)
+        changes["parameters"] = resolve_parameters(profile, definition.key)
         changes["target_configuration"] = {
             **(changes.get("target_configuration", instance.target_configuration) or {}),
             "risk_profile": profile,
@@ -249,7 +298,7 @@ def log_shadow(definition_key, legacy_parameters, profile=None):
     try:
         if enabled() or not shadow_enabled() or str(definition_key or "").upper() not in ELIGIBLE_DEFINITION_KEYS:
             return None
-        differences = diff_parameters(legacy_parameters, resolve_parameters(profile))
+        differences = diff_parameters(legacy_parameters, resolve_parameters(profile, definition_key))
         logger.info(
             "risk_profile_shadow definition=%s profile=%s differences=%s",
             definition_key, normalise_profile(profile), json.dumps(differences, sort_keys=True, default=str),

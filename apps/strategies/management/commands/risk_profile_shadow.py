@@ -22,7 +22,7 @@ class Command(BaseCommand):
         definition = StrategyDefinition.objects.get(key=options["definition"].upper())
         legacy = get_plugin(definition).default_parameters
         for name in risk_profiles.PROFILE_NAMES:
-            differences = risk_profiles.diff_parameters(legacy, risk_profiles.resolve_parameters(name))
+            differences = risk_profiles.diff_parameters(legacy, risk_profiles.resolve_parameters(name, definition.key))
             self.stdout.write(f"{name}: {json.dumps(differences, sort_keys=True)}")
         if options["stored"]:
             query = StrategyInstance.objects.filter(definition__key__in=risk_profiles.ELIGIBLE_DEFINITION_KEYS)
@@ -30,6 +30,6 @@ class Command(BaseCommand):
                 if (item.target_configuration or {}).get("risk_profile"):
                     continue
                 differences = risk_profiles.diff_parameters(
-                    item.parameters, risk_profiles.resolve_parameters(risk_profiles.DEFAULT_PROFILE)
+                    item.parameters, risk_profiles.resolve_parameters(risk_profiles.DEFAULT_PROFILE, item.definition.key)
                 )
                 self.stdout.write(f"#{item.pk} {item.name} (no profile): {json.dumps(differences, sort_keys=True, default=str)}")

@@ -58,5 +58,11 @@
       "rps_iv_score_threshold": 20,
       "rps_tqs_threshold": 35
     }
+  },
+  "definition_overrides": {
+    "IRON_CONDOR": {
+      "rps_max_upper_breach_probability": 0.8,
+      "rps_max_lower_breach_probability": 0.8
+    }
   }
 }

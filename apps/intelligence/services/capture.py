@@ -69,7 +69,7 @@ def _risk_profile_block(instance):
     try:
         from apps.strategies import risk_profiles as profiles
 
-        resolved = profiles.resolve_parameters(profile)
+        resolved = profiles.resolve_parameters(profile, getattr(getattr(instance, "definition", None), "key", None))
         block["sets"] = {profiles.SPEC_TO_SCHEMA.get(key, key): resolved.get(profiles.SPEC_TO_SCHEMA.get(key, key))
                          for key, _label in profiles.SUMMARY_FIELDS}
         block["in_sync"] = all((instance.parameters or {}).get(k) == v for k, v in resolved.items())

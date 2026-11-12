@@ -324,6 +324,62 @@ def test_shadow_mode_reports_the_difference_and_changes_nothing(client, portfoli
     assert set(logged) == EXPECTED_DIFF_KEYS and logged["rps_threshold"] == [60, 38]
 
 
+# ---- per-definition overrides (IRON_CONDOR breach ceiling only) --------------------------------
+
+BREACH_KEYS = ("rps_max_upper_breach_probability", "rps_max_lower_breach_probability")
+
+
+def test_iron_condor_alone_gets_the_breach_override():
+    for name in risk_profiles.PROFILE_NAMES:
+        condor = risk_profiles.resolve_parameters(name, "IRON_CONDOR")
+        auto = risk_profiles.resolve_parameters(name, AUTO_OPTION_STRATEGY_KEY)
+        assert tuple(condor[key] for key in BREACH_KEYS) == (0.8, 0.8)
+        assert tuple(auto[key] for key in BREACH_KEYS) == (0.5, 0.5)
+        # the override changes the breach ceiling and nothing else
+        assert set(risk_profiles.diff_parameters(auto, condor)) == set(BREACH_KEYS)
+        assert plugin("IRON_CONDOR").validate_configuration(condor, {})["rps_max_upper_breach_probability"] == 0.8
+    for key in risk_profiles.ELIGIBLE_DEFINITION_KEYS - {"IRON_CONDOR"}:
+        resolved = risk_profiles.resolve_parameters("NEUTRAL", key)
+        assert tuple(resolved[item] for item in BREACH_KEYS) == (0.5, 0.5), key
+    assert risk_profiles.resolve_parameters("NEUTRAL") == risk_profiles.resolve_parameters("NEUTRAL", AUTO_OPTION_STRATEGY_KEY)
+
+
+def test_create_and_patch_store_the_override_only_for_the_iron_condor(client, portfolio, underlying):
+    with ON:
+        condor = post(client, portfolio, underlying, "CONDOR", key="IRON_CONDOR", risk_profile="CONSERVATIVE")
+        auto = post(client, portfolio, underlying, "AUTO", risk_profile="CONSERVATIVE")
+        assert condor.status_code == 201 and auto.status_code == 201
+        condor_id, auto_id = condor.json()["data"]["id"], auto.json()["data"]["id"]
+        assert patch(client, auto_id, risk_profile="NEUTRAL").status_code == 200
+        assert patch(client, condor_id, risk_profile="NEUTRAL").status_code == 200
+    stored_condor = StrategyInstance.objects.get(pk=condor_id).parameters
+    stored_auto = StrategyInstance.objects.get(pk=auto_id).parameters
+    assert tuple(stored_condor[key] for key in BREACH_KEYS) == (0.8, 0.8)
+    assert tuple(stored_auto[key] for key in BREACH_KEYS) == (0.5, 0.5)
+    assert stored_condor["rps_threshold"] == stored_auto["rps_threshold"] == 38
+
+
+def test_catalogue_reports_the_definition_overrides(client):
+    data = client.get("/api/v1/strategy-risk-profiles/").json()["data"]
+    assert data["definition_overrides"] == {
+        "IRON_CONDOR": {"rps_max_upper_breach_probability": 0.8, "rps_max_lower_breach_probability": 0.8},
+    }
+    assert data["profiles"]["CONSERVATIVE"]["parameters"]["rps_max_upper_breach_probability"] == 0.5
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda data: data["definition_overrides"].__setitem__("DELTA_PUT_CREDIT_SPREAD", {"lots": 2}),
+    lambda data: data["definition_overrides"]["IRON_CONDOR"].__setitem__("rps_entry_floor", 30),
+    lambda data: data["definition_overrides"]["IRON_CONDOR"].__setitem__("invented_key", 1),
+    lambda data: data["definition_overrides"]["IRON_CONDOR"].__setitem__("rps_max_upper_breach_probability", 80),
+    lambda data: data["definition_overrides"]["IRON_CONDOR"].__setitem__("rps_max_lower_breach_probability", 0),
+    lambda data: data["definition_overrides"].__setitem__("IRON_CONDOR", {}),
+    lambda data: data.__setitem__("definition_overrides", []),
+])
+def test_a_bad_definition_override_fails_at_load(mutate):
+    broken(mutate)
+
+
 def test_shadow_failure_never_breaks_the_request(monkeypatch):
     monkeypatch.setattr(risk_profiles, "resolve_parameters", lambda profile=None: 1 / 0)
     with override_settings(RISK_PROFILING_SHADOW=True):
