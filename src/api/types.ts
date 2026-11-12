@@ -1099,7 +1099,24 @@ export interface NfoIngestionLastRun {
   message: string
   sessions: Array<string | null>
   failed: {session: string; code: string} | null
+  skipped?: Array<string | null>
+  manual?: boolean
+  dry_run?: boolean
   at: string
+}
+
+export interface NfoIngestionManualControls {
+  run_active: boolean | null
+  window_open: boolean | null
+  window: string
+}
+
+export interface NfoIngestionRunStarted {
+  started: boolean
+  pid: number
+  session: string | null
+  mode: 'session' | 'catch_up'
+  dry_run: boolean
 }
 
 export interface NfoIngestionStatus {
@@ -1115,6 +1132,8 @@ export interface NfoIngestionStatus {
   failure: {session: string; state: string; error_category: string | null; updated_at: string | null} | null
   recent: NfoIngestionSession[]
   last_run?: NfoIngestionLastRun | null
+  missing_sessions?: string[]
+  manual?: NfoIngestionManualControls
   checked_at: string
 }
 

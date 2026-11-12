@@ -1,5 +1,6 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {render, screen} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {MemoryRouter} from 'react-router-dom'
 import {afterEach, expect, test, vi} from 'vitest'
 import type {NfoIngestionStatus} from '../src/api/types'
@@ -54,4 +55,55 @@ test('says so when the ledger cannot be read', async () => {
 test('shows an error state when the backend call fails', async () => {
   mount(null, 500)
   expect(await screen.findByText('Ingestion status is unavailable')).toBeInTheDocument()
+})
+
+const behind: NfoIngestionStatus = {
+  ...ok, state: 'BEHIND', expected_session: '2026-11-11', latest_session: '2026-11-06',
+  message: 'Latest ingested session is 2026-11-06; 2026-11-11 was expected.',
+  missing_sessions: ['2026-11-09', '2026-11-10', '2026-11-11'],
+  manual: {run_active: false, window_open: true, window: '16:30-08:30 IST'},
+}
+
+test('when behind, each missing weekday has an ingest button that posts that session', async () => {
+  const posts: Array<{url: string; body: unknown; key: string | null}> = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      posts.push({url: String(input), body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('Idempotency-Key')})
+      return new Response(JSON.stringify({ok: true, data: {started: true, pid: 1, session: '2026-11-09', mode: 'session', dry_run: false}, error: null, meta: {}}),
+        {status: 202, headers: {'Content-Type': 'application/json'}})
+    }
+    return new Response(JSON.stringify({ok: true, data: behind, error: null, meta: {}}), {status: 200, headers: {'Content-Type': 'application/json'}})
+  }))
+  const client = new QueryClient({defaultOptions: {queries: {retry: false}}})
+  render(<QueryClientProvider client={client}><MemoryRouter><NfoIngestionPanel /></MemoryRouter></QueryClientProvider>)
+  expect(await screen.findByText('Behind: 2026-11-09, 2026-11-10, 2026-11-11')).toBeInTheDocument()
+  expect(screen.getByRole('button', {name: /Run catch-up now/})).toBeEnabled()
+  await userEvent.click(screen.getByRole('button', {name: /Ingest 2026-11-09/}))
+  expect(await screen.findByText(/Started ingesting 2026-11-09/)).toBeInTheDocument()
+  expect(posts).toHaveLength(1)
+  expect(posts[0].url).toContain('nfo-ingestion/run')
+  expect(posts[0].body).toEqual({session: '2026-11-09'})
+  expect(posts[0].key).toBeTruthy()
+})
+
+test('during market hours the run buttons are disabled with the reason, but a check is allowed', async () => {
+  mount({...behind, manual: {run_active: false, window_open: false, window: '16:30-08:30 IST'}})
+  expect(await screen.findByRole('button', {name: /Run catch-up now/})).toBeDisabled()
+  expect(screen.getByRole('button', {name: /Ingest 2026-11-10/})).toBeDisabled()
+  expect(screen.getByRole('button', {name: /Check \(dry run\)/})).toBeEnabled()
+  expect(screen.getByText(/Ingestion only runs 16:30-08:30 IST/)).toBeInTheDocument()
+})
+
+test('while a run is active every button is disabled', async () => {
+  mount({...behind, manual: {run_active: true, window_open: true, window: '16:30-08:30 IST'}})
+  expect(await screen.findByText(/An ingestion run is in progress; this panel refreshes/)).toBeInTheDocument()
+  for (const name of [/Run catch-up now/, /Ingest 2026-11-09/, /Check \(dry run\)/]) {
+    expect(screen.getByRole('button', {name})).toBeDisabled()
+  }
+})
+
+test('shows a manual run and the skipped weekend session in the last-run line', async () => {
+  mount({...behind, last_run: {run_date: '2026-11-12', attempt: null, status: 'OK', exit_code: 0, code: null, message: 'ingested 2 session(s)',
+    sessions: ['2026-11-09', '2026-11-10'], failed: null, skipped: ['2026-11-08'], manual: true, dry_run: false, at: '2026-11-12T13:00:00Z'}})
+  expect(await screen.findByText(/Last manual run \(2026-11-12\): completed, ingested 2026-11-09, 2026-11-10, skipped weekend session 2026-11-08/)).toBeInTheDocument()
 })
