@@ -51,12 +51,52 @@ def test_bad_sessions_are_refused_before_anything_starts(session, code):
     assert info.value.code == code and info.value.status == 400
 
 
-def test_market_hours_are_refused_but_a_dry_run_is_allowed():
+def test_market_hours_are_refused_while_a_strategy_is_enabled_but_a_dry_run_is_allowed(monkeypatch):
+    monkeypatch.setattr(control, "daytime_allowed", lambda: (False, 2))
     with pytest.raises(control.ManualRunRefused) as info:
         start(now=MARKET_HOURS)
-    assert info.value.code == "OUTSIDE_WINDOW"
+    assert info.value.code == "OUTSIDE_WINDOW" and "2 strategy(ies) are enabled" in str(info.value)
     result, spawned = start(now=MARKET_HOURS, dry_run=True)
     assert spawned == [["--catch-up", "--dry-run"]] and result["dry_run"]
+
+
+def test_market_hours_run_as_a_daytime_run_when_nothing_trades(monkeypatch):
+    monkeypatch.setattr(control, "daytime_allowed", lambda: (True, 0))
+    result, spawned = start(now=MARKET_HOURS, session="2026-11-09")
+    assert spawned == [["--session", "2026-11-09", "--daytime"]] and result["started"]
+    # In the evening the normal window applies: no --daytime flag.
+    _, spawned = start(session="2026-11-09")
+    assert spawned == [["--session", "2026-11-09"]]
+
+
+@pytest.mark.django_db
+def test_daytime_allowance_needs_the_setting_and_no_enabled_strategy(settings, monkeypatch):
+    from apps.market_data import nfo_spot
+
+    settings.NFO_INGEST_ALLOW_DAYTIME_MANUAL = True
+    assert control.daytime_allowed() == (True, 0)
+    monkeypatch.setattr(nfo_spot, "enabled_strategy_count", lambda: 1)
+    assert control.daytime_allowed() == (False, 1)
+    monkeypatch.setattr(nfo_spot, "enabled_strategy_count", lambda: 0)
+    settings.NFO_INGEST_ALLOW_DAYTIME_MANUAL = False
+    assert control.daytime_allowed() == (False, 0)
+
+
+@pytest.mark.django_db
+def test_the_spot_relay_rechecks_every_request_during_the_day(settings, monkeypatch):
+    from apps.market_data import nfo_spot
+
+    settings.NFO_INGEST_ALLOW_DAYTIME_MANUAL = True
+    monkeypatch.delenv(nfo_spot.DAYTIME_ENV, raising=False)
+    assert not nfo_spot.daytime_manual_allowed()            # a scheduled run never gets the day
+    monkeypatch.setenv(nfo_spot.DAYTIME_ENV, "1")
+    assert nfo_spot.daytime_manual_allowed()
+    monkeypatch.setattr(nfo_spot, "enabled_strategy_count", lambda: 1)
+    assert not nfo_spot.daytime_manual_allowed()            # a strategy enabled mid-run stops it
+    with pytest.raises(nfo_spot.SpotError) as info:
+        nfo_spot.fetch_spot_bars({"underlying": "NIFTY", "session_date": "2026-11-09", "run_id": "run-12345678", "attempt": 1},
+                                 now=MARKET_HOURS)
+    assert info.value.code == "OUTSIDE_WINDOW"
 
 
 def test_never_starts_while_another_run_is_active_or_the_state_is_unreadable():

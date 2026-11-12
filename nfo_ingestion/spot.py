@@ -11,6 +11,7 @@ Guardrails enforced here in code (`nfo_spot` enforces the window, the lock, the 
 """
 from __future__ import annotations
 
+import os
 import threading
 import time as _time
 from datetime import date, datetime, time, timedelta
@@ -144,6 +145,9 @@ class GatewaySpotClient:
             self._fetch(underlying, session_date)
 
     def _assert_window(self):
+        # An operator daytime run: the Backend relay decides (only while no strategy is enabled), per request.
+        if os.environ.get("NFO_INGEST_MANUAL_DAYTIME") == "1":
+            return
         if not in_window(self._clock()):
             raise OutsideWindow("Spot requests are only allowed 16:30-08:30 IST (the strategy trades 09:00-16:00 IST)")
 

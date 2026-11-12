@@ -15,6 +15,9 @@ class Command(BaseCommand):
         parser.add_argument("--catch-up", action="store_true",
                             help="Run the scheduled logic now (for when the nightly run fell behind).")
         parser.add_argument("--max-sessions", type=int, default=0)
+        parser.add_argument("--daytime", action="store_true",
+                            help="Operator run outside 16:30-08:30 IST; allowed only with NFO_INGEST_ALLOW_DAYTIME_MANUAL=true and "
+                                 "no strategy enabled (re-checked before every spot request).")
 
     def handle(self, *args, **options):
         if options["catch_up"] and options["session"]:
@@ -31,7 +34,8 @@ class Command(BaseCommand):
         if token is None:
             raise CommandError("An ingestion run is already active; try again when it has finished.")
         try:
-            summary = run_worker(extra, schedule_enabled=bool(options["catch_up"]), log=self.stdout.write)
+            summary = run_worker(extra, schedule_enabled=bool(options["catch_up"]), log=self.stdout.write,
+                                 extra_env={"NFO_INGEST_MANUAL_DAYTIME": "1"} if options["daytime"] else None)
         finally:
             state.release(token)
         record_manual_run(summary, requested_session=options["session"], catch_up=bool(options["catch_up"]),

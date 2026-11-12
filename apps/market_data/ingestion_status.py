@@ -117,13 +117,18 @@ def missing_sessions(latest, expected, holidays=()):
 
 def manual_controls(now):
     """What the panel's manual buttons need: is a run active, is the run window open. Never raises."""
-    from .ingestion_control import run_active, window_open
+    from .ingestion_control import daytime_allowed, run_active, window_open
 
     try:
         open_now = window_open(now)
     except Exception:  # noqa: BLE001
         open_now = None
-    return {"run_active": run_active(), "window_open": open_now, "window": "16:30-08:30 IST"}
+    try:
+        allowed, enabled = daytime_allowed()
+    except Exception:  # noqa: BLE001
+        allowed, enabled = False, None
+    return {"run_active": run_active(), "window_open": open_now, "window": "16:30-08:30 IST",
+            "daytime_allowed": allowed, "enabled_strategies": enabled}
 
 
 def ingestion_status(now=None, reader=read_ledger, controls=manual_controls):

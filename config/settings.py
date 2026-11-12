@@ -604,6 +604,9 @@ FLINK_WATCHDOG_LOG_TAIL_CHARS = int(os.getenv("FLINK_WATCHDOG_LOG_TAIL_CHARS", "
 CELERY_BEAT_SCHEDULE["flink-checkpoint-watchdog"] = {"task": "apps.execution.tasks.flink_checkpoint_watchdog", "schedule": 60.0}
 # Nightly NFO ingestion, hosted INSIDE this Backend (nfo_ingestion/, vendored nfo_pipeline/). See ingestionclaude.md section 17.
 NFO_INGEST_SCHEDULE_ENABLED = os.getenv("NFO_INGEST_SCHEDULE_ENABLED", "false").lower() == "true"  # go-live gate G5; off = the scheduler idles
+# Operator runs from the System page may also run 08:30-16:30 IST, but only while NO strategy is enabled (spot requests
+# share the gateway connection with trading). Re-checked before every spot request. Scheduled runs never use this.
+NFO_INGEST_ALLOW_DAYTIME_MANUAL = os.getenv("NFO_INGEST_ALLOW_DAYTIME_MANUAL", "false").lower() == "true"
 NFO_INGEST_MIN_SESSION_DATE = os.getenv("NFO_INGEST_MIN_SESSION_DATE", "2026-11-03")  # earlier sessions are never ingested by the job
 NFO_INGEST_MAX_SESSIONS = int(os.getenv("NFO_INGEST_MAX_SESSIONS", "2"))  # per night; the worker also clamps to 2 in gateway mode
 NFO_INGEST_RUN_DEADLINE_IST = os.getenv("NFO_INGEST_RUN_DEADLINE_IST", "01:30")  # stop waiting for the provider's file

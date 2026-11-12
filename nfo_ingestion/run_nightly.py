@@ -239,7 +239,8 @@ def _run(cfg, pipe, args, summary, started, clock, sleep, probe, log, spot_facto
         raise Stop(EXIT_OK, "schedule_disabled", "Scheduled runs are switched off (SCHEDULE_ENABLED is not 'true'); manual and dry runs still work.")
     if not manual and not args.dry_run and started.date() < cfg.min_session:
         raise Stop(EXIT_OK, "before_start_date", f"Scheduled ingestion starts on {cfg.min_session}; nothing to do yet.")
-    if gateway and not args.dry_run and not _spot_module().in_window(started):
+    daytime = os.environ.get("NFO_INGEST_MANUAL_DAYTIME") == "1"   # operator run; the relay re-checks per request
+    if gateway and not args.dry_run and not daytime and not _spot_module().in_window(started):
         raise Stop(EXIT_WINDOW, "outside_window",
                    "Refusing to run: the idle window is 16:30-08:30 IST (the strategy trades 09:00-16:00 IST). Nothing was contacted.")
 

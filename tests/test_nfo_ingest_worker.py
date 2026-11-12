@@ -562,3 +562,12 @@ def test_a_manual_run_for_a_weekend_session_is_refused_with_a_clear_reason():
     out = execute(pipe, clock=Clock(datetime(2026, 11, 11, 22, 0, tzinfo=IST)), config=gateway_cfg(), spot=relay_like_spot(pipe),
                   session="2026-11-08")
     assert (out["exit_code"], out["code"]) == (30, "weekend_session") and pipe.ingested == [] and pipe.acquire_args == []
+
+
+def test_an_operator_daytime_run_is_not_stopped_by_the_run_level_window(monkeypatch):
+    pipe = FakePipeline(latest=D(6), on_dropbox=[D(9)])
+    daytime = Clock(datetime(2026, 11, 12, 11, 0, tzinfo=IST))
+    assert execute(pipe, clock=daytime, config=gateway_cfg(), spot=FakeSpot(pipe), session="2026-11-09")["exit_code"] == 50
+    monkeypatch.setenv("NFO_INGEST_MANUAL_DAYTIME", "1")
+    out = execute(pipe, clock=daytime, config=gateway_cfg(), spot=FakeSpot(pipe), session="2026-11-09")
+    assert out["exit_code"] == 0 and pipe.ingested == ["2026-11-09"]

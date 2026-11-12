@@ -30,6 +30,14 @@ def window_open(now):
     return in_window(now)
 
 
+def daytime_allowed():
+    """(allowed, enabled strategy count): an operator run may use the day only while nothing trades."""
+    from .nfo_spot import enabled_strategy_count
+
+    enabled = enabled_strategy_count()
+    return bool(getattr(settings, "NFO_INGEST_ALLOW_DAYTIME_MANUAL", False)) and enabled == 0, enabled
+
+
 def run_active(state=None):
     """True/False, or None when the run state (Redis) cannot be read."""
     from nfo_ingestion.scheduler import RunState
@@ -68,10 +76,15 @@ def start_manual_run(*, session=None, dry_run=False, now=None, spawn=None, state
     if dry_run:
         arguments.append("--dry-run")
     elif not window_open(now):
-        raise ManualRunRefused(
-            "OUTSIDE_WINDOW",
-            "Ingestion only runs between 16:30 and 08:30 IST, so it never contacts the gateway while strategies trade. "
-            "A dry run (check only) works at any time.")
+        allowed, enabled = daytime_allowed()
+        if not allowed:
+            detail = (f"{enabled} strategy(ies) are enabled; pause them to ingest during the day, or wait until 16:30 IST."
+                      if enabled else "Daytime manual runs are switched off (NFO_INGEST_ALLOW_DAYTIME_MANUAL).")
+            raise ManualRunRefused(
+                "OUTSIDE_WINDOW",
+                "Ingestion runs between 16:30 and 08:30 IST so it never shares the gateway with trading. " + detail +
+                " A dry run (check only) works at any time.")
+        arguments.append("--daytime")
     active = run_active(state)
     if active is None:
         raise ManualRunRefused("STATE_UNAVAILABLE", "The ingestion run state (Redis) cannot be read; nothing was started.", status=503)

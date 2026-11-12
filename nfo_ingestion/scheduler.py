@@ -66,12 +66,12 @@ def worker_environment(*, schedule_enabled: bool) -> dict:
     return env
 
 
-def run_worker(extra_args=(), *, schedule_enabled=False, popen=subprocess.Popen, log=print):
+def run_worker(extra_args=(), *, schedule_enabled=False, popen=subprocess.Popen, log=print, extra_env=None):
     """Run the worker as a child process, stream its output to the Backend's log, return its summary dict."""
     nice = int(getattr(settings, "NFO_INGEST_NICE", 10))
     command = [sys.executable, "-m", "nfo_ingestion.run_nightly", "--no-file-exit-code", "0", *extra_args]
     kwargs = {"preexec_fn": (lambda: os.nice(nice))} if os.name == "posix" and nice else {}
-    process = popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=worker_environment(schedule_enabled=schedule_enabled),
+    process = popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**worker_environment(schedule_enabled=schedule_enabled), **(extra_env or {})},
                     cwd=str(settings.BASE_DIR), **kwargs)
     timeout = float(getattr(settings, "NFO_INGEST_TIMEOUT_HOURS", 5)) * 3600
     timer = threading.Timer(timeout, process.kill)

@@ -50,6 +50,26 @@ def in_window(now):
     return local >= WINDOW_OPENS or local < WINDOW_CLOSES
 
 
+DAYTIME_ENV = "NFO_INGEST_MANUAL_DAYTIME"
+
+
+def enabled_strategy_count():
+    from apps.strategies.models import StrategyInstance
+
+    return StrategyInstance.objects.filter(enabled=True).count()
+
+
+def daytime_manual_allowed():
+    """An operator run started with --daytime may use the gateway outside 16:30-08:30 IST only while nothing trades.
+
+    Checked before every spot request, so enabling a strategy mid-run stops the run at its next request.
+    """
+    import os
+
+    return (os.environ.get(DAYTIME_ENV) == "1" and bool(getattr(settings, "NFO_INGEST_ALLOW_DAYTIME_MANUAL", False))
+            and enabled_strategy_count() == 0)
+
+
 def build_history_payload(underlying, session_date):
     """Exactly what nfo_pipeline asks IBKR for: 1 min TRADES bars, useRTH=0, 1 D ending midnight IST after the session."""
     conid, symbol = INDEXES[underlying]
@@ -175,7 +195,7 @@ def _client_for(session):
 def fetch_spot_bars(body, *, now=None, gate=None, client_factory=_client_for, session_resolver=resolve_session):
     now = now or datetime.now(UTC)
     underlying, session_date, run_id, attempt = validate_request(body, now)
-    if not in_window(now):
+    if not in_window(now) and not daytime_manual_allowed():
         raise SpotError("OUTSIDE_WINDOW", "Spot requests are only allowed 16:30-08:30 IST (the strategy trades 09:00-16:00 IST)", status=403)
     gate = gate or SpotGate()
     timeout = float(getattr(settings, "NFO_SPOT_COMMAND_TIMEOUT_SECONDS", 45))
