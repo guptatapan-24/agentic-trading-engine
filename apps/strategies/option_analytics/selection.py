@@ -118,7 +118,7 @@ class SelectionConfig:
             extreme_event_risk=float(parameters.get("rps_selection_extreme_event_risk", defaults.extreme_event_risk)),
             event_risk_hard_limit=float(parameters.get("rps_selection_event_risk_hard_limit", defaults.event_risk_hard_limit)),
             event_pir_exception=float(parameters.get("rps_selection_event_pir_exception", defaults.event_pir_exception)),
-            min_net_ev=float(parameters.get("rps_selection_min_net_ev", defaults.min_net_ev)),
+            min_net_ev=_net_ev_floor(parameters, defaults.min_net_ev),
             min_ev_materiality=_supplied_percent(parameters, "rps_selection_min_ev_materiality", defaults.min_ev_materiality),
             max_absolute_loss=float(parameters.get("rps_selection_max_absolute_loss", defaults.max_absolute_loss)),
             max_capital_risk=_supplied_percent(parameters, "rps_selection_max_capital_risk", defaults.max_capital_risk),
@@ -172,6 +172,20 @@ def _entry_signal_breach_tolerance(parameters: dict[str, Any], fallback: float) 
     # The tighter of the two sides, so neither side can be breached beyond what
     # the operator allowed for it.
     return min(_fraction(value) for value in tolerances)
+
+
+def _net_ev_floor(parameters: dict[str, Any], fallback: float) -> float:
+    """GATE_EV's floor on net expected P&L (in account currency).
+
+    `select_strategy` already keeps only candidates whose net expected P&L
+    exceeds the operator's `rps_tqs_min_net_pnl`; GATE_EV now reads the same
+    number so the two cannot disagree (with both at the default 0 nothing
+    changes). The explicit `rps_selection_min_net_ev` still wins when supplied."""
+    for key in ("rps_selection_min_net_ev", "rps_tqs_min_net_pnl"):
+        supplied = parameters.get(key)
+        if supplied not in (None, ""):
+            return float(supplied)
+    return fallback
 
 
 def _fraction(value) -> float:

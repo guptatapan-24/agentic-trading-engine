@@ -140,13 +140,13 @@ def _validate_presets(presets):
         for key, requirement, check in RULES:
             if key not in resolved or not check(resolved[key]):
                 errors.append(f"{name}: {key} {requirement} (found {resolved.get(key, 'nothing')!r})")
-    errors.extend(_validate_definition_overrides(presets.get("definition_overrides", {}), set(base), overridden))
+    errors.extend(_validate_definition_overrides(presets.get("definition_overrides", {}), base, overridden))
     if errors:
         raise RiskProfileConfigError("Invalid risk profile presets: " + "; ".join(errors))
     return presets
 
 
-def _validate_definition_overrides(overrides, base_keys, profile_keys):
+def _validate_definition_overrides(overrides, base_values, profile_keys):
     """Per-definition values layered over base + profile (e.g. IRON_CONDOR only).
 
     An override may only replace a `base` key: the three profile values and their
@@ -166,10 +166,12 @@ def _validate_definition_overrides(overrides, base_keys, profile_keys):
         for key, value in values.items():
             if key in profile_keys:
                 errors.append(f"definition_overrides.{definition_key}.{key} is a profile value and cannot be overridden")
-            elif key not in base_keys:
+            elif key not in base_values:
                 errors.append(f"definition_overrides.{definition_key}.{key} is not a base parameter")
             elif key in BREACH_PROBABILITY_KEYS and not (_number(value) and 0 < value <= 1):
                 errors.append(f"definition_overrides.{definition_key}.{key} must be a fraction in (0, 1] (found {value!r})")
+            elif _number(base_values.get(key)) and not _number(value):
+                errors.append(f"definition_overrides.{definition_key}.{key} must be a number (found {value!r})")
     return errors
 
 

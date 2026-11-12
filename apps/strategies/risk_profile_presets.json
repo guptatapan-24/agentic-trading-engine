@@ -62,7 +62,8 @@
   "definition_overrides": {
     "IRON_CONDOR": {
       "rps_max_upper_breach_probability": 0.8,
-      "rps_max_lower_breach_probability": 0.8
+      "rps_max_lower_breach_probability": 0.8,
+      "rps_tqs_min_net_pnl": -1000
     }
   }
 }
