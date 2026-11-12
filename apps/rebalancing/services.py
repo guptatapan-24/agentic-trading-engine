@@ -260,7 +260,9 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             for instrument_id in instrument_ids
             if target_weights.get(instrument_id, D(0)) == 0
             and target_quantities.get(instrument_id, D(0)) == 0
-            and instrument_id not in current_rows
+            # A flat position row (e.g. an expired option) needs no trade and
+            # no price; only a held quantity makes the instrument actionable.
+            and D(str(getattr(current_rows.get(instrument_id), "quantity", 0) or 0)) == 0
             and D(
                 str(
                     target_snapshot.current_positions.get(

@@ -282,10 +282,15 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
         .order_by("priority", "strategy_instance_id")
     )
     latest = _latest_targets(allocations)
+    # A flat attributed row (quantity 0) is history, not exposure: a closed or
+    # expired leg keeps its row for P&L, but its contract may never quote again.
+    # Every use below sums quantities, so dropping it changes no number -- it
+    # only stops one dead contract's missing price from rejecting the snapshot
+    # for every strategy in the portfolio (MISSING_REFERENCE_PRICE).
     attributed = list(
-        StrategyAttributedPosition.objects.filter(portfolio=portfolio).select_related(
-            "strategy_instance", "instrument"
-        )
+        StrategyAttributedPosition.objects.filter(portfolio=portfolio)
+        .exclude(quantity=0)
+        .select_related("strategy_instance", "instrument")
     )
     positions = list(
         PortfolioPosition.objects.filter(portfolio=portfolio).select_related("instrument")

@@ -161,6 +161,53 @@ def add_target(instance, version, weight, when, suffix):
     )
 
 
+def _flat_dead_leg(portfolio, owner, symbol):
+    """A leg that was closed/expired: flat everywhere, and its quote is stale."""
+    dead = Instrument.objects.create(symbol=symbol, exchange="NSE", currency="INR")
+    InstrumentMarketState.objects.create(
+        instrument=dead,
+        status="STALE",
+        reference_price=244,
+        latest_event_at=timezone.now() - timedelta(days=3),
+        stale_after_seconds=60,
+    )
+    StrategyAttributedPosition.objects.create(
+        strategy_instance=owner, instrument=dead, portfolio=portfolio, quantity=0
+    )
+    PortfolioPosition.objects.create(portfolio=portfolio, instrument=dead, quantity=0)
+    return dead
+
+
+def test_a_flat_leg_with_no_quote_does_not_reject_the_portfolio_snapshot():
+    portfolio = make_portfolio("flat-dead-leg", mode="PAPER")
+    instrument = make_instrument("LIVELEG")
+    owner, *_ = make_strategy(portfolio, instrument, "owner-of-dead-leg", weight="0.10")
+    dead = _flat_dead_leg(portfolio, owner, "NIFTY26N0924800CE")
+
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(
+        portfolio, "STRATEGY_TARGETS", "flat-dead-leg", target_snapshot=snapshot, automatic=True
+    )
+
+    assert snapshot.status == "READY", snapshot.rejected_targets
+    assert str(dead.pk) not in snapshot.reference_prices
+    assert Decimal(snapshot.net_targets[str(instrument.pk)]) == Decimal("0.10")
+    assert str(dead.pk) not in run.snapshot["prices"]
+
+
+def test_a_held_leg_with_no_quote_still_rejects_the_snapshot():
+    portfolio = make_portfolio("held-dead-leg", mode="PAPER")
+    instrument = make_instrument("LIVELEG2")
+    owner, *_ = make_strategy(portfolio, instrument, "owner-of-held-leg", weight="0.10")
+    dead = _flat_dead_leg(portfolio, owner, "NIFTY26N0924850CE")
+    StrategyAttributedPosition.objects.filter(instrument=dead).update(quantity=65)
+
+    snapshot = build_portfolio_target_snapshot(portfolio)
+
+    assert snapshot.status == "REJECTED"
+    assert {"instrument_id": dead.pk, "reason": "MISSING_REFERENCE_PRICE"} in snapshot.rejected_targets
+
+
 def test_five_strategy_targets_for_one_bar_create_one_reproducible_snapshot():
     portfolio = make_portfolio("five", mode="PAPER")
     instrument = make_instrument("FIVE")
