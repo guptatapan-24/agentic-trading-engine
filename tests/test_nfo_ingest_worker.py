@@ -517,3 +517,48 @@ def test_main_maps_no_file_to_the_requested_exit_code(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "WARNING: none today" in out and "NFO_INGEST_SUMMARY" in out and '::{"outputs"' in out
     assert rn.main([]) == 10
+
+
+# =====================================================================================================
+# Weekend special sessions (Diwali Muhurat trading, 2026-11-08 was a Sunday)
+# =====================================================================================================
+
+def relay_like_spot(pipe):
+    """The Backend relay rejects every weekend date before contacting IBKR (apps/market_data/nfo_spot.py)."""
+    return FakeSpot(pipe, fail_on=D(8), error=sg.SpotUnavailable(
+        "NIFTY: INVALID_SESSION_DATE: session_date must be a finished weekday session within 14 days"))
+
+
+def test_the_november_8_muhurat_file_no_longer_blocks_the_weekday_sessions_after_it():
+    pipe = FakePipeline(latest=D(6), on_dropbox=[D(8), D(9), D(10), D(11)])
+    night = Clock(datetime(2026, 11, 11, 22, 0, tzinfo=IST))
+    out = execute(pipe, clock=night, config=gateway_cfg(), spot=relay_like_spot(pipe))
+    assert out["exit_code"] == 0 and pipe.ingested == ["2026-11-09", "2026-11-10"]   # nightly cap is 2
+    assert [item["session"] for item in out["skipped"]] == ["2026-11-08"]
+    assert "prefetch 2026-11-08" not in pipe.events and "Muhurat" in out["skipped"][0]["reason"]
+    assert "skipped weekend session(s) ['2026-11-08']" in out["message"]
+    # The next night continues from 11-09/10; the weekend file is behind the DB's latest and is never looked at again.
+    pipe.latest = D(10)
+    out = execute(pipe, clock=Clock(datetime(2026, 11, 12, 22, 0, tzinfo=IST)), config=gateway_cfg(), spot=relay_like_spot(pipe))
+    assert out["exit_code"] == 0 and pipe.ingested[-1] == "2026-11-11" and out["skipped"] == []
+
+
+def test_a_weekend_file_alone_waits_for_the_weekday_file_and_reports_the_skip():
+    pipe = FakePipeline(latest=D(6), on_dropbox=[D(8)])
+    out = execute(pipe, clock=Clock(datetime(2026, 11, 9, 22, 0, tzinfo=IST)), config=gateway_cfg(), spot=relay_like_spot(pipe),
+                  )
+    assert out["exit_code"] == 10 and pipe.ingested == [] and "2026-11-08" in out["message"]
+
+
+def test_weekday_spot_failures_still_stop_the_night():
+    pipe = FakePipeline(latest=D(6), on_dropbox=[D(9), D(10)])
+    out = execute(pipe, clock=Clock(datetime(2026, 11, 11, 22, 0, tzinfo=IST)), config=gateway_cfg(),
+                  spot=FakeSpot(pipe, fail_on=D(9), error=sg.SpotUnavailable("NIFTY: GATEWAY_UNAVAILABLE")))
+    assert (out["exit_code"], out["code"]) == (20, "spot_unavailable") and pipe.ingested == [] and out["skipped"] == []
+
+
+def test_a_manual_run_for_a_weekend_session_is_refused_with_a_clear_reason():
+    pipe = FakePipeline(latest=D(6), on_dropbox=[D(8)])
+    out = execute(pipe, clock=Clock(datetime(2026, 11, 11, 22, 0, tzinfo=IST)), config=gateway_cfg(), spot=relay_like_spot(pipe),
+                  session="2026-11-08")
+    assert (out["exit_code"], out["code"]) == (30, "weekend_session") and pipe.ingested == [] and pipe.acquire_args == []

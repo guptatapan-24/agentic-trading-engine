@@ -31,7 +31,7 @@ MAX_ATTEMPTS = 3
 NO_RETRY_EXIT_CODES = {30, 40, 50}
 SUMMARY_PREFIX = "NFO_INGEST_SUMMARY "
 AUDIT_FIELDS = ("status", "exit_code", "code", "message", "sessions", "failed", "not_attempted", "spot_requests", "seconds",
-                "latest_db_before", "weekdays_without_data")
+                "latest_db_before", "weekdays_without_data", "skipped")
 
 
 def run_date_for(now: datetime) -> date | None:
@@ -140,6 +140,10 @@ class RunState:
         token = uuid.uuid4().hex
         return token if self._client().set(f"{self.prefix}lock", token, nx=True, px=int(lease_seconds * 1000)) else None
 
+    def is_running(self):
+        """True while any ingestion run (scheduled or manual) holds the lock."""
+        return bool(self._client().exists(f"{self.prefix}lock"))
+
     def release(self, token):
         # The hosted Redis user may not run scripts (EVAL is refused), so compare and delete with two
         # plain commands. The gap between them is harmless: only one scheduler process takes this lock.
@@ -163,6 +167,24 @@ def record_run(day, attempt, summary):
         )
     except Exception:  # noqa: BLE001
         logger.warning("nfo_ingest stage=audit_failed run_date=%s", day)
+
+
+def record_manual_run(summary, *, requested_session=None, catch_up=False, dry_run=False):
+    """Record an operator-started run like a scheduled one, marked manual. Never raises."""
+    try:
+        import uuid
+
+        from apps.audit.models import AuditEvent
+
+        run_date = datetime.now(IST).date()
+        AuditEvent.objects.create(
+            idempotency_key=f"nfo-ingest-manual:{uuid.uuid4().hex}", event_type="NFO_INGEST_RUN", actor="operator",
+            aggregate_type="nfo_ingestion", aggregate_id=str(requested_session or run_date),
+            data={**{k: summary.get(k) for k in AUDIT_FIELDS}, "run_date": str(run_date), "attempt": None, "manual": True,
+                  "requested_session": requested_session, "catch_up": catch_up, "dry_run": dry_run},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("nfo_ingest stage=manual_audit_failed")
 
 
 class Scheduler:

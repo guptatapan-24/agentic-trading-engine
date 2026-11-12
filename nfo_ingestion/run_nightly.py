@@ -195,7 +195,7 @@ def run(cfg: Config, pipe, args, *, clock=lambda: datetime.now(IST), sleep=time.
     """Returns the summary dict (always has `exit_code`). Never raises for pipeline failures."""
     service = pipe.service
     summary = {"status": "RUNNING", "exit_code": EXIT_OK, "code": None, "message": "", "floor": None, "spot_source": cfg.spot_source,
-               "latest_db_before": None, "weekdays_without_data": [], "sessions": [], "failed": None, "not_attempted": [],
+               "latest_db_before": None, "weekdays_without_data": [], "sessions": [], "failed": None, "not_attempted": [], "skipped": [],
                "dry_run": args.dry_run, "spot_requests": 0}
     started = clock()
     holder = {}
@@ -302,12 +302,18 @@ def _run(cfg, pipe, args, summary, started, clock, sleep, probe, log, spot_facto
             candidates = [floor] if floor in known else []
             if not candidates:
                 raise Stop(EXIT_INFRA, "no_data", f"Session {floor} is not available locally or on Dropbox.")
+            if floor.weekday() >= 5:
+                raise Stop(EXIT_DATA, "weekend_session", f"{floor} is a weekend special session (e.g. Diwali Muhurat trading). "
+                           "The spot source only serves weekday sessions, so it cannot be ingested. Nothing was downloaded or written.")
+        else:
+            candidates = _skip_weekend_sessions(candidates, summary, log)
         if candidates:
             break
         remaining = (deadline - clock()).total_seconds()
         if remaining <= 0:
+            skipped = f" Skipped weekend session(s) {[item['session'] for item in summary['skipped']]}." if summary["skipped"] else ""
             raise Stop(EXIT_NO_FILE, "no_new_file",
-                       f"No new session file by {cfg.deadline:%H:%M} IST (exchange holiday or late upload). The next run picks it up.")
+                       f"No new session file by {cfg.deadline:%H:%M} IST (exchange holiday or late upload). The next run picks it up.{skipped}")
         log(f"no new file yet; checking again in {cfg.poll_minutes:g} min (deadline {deadline:%Y-%m-%d %H:%M} IST)")
         sleep(min(cfg.poll_minutes * 60, remaining))
 
@@ -367,6 +373,28 @@ def _run(cfg, pipe, args, summary, started, clock, sleep, probe, log, spot_facto
         summary["not_attempted"].remove(str(d))
         log(f"{d}: verified, {verified['rows']:,} rows")
     summary["message"] = f"ingested {len(sessions)} session(s)"
+    if summary["skipped"]:
+        summary["message"] += f"; skipped weekend session(s) {[item['session'] for item in summary['skipped']]}"
+
+
+WEEKEND_SKIP_REASON = ("weekend special session (e.g. Diwali Muhurat trading): the spot source only serves weekday sessions, "
+                       "so it is skipped and the later weekday sessions are ingested")
+
+
+def _skip_weekend_sessions(candidates, summary, log):
+    """Drop weekend-dated session files from a scheduled run, recording why.
+
+    The provider publishes a file for NSE's rare weekend sessions (Diwali Muhurat trading). The Backend's spot access
+    rejects every weekend date, and a one-hour session could not pass the spot bar-count check anyway, so such a file
+    used to stop the night at the first step and block every weekday session after it, night after night. Weekday
+    sessions are never skipped: their failures still stop the run as before.
+    """
+    recorded = {item["session"] for item in summary["skipped"]}
+    for day in candidates:
+        if day.weekday() >= 5 and str(day) not in recorded:
+            summary["skipped"].append({"session": str(day), "reason": WEEKEND_SKIP_REASON})
+            log(f"SKIP {day}: {WEEKEND_SKIP_REASON}")
+    return [day for day in candidates if day.weekday() < 5]
 
 
 def _download(cfg, pipe, acquirer, service, sleep, log, session, known):

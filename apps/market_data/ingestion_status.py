@@ -97,18 +97,44 @@ def last_run():
         data = event.data or {}
         return {"run_date": data.get("run_date"), "attempt": data.get("attempt"), "status": data.get("status"), "exit_code": data.get("exit_code"),
                 "code": data.get("code"), "message": str(data.get("message") or "")[:300], "sessions": [s.get("session") for s in data.get("sessions") or []],
-                "failed": data.get("failed"), "at": event.created_at.isoformat()}
+                "failed": data.get("failed"), "skipped": [s.get("session") for s in data.get("skipped") or []],
+                "manual": bool(data.get("manual")), "dry_run": bool(data.get("dry_run")), "at": event.created_at.isoformat()}
     except Exception:  # noqa: BLE001 - the status endpoint must work even if this table cannot be read
         return None
 
 
-def ingestion_status(now=None, reader=read_ledger):
+def missing_sessions(latest, expected, holidays=()):
+    """Weekdays after the latest ingested session up to the expected one (holidays excluded): what is behind."""
+    if latest is None:
+        return []
+    days, day = [], latest + timedelta(days=1)
+    while day <= expected:
+        if day.weekday() < 5 and day not in holidays:
+            days.append(day.isoformat())
+        day += timedelta(days=1)
+    return days
+
+
+def manual_controls(now):
+    """What the panel's manual buttons need: is a run active, is the run window open. Never raises."""
+    from .ingestion_control import run_active, window_open
+
+    try:
+        open_now = window_open(now)
+    except Exception:  # noqa: BLE001
+        open_now = None
+    return {"run_active": run_active(), "window_open": open_now, "window": "16:30-08:30 IST"}
+
+
+def ingestion_status(now=None, reader=read_ledger, controls=manual_controls):
     now = now or timezone.now()
     url = getattr(settings, "REMOTE_FEATURE_DB_URL", "") or ""
-    expected = expected_session(now, configured_holidays())
+    holidays = configured_holidays()
+    expected = expected_session(now, holidays)
     base = {"configured": bool(url), "available": False, "state": "UNAVAILABLE", "message": "",
             "expected_session": expected.isoformat(), "latest_session": None, "latest_completed_at": None,
-            "latest_rows": None, "latest_source": None, "failure": None, "recent": [], "last_run": last_run(), "checked_at": now.isoformat()}
+            "latest_rows": None, "latest_source": None, "failure": None, "recent": [], "last_run": last_run(),
+            "missing_sessions": [], "manual": controls(now), "checked_at": now.isoformat()}
     if not url:
         base["message"] = "No remote database is configured (REMOTE_FEATURE_DB_URL), so ingestion status cannot be read."
         return base
@@ -128,7 +154,7 @@ def ingestion_status(now=None, reader=read_ledger):
         return base
     session, rows, completed, source = latest
     base.update(latest_session=_iso(session), latest_rows=int(rows or 0), latest_completed_at=_iso(completed),
-                latest_source=source)
+                latest_source=source, missing_sessions=missing_sessions(session, expected, holidays))
     newer_failure = next((row for row in recent if row[1] in FAILED_STATES and row[0] > session), None)
     if newer_failure:
         base["failure"] = {"session": _iso(newer_failure[0]), "state": newer_failure[1],

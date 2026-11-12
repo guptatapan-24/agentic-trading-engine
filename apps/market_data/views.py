@@ -38,6 +38,35 @@ def ingestion_status(request):
     return response(read_status())
 
 
+def ingestion_run(request):
+    """Start an operator NFO ingestion run (for when the nightly run fell behind). See ingestion_control."""
+    if request.method != "POST":
+        return response(status=405, error={"code": "METHOD_NOT_ALLOWED", "message": "POST required", "details": {}})
+    if not request.headers.get("Idempotency-Key"):
+        return response(status=400, error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key header is required", "details": {}})
+    throttled = throttle_response(request, "nfo-ingestion-run", limit=6,
+                                  window_seconds=settings.EXPENSIVE_OPERATION_THROTTLE_WINDOW_SECONDS)
+    if throttled:
+        return throttled
+    from .ingestion_control import ManualRunRefused, start_manual_run
+    idempotency_key = f"nfo-ingest-manual-start:{request.headers['Idempotency-Key']}"[:128]
+    if AuditEvent.objects.filter(idempotency_key=idempotency_key).exists():
+        return response(status=409, error={"code": "DUPLICATE_REQUEST", "message": "This request was already submitted", "details": {}})
+    try:
+        payload = json.loads(request.body or b"{}")
+        result = start_manual_run(session=payload.get("session") or None, dry_run=bool(payload.get("dry_run")))
+    except ValueError:
+        return response(status=400, error={"code": "INVALID_JSON", "message": "Body must be JSON", "details": {}})
+    except ManualRunRefused as exc:
+        return response(status=exc.status, error={"code": exc.code, "message": str(exc), "details": {}})
+    AuditEvent.objects.create(
+        event_type="NFO_INGEST_MANUAL_STARTED", actor=_actor(request), aggregate_type="nfo_ingestion",
+        aggregate_id=str(result["session"] or "catch-up"), data={k: result[k] for k in ("session", "mode", "dry_run")},
+        idempotency_key=idempotency_key,
+    )
+    return response(result, status=202)
+
+
 def _mapping_row(item):
     return {"id":item.pk,"instrument_id":item.instrument_id,"symbol":item.instrument.symbol,
         "conid":getattr(getattr(item.instrument,"broker_contract",None),"conid",None),"provider":item.provider,
