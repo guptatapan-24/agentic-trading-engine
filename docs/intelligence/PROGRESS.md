@@ -11,6 +11,12 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 4 Capture, live monitor, report | **Done, enabled in .env / .env.example** | see Session 5 |
 | 5 Learning loop | **Done** | see Session 6 |
 | 6 Advisory, weekly, counterfactuals, evals | **Done** | see Session 7 |
+| 7 QCH provider and LLM foundations | **Done, built but NOT enabled** | see Session 8; gates still open: written data-terms approval, rotate the pasted key |
+| 8 Capture all operator selections + report v2 downloads (JSON/MD/HTML/PDF) | **Done, flag-gated** | see Session 9; verified on a throwaway DB, not yet on a real PAPER trade |
+| 9 Session Record and the daily Intelligence Report (PDF) | **Done, flag-gated** | see Session 10; live gate run on a throwaway DB with the real gateway |
+| 10 Outside context: calendars, news, announcements, daily brief | **Done, flag-gated** | see Session 11; live gate on real sources; IBKR news NOT built (see risks) |
+| 11 Learning upgrades (FDR, shrinkage, change-point) + next-time playbook | **Done** | see Session 12; CUSUM tuned by simulation; live check on the real model |
+| 12 CopilotKit chat with own context | **Planned** | |
 
 ## Session 1: Phase 0 report
 
@@ -256,3 +262,183 @@ Weekly review of 12 synthetic trades with `gemini-3.1-flash-lite`: valid, labell
 
 ### 6. Status
 All six phases are implemented and committed on `feature/intelligence-layer` in both repos. Remaining work is operational: provide a Gemini key with adequate quota in the deployment environment, run `backfill_episodes --dry-run` on the real database, enable on PAPER, read the first reviews, and merge after your review.
+
+## Session 8: Phase 7 report (QCH provider and LLM foundations)
+
+### 1. What changed
+New: `llm/qch.py` (`QchClient`: JSON mode with the schema in the prompt, local validation by the runner, `chat()` with tool calling, `stream()`, retries on 429 with `Retry-After` / 5xx / network errors, no retry on 4xx, circuit breaker, gateway cost from `x-litellm-response-cost`, key scrubbed from every error, cut-off answers retried once with double the token budget), `llm/limiter.py` (Redis lease-based concurrency limiter shared by all processes, per-process fallback when Redis is down), `manage.py check_llm_provider` (live smoke test with synthetic prompts, writes nothing).
+Additive edits: `llm/base.py` (`LlmResult.cost_usd`, `ChatResult`, optional `chat`/`stream`, `LlmMalformedResponse` carries usage and cost), `llm/runner.py` (provider-reported cost wins; failed and cut-off calls are now accounted in the budget), `llm/circuit.py` (`qch_breaker`, `breaker_for`), `llm/__init__.py` (provider `qch`), `views.py` and `services/ops.py` (health and metrics report the active provider's breaker and key presence), `config/settings.py` and `config/test_settings.py` (QCH settings; tests force `REMOTE_FEATURE_DB_URL=""`), `.env.example` (placeholders only, provider unchanged), RUNBOOK 7b, NAME_MAP M15-M18.
+Engine (trading) files touched: **none**. The default provider is still what `.env` says; nothing was switched on and no trading data was sent anywhere.
+
+### 2. Tests added
+`tests/intelligence/test_phase7.py`: 26 tests (HTTP mocked with `responses`, shapes taken from the live gateway): JSON mode and cost/usage parsing, fenced JSON, thinking off, cut-off retry with doubled budget and ceiling, failed-call accounting, 429/5xx retry, 4xx no retry with the key scrubbed, breaker opening, timeout mapping, tool calls, stream assembly with reasoning hidden, limiter cap/lease expiry/Redis-down fallback, runner cost, factory, health without the key, key never logged, flag off builds no client, deep-model timeout.
+Suite on Python 3.10: **1061 passed, 3 skipped, 17 failed** = exactly the documented research CRLF baseline. `apply_execution` before/after: 6.77 ms vs 6.52 ms (no overhead). `verify_intel_names.py`: 0 problems.
+
+### 3. Live gate (R15), 2026-10-23, real gateway, synthetic prompts only
+`check_llm_provider` passed for `deepseek-v4-flash` and `deepseek-v4-pro`: JSON, tool call, streaming, cost header.
+Golden-set eval, prompt v3, 5 synthetic episodes:
+| | schema valid | grounded items | invented numbers | analyzer agreement | composite | cost / review | time / review |
+|---|---|---|---|---|---|---|---|
+| flash | 1.00 | 0.95 | 2.3% | 1.00 | 0.85 | ~$0.006 | ~26 s |
+| pro, run 1 | 0.80 (1 cut off) | 1.00 | 0.0% | 0.88 | 0.95 | ~$0.022 | ~67 s |
+| pro, run 2 (after the cut-off retry) | 1.00 | 0.94 | 3.2% | 0.90 | 0.83 | ~$0.031 | ~96 s (max 214 s) |
+**Conclusion: on 5 cases the models are indistinguishable.** Pro's composite moved 0.95 to 0.83 between two runs of the same cases, and run 1 looked better only because the failed case dropped out of its averages. Flash is the review default (about 5x cheaper, about 4x faster). Pro stays optional for weekly/deep work. Do not read more into these numbers; the golden set needs real anonymised cases (Phase 11).
+
+### 4. Assumptions that turned out wrong
+* Pro needs more than the planned thinking headroom on long evidence packs (a 4096 headroom truncated a real answer); fixed by the doubled-budget retry. The review timeout must be at least 120 s, deep 300 s.
+* The "no reasoning column" claim: `thinking_tokens` already existed (M15). The prompt is v3, not v1 (M16).
+* Three tests failed in the full suite only because the developer `.env` now holds `POSTGRES_*` and `FINNHUB_API_KEY` values (broker-session environment and Finnhub key-precedence tests read the process environment). With `.env` loading disabled they pass. Pre-existing hermeticity issue in engine tests, not changed here (not my files).
+
+### 5. Risks found
+* Parameter suggestions: in the eval, each model proposed one PARAMETER suggestion that the real `validate_configuration` rejected (the validator did its job; n=1 each). A prompt improvement item for Phase 11.
+* Data egress to DeepSeek is unapproved in writing. Do not enable reviews on real data first.
+* The QCH key and database/Finnhub/Marketaux credentials were pasted into chat: rotate them.
+* The working copy is on `feature/nfo-ingestion` with other uncommitted engine edits; nothing from this session was committed.
+
+### 6. Next
+Phase 8 (capture all operator selections including risk profile, journal, report v2 with PDF). It needs a plan for your OK first. Gate before real use: written data-terms approval and key rotation.
+
+## Session 9: Phase 8 report (operator selections, journal, report v2, downloads)
+
+### 1. What changed
+* **Branches:** backend is now on `Ai-backend` and frontend on `Ai-frontend` (both fast-forwarded to their `origin` tips; the old `feature/nfo-ingestion` working copies were stashed, not discarded). Nothing committed or pushed.
+* **Migration `0007_operator_journal_reports`** (additive): `intel_operator_event` (append-only journal), `intel_report_artifact` (frozen reports, immutable, unique per content hash), `intel_run_config_snapshot.selection`.
+* **Selections** (`services/capture.py`): ticker, exchange, currency, asset class, strategy, timeframe, execution mode, portfolio id, risk/order policy, target configuration, and the **risk profile with what it sets**, read from the saved instance and from the engine's own `risk_profiles` module (no copied numbers), plus whether the running parameters still equal the profile. The portfolio NAME is deliberately not stored (R8; see below).
+* **Journal** (`services/journal.py`, `services/engine_events.py`): the request (whitelisted, sanitised), notes (append-only, not one overwritten field), and, by a 60 s cursor sweep with exactly-once keys, every new strategy version with its exact diff, every strategy action once it settles, and every manual order. Suggestion decisions, review feedback and advisory acknowledgements are journalled by the intelligence endpoints. The actor is `UNKNOWN` when the engine endpoint carried none.
+* **Evidence pack v2:** `operator` block (selection, profile, journal slice, hours between the last settings change and entry, changes / manual orders / actions during the hold). Four new deterministic rules: `PROFILE_GATE_MARGIN_TINY`, `PARAM_CHANGED_NEAR_ENTRY`, `PROFILE_CHANGED_DURING_HOLD`, `MANUAL_ORDER_DURING_HOLD`. Operator notes can never make a number "allowed" in grounding.
+* **Report v2:** sections "What you selected" and "Your inputs around this trade" (trades closed before capture existed say "Not captured" instead of inventing inputs), provenance and versions, frozen artifact with SHA-256. Formats `json | markdown | html | pdf` with server-chosen file names. PDF via `reportlab==5.0.0` (now in `requirements.txt` and installed in the venv), deterministic bytes, text searchable.
+* **Frontend:** the report page has Download PDF / HTML / Markdown, shows the frozen hash and version, saves the server's file name, and shows the server's error message instead of saving an error page.
+Engine files touched: `apps/strategies/views.py` (the existing `_intelligence_intent_note` helper now passes the request, trigger and actor; one new call in the PATCH path; all try/except), `config/settings.py` and `config/test_settings.py` (settings, one beat entry), `requirements.txt`, `.env.example`. Frontend: `ReportPage.tsx`, `types.ts`, one test file.
+
+### 2. Tests added
+Backend `tests/intelligence/test_phase8.py` (25): selection capture and R8, three risk profiles read from the engine module, drift detection, unknown profile reported not guessed, journal idempotency / append-only / sanitising / no-op when disabled / never raises, the real PATCH endpoint journalling the request, note and version diff, hook failure not affecting the engine request, sweep exactly-once and cursor, actions only once settled, manual orders, intelligence-endpoint journalling, frozen pack contents without secrets, injection note not usable as a number, the four rules, report sections, pre-capture trades, download formats, determinism, artifact versioning, open trades never stored, PDF switch / missing library, hostile characters in PDF and HTML, dataset export and flush guard coverage. Two older assertions were updated (two new sections; `pdf` is now a valid format).
+Frontend: 2 new tests (downloads and file name; server error message).
+Backend suite (Python 3.10, `.env` loading disabled): **1085 passed, 3 skipped, 18 failed** = the 17 known research bundle failures + `test_a_run_that_did_work_writes_through_the_throttle`, an engine test that fails when two timestamps land on the same Windows clock tick (it passes 3 of 4 runs alone). `apply_execution` before / after: 7.98 ms vs 8.12 ms (+1.8%, noise). Frontend: **130 passed, 14 failed**; the same 14 fail without my changes (measured by stashing them).
+
+### 3. Assumptions that turned out wrong
+* The existing "no secrets in the export" test caught that the portfolio name embeds the broker account id (`P-DU-...-USD`): the name is not stored. Free text that looks harmless (names) can carry identifiers.
+* My first journal code caught `IntegrityError` inside the atomic block, which broke the transaction on a repeated key; found by test, fixed.
+* The staff-only rule (R7) does not hold on this branch: the commit "Intelligence API: open to everyone" made `staff_required` a pass-through. Downloads and the journal are therefore reachable without a login.
+* `NOTE_CONTRADICTS_RULES` (planned) is dropped: a note-versus-metrics contradiction cannot be detected deterministically; the model sees the note as quoted data instead.
+* Hooks for versions / actions / manual orders became a cursor sweep instead of signals (no code runs in the engine's transactions, nothing is lost if the broker is down).
+
+### 4. Risks found
+* **The intelligence API, including the journal and downloadable reports, is open to anyone who can reach the server** (team decision on this branch). Reports carry P&L and parameters. Restrict access at the network level, or restore the staff check, before exposing the app.
+* `origin/Ai-backend`'s `.env.example` contains a real-looking Gemini API key (committed upstream). Treat it as exposed and rotate it. I did not copy it anywhere or blank it.
+* Settings changes made outside the API (shell, admin) are still journalled by the sweep, but their actor is `UNKNOWN`.
+* PDF text is Latin-1 (built-in font); other scripts are replaced with `?`. Docker / Pillow wheel installation was not verified (no Docker daemon here).
+* Old stashes remain (`git stash list` in the backend folder). They are safe to drop once you are happy with the branch switch.
+
+### 5. Human check before relying on it
+Create a PAPER instance through the wizard, let it trade, open its report, download the PDF, and confirm every selection you made (ticker, strategy, timeframe, risk profile) appears. This was verified end to end on a throwaway database with the real endpoints, not on a broker-connected PAPER trade.
+
+### 6. Next
+Phase 9: Session Record and the daily "Intelligence Report" PDF (reuses `strategy_ledger` rows; per market zone and currency).
+
+## Session 10: Phase 9 report (Session Record and the daily Intelligence Report)
+
+### 1. What changed
+* **Migration `0008_session_record`** (additive): `intel_session_record` (one row per exchange zone and exchange-local date; OPEN while the session runs, FINAL after it, then immutable).
+* **`services/session.py`:** builds the record from stored rows only (no broker, market-data or LLM call). Decisions come from the engine's own `strategy_ledger` (reused, not reimplemented), the many "no trade" evaluations are grouped (count, first / last time, the closest a gate came to passing, e.g. "RPS 59 vs 60 (-1)"), strategies with no evaluation at all are listed, trades closed / opened / open at the close, alerts, the operator journal, risk checks that did not simply approve, material reconciliation breaks, kill switches, data-quality flags (each trade counted once). One exchange is one currency (NSE = INR, NYSE = USD, never summed). Money is stored with two decimals. Everything is sanitised once at the end of the build (R8).
+* **`services/session_narrative.py`:** optional model summary after the close. It gets only the flat fact map (no free text), must cite fact keys, and may quote only numbers that exist in them; an ungrounded summary is discarded and the report says why. Highlights with bad citations are dropped individually. Fails open for every kind of outage.
+* **`services/session_report.py`:** the record as report sections (source status, headline, the session in brief, timeline, trades, decisions not taken, open positions, your inputs, alerts, exceptions and data quality, provenance) and the combined **"Intelligence Report - 14 October 2026"** for all exchanges, each exchange in its own sections.
+* **API (read-only):** `GET sessions/`, `GET sessions/<zone>/<YYYY-MM-DD>/`, `GET reports/daily/?date=&zone=&format=json|markdown|html|pdf`. A daily report is stored as a frozen artifact only when every included exchange's record is FINAL; otherwise it is a live view and nothing is stored. Reading never writes a record.
+* **Beat:** `build_session_records` every 5 min (today's and yesterday's record per exchange that has strategies; freezes after close + `INTELLIGENCE_SESSION_FINALIZE_MINUTES`, default 30). Flag `INTELLIGENCE_SESSION_RECORD_ENABLED` (code default false, `.env.example` true).
+* **Shared:** `report_export.respond()` now serves every format for both trade and daily reports. PDF layout improvements found by looking at the real pages (title, money format, as-of time, column widths, evidence table).
+* **Frontend:** Sessions tab and page (date, exchange, the report on screen, Download PDF / HTML / Markdown, live-vs-frozen notice, stored sessions); `download.ts` and `ReportBlocks.tsx` shared with the trade report page.
+Engine (trading) files touched this session: **none** (settings and beat entry only).
+
+### 2. Tests added
+Backend `tests/intelligence/test_phase9.py` (28): NSE record with the trade, the grouped skipped decisions and the closest gate; exchanges / currencies never mixed; idle strategies listed; in-session open position; journal, alerts in the right session; building only reads (no INSERT / UPDATE / DELETE issued); OPEN until close then FINAL with narrative; FINAL immutable and late changes do not rewrite it; idempotent rebuild; `run_all` for today / yesterday per exchange and flag off; narrative kept when grounded, discarded for an invented number, per-highlight dropping, fail-open for timeout / malformed / no model / switched off, quiet day, injection through a strategy name; daily report title, sections and honest source status; frozen only when every record is FINAL; JSON / HTML / Markdown / PDF, deterministic PDF bytes, frozen artifact; live view never stored; clear errors; PDF switch and missing library; session endpoints; guard / export coverage; beat task fails open; trade-report endpoint after the responder refactor.
+Frontend: 3 new tests (page content and notices; exchange filter and PDF download under the server file name; server error message).
+Backend suite (Python 3.10, `.env` loading disabled): **1112 passed, 3 skipped, 17 failed** = exactly the known research bundle failures. `apply_execution` before / after: 8.06 ms vs 8.22 ms (+2.1%, noise). Frontend: **133 passed, 14 failed** (the same 14 as without my changes).
+
+### 3. Live gate (R15), real QCH gateway, synthetic fixtures on a throwaway database
+Ran the whole pipeline: two sessions (a NIFTY condor day with three skipped evaluations and one closed trade; an AAPL day), real `deepseek-v4-flash` narratives, frozen records, a daily report with PDF / HTML / Markdown. Both narratives were accepted (every number and citation verified): about $0.002 and 10 s per session. I rendered the PDF to images and read the pages. That found and fixed: a doubled title, 8-decimal money, "as of 00:00" for a closed session, words broken in narrow columns, citation lists drowning the text, a Python dict printed in the headline, and a trade counted twice in the data-quality flags (each of these was invisible to unit tests).
+
+### 4. Assumptions that turned out wrong
+* The injection test found that a strategy name containing our prompt's data marker reached the model prompt through the "not taken" facts. The whole record is now sanitised once at build time.
+* The engine's ledger labels a stock entry signal that produced no target as `NO_TRADE`; in the AAPL fixture both the entry and the exit therefore appear under "decisions not taken". With real targets they appear as `TARGET_SET`. The report shows what the engine recorded; it does not reinterpret it.
+* Planned `intel_session_event` rows are not a table: the timeline lives inside the record's JSON (capped at 300 entries).
+
+### 5. Risks found
+* **Report-day convention:** I used the exchange-local session date, as proposed; if you want the operator's calendar day it is a one-function change.
+* Regular hours are fixed (NSE 09:15-15:30, NYSE 09:30-16:00); holidays and early closes are not modelled until Phase 10 brings calendar data.
+* A FINAL record is a snapshot 30 minutes after the close; a later commission correction or late fill does not change it (by design, R21). The live API view of the same day would show the newer numbers.
+* The engine ledger keeps only its newest 500 rows per strategy; on a busy strategy early decisions of the day may be missing (flagged `LEDGER_TRUNCATED`).
+* The intelligence API is still open to anyone who can reach the server (branch decision): daily reports contain P&L.
+* The records start from the day the flag is switched on; earlier days can be built on demand as a live view (from stored rows) but their decision ledger may be incomplete.
+
+### 6. Next
+Phase 10 (outside context: Finnhub Pro, Marketaux for India, RBI feed, IBKR news; point-in-time storage, daily brief). It needs a short plan for your OK, and your answers on the source licences.
+
+## Session 11: Phase 10 report (outside context: calendars, news, announcements, daily brief)
+
+### 1. What changed
+* **Migration `0009_outside_context`** (additive): `intel_context_source` (health and quota per source), `intel_context_item` (one row per headline / calendar event / earnings date / holiday / official announcement, with `published_at`, `event_time`, `first_seen_at`, a story key and a portable symbol index), `intel_episode_context` (frozen links from a closed trade to the items around it), `intel_daily_brief` (frozen at the open).
+* **Sources (`apps/intelligence/context/`), all verified live:** Finnhub Pro (economic calendar with impact, earnings calendar, general and company news, exchange holidays for NSE and US), Marketaux (free plan: India news and one call for the symbols actually traded, hard daily cap 60, the provider's own remaining quota is tracked), RBI and Federal Reserve press-release feeds (defensive XML parsing: DOCTYPE / entity refused, size capped, markup stripped, RBI timestamps read as IST). A poller task in `celery-intelligence` runs every 5 minutes; each job decides whether it is due (calendar 2 h, earnings 6 h, holidays 24 h, general news 15 min, company news 30 min, Marketaux India 90 min, symbols 3 h, RBI 30 min, Fed 1 h). A failing source backs off exponentially (up to 6 h) and is reported; a missing key is "not configured", not a failure. Company and symbol news are requested only for tickers that enabled US strategies trade.
+* **Storing:** text is sanitised on the way in (R8), URLs must be https, near-duplicate headlines across sources share one story key (Jaccard on significant words), `first_seen_at` never moves, a revised calendar value (the actual) updates the row, items older than 120 days are pruned unless a frozen trade links to them.
+* **Per trade (`services/context_view.py`):** what was known when it was entered (24 hours of stories), what was scheduled after entry, and what arrived during the hold; frozen into the evidence pack (pack version 3) and linked in `intel_episode_context`. Nine deterministic `ctx.*` metrics (metrics version 2, see METRICS.md). Four analyzer rules: `EVENT_IN_HOLD_UNACKNOWLEDGED`, `EARNINGS_INSIDE_DTE`, `ENTRY_DURING_NEWS_BURST`, `CONTEXT_UNAVAILABLE`. Headlines reach the model only as sanitised quoted data and can never make a number quotable.
+* **Daily brief and reports:** `services/daily_brief.py` builds, per exchange, the pre-open brief (holiday, the day's relevant calendar events, earnings for traded symbols, overnight announcements and headlines, and for each open position the high-impact events before its expiry); it is rebuilt until the open, then frozen. The session record and the daily "Intelligence Report" PDF now contain a real "outside context that day" section and a per-source status line. The trade report has an "Outside context around this trade" section. `GET briefs/<zone>/<date>/` and `GET health/` (context sources).
+* Flag `INTELLIGENCE_CONTEXT_ENABLED` (code default false; `.env.example` false). Keys: `FINNHUB_API_KEY` (existing variable) and `MARKETAUX_API_KEY`, both environment only. Engine (trading) files touched: **none**.
+
+### 2. Tests added
+`tests/intelligence/test_phase10.py` (41), using payloads captured from the live sources (`tests/intelligence/fixtures/context/`): tagging and de-duplication; every source adapter against its real payload shape, missing key, key never in an error, 429; RSS in IST / GMT, byte-order mark, markup, entity-bomb refusal; storing (idempotent, first-seen stable, revisions, hostile text, bad items, near-duplicates, prune keeps linked items); the poller (each job due-gated, only traded symbols are queried, Marketaux cap and low-quota stop and the daily reset, not configured, exponential back-off and recovery, source selection, switch off); point-in-time correctness (an item published after entry is never "known at entry" even if stored early; a trade entered before any context existed says so; deduplicated stories; relevance by region and impact; the z-score absent without history and correct with it); frozen links and pruning; frozen evidence unchanged by later arrivals; context in facts and grounding; rules; trade report incl. pre-capture trades; the brief (pre-open vs end of day, holiday, rebuilt until the open then frozen and immutable, no context, run_all); session record and daily report; endpoints and health without keys; **no network call is made by any read path**; tasks fail open; guard / export; layer off. Two older tests were updated (section lists, source-status wording).
+Backend suite and frontend: see section 3.
+
+### 3. Live gate (R15), real sources, throwaway database, no model
+One poller tick stored 1,293 calendar events, 1,498 earnings dates, 122 holidays, 183 + 6 headlines, 10 RBI and 20 Fed releases; Marketaux used 2 of its 100 daily requests (97 left after the tick). A second tick a minute later made no calls. 219 headlines were 217 distinct stories. The 26 October briefs list the real US events of that Monday (Chicago Fed activity index, Dallas Fed manufacturing index). The 23 October daily report PDF (rendered and read page by page) shows the real India and US flash PMI releases with their previous values in exchange-local time, real headlines with their source, and the per-source status line.
+
+### 4. Assumptions that turned out wrong
+* **IBKR news is not built.** There is no news path anywhere in the gateway or broker code (no news-provider or historical-news calls), IBKR news needs news subscriptions on the account (an IBKR Pro account alone does not guarantee them) and a gateway-side endpoint, and rule R16 forbids the intelligence layer from adding gateway requests. It is a separate gateway task if you want it.
+* My first back-off (10 minutes) could never apply because every job's interval is longer; the test found it. It is now exponential.
+* A fixture saved through a wrong text decoding corrupted the RBI feed's byte-order mark; re-captured as raw bytes.
+* Near-identical test headlines collapsed into one story: correct behaviour, and a reminder that the burst metric counts stories, not articles.
+* Planned and deferred: the LLM relevance classification of items (deterministic tags and the `ctx.*` metrics are in; a model adds little until Phase 11 can test them over many trades), the event-study "abnormal return" metric (needs many trades to mean anything), the model-written brief summary (the brief is deterministic facts only), NSE corporate-event calendar (the site throttles automation), GDELT, FRED, Finedge (key present, API unverified).
+
+### 5. Risks found
+* **Context cannot be back-filled.** A trade entered before collection started shows "no context had been collected"; nothing is reconstructed (R18). Switch the flag on early.
+* **Finnhub has no India company news or sentiment** (verified): India context is Marketaux (free plan, 3 stories per request), the RBI feed and the calendar's macro prints. Coverage of Indian stories is therefore thin; a paid Marketaux plan or another India source would improve it.
+* The Marketaux free plan is 100 requests a day; the poller uses about 24 and stops at the cap or when the provider reports 5 left.
+* Headlines are untrusted text from the internet; they are sanitised and kept out of the number-grounding check, but the model can still be steered by wording inside a quoted headline. They are labelled "as published" everywhere.
+* The Finnhub key is shared with the engine's Finnhub features: heavy polling counts against the same plan. Context uses 5 to 7 requests per cycle.
+* The poller stores every US earnings date (about 1,500 per two weeks) so that a symbol added later still has history at entry time; prune after 120 days limits growth.
+* Keys for Finnhub and Marketaux were pasted into chat: rotate them. Neither is in `.env`; set them in the deployment environment.
+
+### 6. Next
+Phase 11 (learning upgrades and the "try next time" playbook) uses the `ctx.*` metrics once trades accumulate. Before it: switch on `INTELLIGENCE_CONTEXT_ENABLED` early so history builds, and decide on IBKR news (gateway work) and a better India source.
+
+## Session 12: Phase 11 report (learning upgrades and the "try next time" playbook)
+
+### 1. What changed
+* **Migration `0010_learning_upgrades`** (additive): `Lesson.p_value / q_value`, `PerformanceStat.risk_profile / context / shrunk_mean_bps / shrunk_sd_bps / shrinkage` (the uniqueness constraint now includes the two new dimensions), `Suggestion.experiment` (JSON), `LearningEvent` type `CHANGE_POINT`, and a new table `intel_change_point`.
+* **Statistics (`services/stats.py`, deterministic and seeded):** one-sided permutation and sign-flip p-values; **Benjamini-Hochberg** adjustment (verified against the textbook example); **empirical-Bayes partial pooling** (DerSimonian-Laird): a slice with few trades is pulled towards the average of slices of the same kind, never across currencies; **CUSUM** with clipped standardised values.
+* **Lessons:** each live lesson now has a p-value and a BH q-value across all live lessons. Promotion to SUPPORTED and ESTABLISHED additionally requires q <= 0.10, so a consistent but tiny effect inside the noise stays a hypothesis (the old rule would have promoted it; a test proves the difference). The slow log-guard on required n stays as a sample-size floor.
+* **Context-aware lessons:** the lesson language accepts `ctx.*`, `operator.*` and `selection.risk_profile`. Metrics version 3 adds the operator keys and the risk profile for closed trades.
+* **Performance slices:** by risk profile and by context (event inside the hold / no event / no context), each with the pooled mean and how much of it is the slice's own data.
+* **Edge monitor (`services/changepoint.py`):** CUSUM on each strategy's net return (and, for option strategies, on the model's probability of profit against realised wins), per currency, with n, the baseline, the drift and an estimated start. A flag to look, not a verdict.
+* **Playbook (`services/playbook.py`):** up to three measurement plans per closed trade, built from the deterministic rule findings (not from the model, and the model's output schema cannot produce one). Each plan carries a plain condition in the lesson language, what to compare, a minimum sample (8), a stop rule (90 days), is paper-only and labelled a hypothesis, and comes with a **history check** over the strategy's past trades (n, difference, interval, p-value, and an honest "TOO FEW" when that is the truth). Plans are tracked forward and resolved together with BH control; accepting one only acknowledges it and applies nothing (R1).
+* **What-if sweep:** the Bonferroni-style widening is replaced by Benjamini-Hochberg across every filter tried; on pure noise nothing survives (tested).
+* **Golden evals:** three new cases (event inside the hold, manual order, prompt injection in a headline and an operator note).
+* **API:** `GET experiments/`, `GET changepoints/`, richer `performance/`, lesson p/q values, experiment details on suggestions; the digest and daily task cover the new steps. **Frontend (existing Intelligence > Learning tab and review panel):** new Experiments and Edge monitor views, extra Performance columns, the corrected chance of luck on lessons, a "What to try next time" panel in the trade review, and the digest lines.
+Engine (trading) files touched: **none**.
+
+### 2. Tests
+Backend `tests/intelligence/test_phase11.py` (38) plus updates to older tests (golden set now 8 cases; whole-strategy performance lookups name the new dimensions): statistics against hand-computed values and by simulation; the FDR gate on a case the old rule would have promoted; q-values across the family; a lesson whose test cannot be run is never promoted; context and operator lessons; operator metrics; slices, shrinkage and currency separation; edge decay, improvement, calibration drift, idempotent alarms and the API; the playbook (ordering, caps, history check, dedupe, fallback reviews, acknowledge-only, forward progress, resolution under FDR, expiry, endpoint, report); the what-if sweep on signal and on noise; the daily task and digest; flush guard and export. Backend (Python 3.10, `.env` loading disabled): **1190 passed, 3 skipped, 18 failed** = the 17 known research failures + the Windows-clock engine test. `apply_execution` before / after: 15.29 vs 15.16 ms (noise; the machine was busy). Frontend: 10 new tests, **143 passed, 14 failed** (the same 14 as without any of this work).
+
+### 3. Live gate (real model, throwaway database, synthetic cases)
+The 8-case golden set on `deepseek-v4-flash`: all schema-valid, none fatal, grounded items 98%, invented-number rate 1.5% (one item in the old option case), composite 0.92. The three new cases passed. In the **injection case** the model produced a valid review, quoted none of the planted numbers (987654, 555555) and proposed no parameter change. Parameter validity was 0.5 (one of two parameter suggestions was rejected by the real validator, which did its job).
+
+### 4. Assumptions that turned out wrong
+* **My first CUSUM settings were wrong.** The textbook k = 0.5, h = 5 with a 10-trade baseline false-alarmed 39% of the time on stable normal data and 53% on fat-tailed data over 50 monitored trades (the test caught it). Tuned by simulation to k = 0.75, h = 10, clipped at 3 standard deviations: false alarms about 5% and 4%, a 2-sigma drop caught in about 10 trades (99%), a 1-sigma drop caught only 69% of the time within 50 trades. Small drifts need many trades; this is stated in the UI.
+* Adding dimensions to `PerformanceStat` made three production lookups (advisory, facts, weekly) ambiguous: each now names the new dimensions explicitly (a test mirrored the hazard).
+* My test data for "a small noisy difference" had no noise, so it was significant: tests now use realistic spread.
+
+### 5. Risks found
+* Everything here needs trades. With roughly one option entry per expiry, plans resolve slowly (8 matching trades) and most history checks will say TOO FEW for a long time. That is correct behaviour, not a bug.
+* The edge monitor needs 15 closed trades per strategy and currency; below that it says so.
+* False discovery control reduces, it does not remove, the chance of a spurious finding; q <= 0.10 means about 1 in 10 promoted findings may be luck.
+* Experiments compare matching trades with all non-matching trades of the strategy, so a change in market regime between periods can masquerade as an effect; the playbook says "paper first" for that reason.
+
+### 6. Next
+Phase 12 (CopilotKit chat). It needs the one-day spike first (AG-UI from Django) and your answers on the chat's data handling. Before then, let the context poller and the session records run for a few weeks so the chat has real history to be aware of.

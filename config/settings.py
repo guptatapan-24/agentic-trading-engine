@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "apps.portfolio_construction",
     "apps.research",
     "apps.intelligence",
+    "apps.strategy_selection",
 ]
 
 MIDDLEWARE = [
@@ -558,12 +559,16 @@ EXECUTION_TASK_ROUTES = {
 INTELLIGENCE_TASK_ROUTES = {
     "apps.intelligence.tasks.*": {"queue": "intelligence"},
 }
+STRATEGY_SELECTION_TASK_ROUTES = {
+    "apps.strategy_selection.tasks.*": {"queue": "strategy_selection"},
+}
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
     **STRATEGY_EVALUATION_TASK_ROUTES,
     **REBALANCING_TASK_ROUTES,
     **EXECUTION_TASK_ROUTES,
     **INTELLIGENCE_TASK_ROUTES,
+    **STRATEGY_SELECTION_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -736,3 +741,27 @@ MARKETAUX_BASE_URL = os.getenv("MARKETAUX_BASE_URL", "https://api.marketaux.com/
 MARKETAUX_DAILY_CALL_CAP = int(os.getenv("MARKETAUX_DAILY_CALL_CAP", "60"))
 # Items older than this are deleted unless a frozen trade links to them.
 INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENTION_DAYS", "120"))
+
+
+# ---------------------------------------------------------------------------
+# Strategy Selection board (regime-first, SHADOW ONLY; see strategy_selection.md).
+# Read only over the engine, own queue and worker, never in the order path, not part of readiness.
+# Off by default: when off, nothing is scheduled and no option-chain snapshot is requested.
+# ---------------------------------------------------------------------------
+STRATEGY_SELECTION_ENABLED = os.getenv("STRATEGY_SELECTION_ENABLED", "false").lower() == "true"
+# Strikes per expiry in the board's chain snapshot (the engine uses option_strike_count, 21 by default).
+STRATEGY_SELECTION_CHAIN_STRIKES = int(os.getenv("STRATEGY_SELECTION_CHAIN_STRIKES", "21"))
+# Minimum seconds between two manual live evaluations of one portfolio.
+STRATEGY_SELECTION_MANUAL_MIN_SECONDS = int(os.getenv("STRATEGY_SELECTION_MANUAL_MIN_SECONDS", "60"))
+# Full board payloads and frozen inputs are kept this long; shadow candidate rows for the retention period.
+STRATEGY_SELECTION_PAYLOAD_DAYS = int(os.getenv("STRATEGY_SELECTION_PAYLOAD_DAYS", "30"))
+STRATEGY_SELECTION_RETENTION_DAYS = int(os.getenv("STRATEGY_SELECTION_RETENTION_DAYS", "180"))
+# Exchange holidays not (yet) in the intelligence calendar, comma-separated ISO dates (NSE: 10 Nov, 24 Nov 2026).
+STRATEGY_SELECTION_EXTRA_HOLIDAYS = [d.strip() for d in os.getenv(
+    "STRATEGY_SELECTION_EXTRA_HOLIDAYS", "2026-11-10,2026-11-24").split(",") if d.strip()]
+if STRATEGY_SELECTION_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "strategy-selection-tick": {"task": "apps.strategy_selection.tasks.scheduled_tick", "schedule": 300.0},
+        "strategy-selection-settle": {"task": "apps.strategy_selection.tasks.settle_shadow_outcomes", "schedule": 3600.0},
+        "strategy-selection-prune": {"task": "apps.strategy_selection.tasks.prune_selection_runs", "schedule": 86400.0},
+    })

@@ -1,4 +1,4 @@
-# Episode metrics catalogue (metrics_version 1)
+# Episode metrics catalogue (metrics_version 3)
 
 Source: `apps/intelligence/services/metrics.py`. Flat dotted keys, stored in `intel_episode_metrics.metrics`. Lessons and citations (Phases 3 and 5) may only use these keys. Bump `METRICS_VERSION` on any definition change; episodes built with an older version are recomputed by the next sweep or `backfill_episodes`. Everything is deterministic Python; no LLM is involved.
 
@@ -67,3 +67,31 @@ Not in v1 (needs data that is not stored historically): option MAE/MFE, live IV 
 ## Data-quality flags set in Phase 2
 
 PAPER_DELAYED_DATA, ATTRIBUTION_DRIFT_POSSIBLE (an order was RESIZED by risk), MISSING_REMOTE_FEATURES, OPTION_RISK_BYPASS (state of the settings when the episode was first built; flags are never dropped later), RECONCILIATION_BREAK_DURING_TRADE, MANUAL_INTERVENTION, PARTIAL_FILLS, OPTION_PATH_UNAVAILABLE, OPTION_SNAPSHOT_UNLINKED, MIXED_CURRENCY, and from the expiry sweeper: PNL_ESTIMATED_AT_EXPIRY, EXPIRY_SETTLEMENT_UNKNOWN, EXPIRED_BROKER_STILL_HOLDS.
+
+## Outside context (metrics_version 2, closed trades only)
+
+Source: `apps/intelligence/services/context_view.py`, from stored `intel_context_item` rows only (never a live call). Point in time (R18): "known at entry" uses only items published at or before the entry; calendar entries use their scheduled time. A trade entered before any context had been collected has `ctx.available = false` and none of the other keys (absent, never zero).
+
+| Key | Unit | Definition |
+|---|---|---|
+| ctx.available | bool | Whether any outside context had been stored when the trade was entered. |
+| ctx.event_in_hold | bool | A calendar event relevant to the exchange (home country at medium or high impact; for NSE also US high impact) fell inside the holding period. |
+| ctx.high_impact_events_in_hold | count | The same, high impact only. |
+| ctx.macro_release_in_hold | bool | One of those events was a macro release (CPI, PMI, GDP, payrolls ...). |
+| ctx.central_bank_in_hold | bool | A central-bank decision event, or an official central-bank announcement, fell inside the holding period. |
+| ctx.days_to_central_bank_at_entry | days | Time from entry to the next scheduled central-bank event (only when within 30 days). |
+| ctx.earnings_within_dte | bool | An earnings date for the traded symbol fell between entry and the end of the trade (the structure's expiry for options). |
+| ctx.news_count_24h_before_entry | count | Distinct stories (near-duplicates counted once) about the exchange's region or the traded symbol in the 24 hours before entry. |
+| ctx.news_burst_zscore | z | That count against the same scope's previous 30 days; absent until at least 10 days of history exist. |
+
+## Operator behaviour and risk profile (metrics_version 3, closed trades only)
+
+From the operator journal and the run-config snapshot of the strategy version in force at entry (Phase 8). Absent keys mean "not captured", never zero.
+
+| Key | Unit | Definition |
+|---|---|---|
+| selection.risk_profile | text | CONSERVATIVE / NEUTRAL / AGGRESSIVE, when the strategy was created with a risk profile. |
+| operator.hours_since_last_change_before_entry | hours | Time between the last settings change (new strategy version) and the entry, within 72 hours. |
+| operator.changes_during_hold | count | Settings changes while the trade was open. |
+| operator.manual_orders_during_hold | count | Manual orders on this instrument while the trade was open. |
+| operator.profile_changed_during_hold | bool | The risk profile changed while the trade was open. |

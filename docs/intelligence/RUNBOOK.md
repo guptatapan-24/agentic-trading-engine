@@ -86,6 +86,73 @@ prompt version that produced them.
 * Rotate the key by changing `GEMINI_API_KEY` in the deployment environment and restarting `celery-intelligence`. A key that was ever pasted into
   chat, a ticket or a commit should be treated as leaked.
 
+## 7b. QCH gateway (DeepSeek): network, data handling, switching
+
+* **Path:** the layer calls `QCH_BASE_URL` (a company LiteLLM proxy). Verified on 2026-10-23: the proxy forwards to `api.deepseek.com`, DeepSeek's
+  public hosted API. Anything in a prompt therefore leaves the company network and is processed by DeepSeek. What is sent is the same whitelist as in
+  section 7. **Do not enable it on LIVE or real PAPER trading data until the company has approved this data flow in writing** (CLAUDE.md R8 amendment).
+* **Switch on:** set `QCH_API_KEY` (secret, deployment environment only), `INTELLIGENCE_LLM_PROVIDER=qch`, `INTELLIGENCE_MODEL_REVIEW=deepseek-v4-flash`,
+  optional `INTELLIGENCE_MODEL_DEEP=deepseek-v4-pro`, `INTELLIGENCE_LLM_TIMEOUT_SECONDS=120`; restart `celery-intelligence` and the web workers.
+  Verify: `python manage.py check_llm_provider` (synthetic prompts, writes nothing, prints no key). **Switch off / back to Gemini:** change
+  `INTELLIGENCE_LLM_PROVIDER`; nothing else depends on it. Model ids are env-only.
+* **Reachability:** the host or container must reach the gateway URL over HTTPS (VPN/allow-list may be needed). An unreachable gateway shows up as LLM
+  status `ERROR`/`TIMEOUT`, an open circuit breaker (`GET health/`), and fallback reviews; trading is unaffected (R2).
+* **Cost:** each call's exact cost comes from the gateway header and is stored in `intel_llm_run_log.cost_usd`; failed or cut-off calls are accounted too.
+  Measured on 5 synthetic golden reviews (2026-10-23): flash about $0.006 and 26 s per review, pro about $0.03 and 96 s (up to 214 s). Thinking tokens
+  are billed inside the completion; `QCH_THINKING=disabled` turns thinking off (cheaper and faster, not yet evaluated for review quality).
+* **Limits:** the gateway owner stated there is no rate limit. We still cap concurrent calls (`INTELLIGENCE_LLM_MAX_CONCURRENCY`, shared through Redis;
+  falls back to per-process if Redis is down) and honour 429/`Retry-After` if one ever appears. `json_schema` strict mode is refused by the gateway, so
+  every answer is validated locally; an answer cut off by the token limit is retried once with double the budget (`QCH_MAX_TOKENS_CEILING`).
+* **Rotate the key:** change `QCH_API_KEY` and restart. The key shown in a chat or ticket must be treated as leaked.
+
+## 7c. Operator journal and downloadable reports (Phase 8)
+
+* **What is recorded:** the create / change / enable request (whitelisted fields only; no secrets), every operator note (append-only), every new strategy
+  version with its exact parameter / risk-profile / timeframe diff, strategy actions (enable, pause, flatten), manual orders, suggestion decisions, review
+  feedback and advisory acknowledgements. Table `intel_operator_event`; the actor is `UNKNOWN` when the engine endpoint had no identity. It is not a click logger.
+* **Sweep:** `sweep_operator_events` runs every 60 s in `celery-intelligence`. If events seem missing, check the worker, then the `intel_cursor` rows named
+  `journal_*`. Re-running is safe: every engine row has one idempotency key.
+* **Reports:** `GET /api/v1/intelligence/episodes/<id>/report/?format=json|markdown|html|pdf`. A closed trade's report is stored once (`intel_report_artifact`, with its
+  SHA-256 shown in the PDF footer); a changed report (for example after a suggestion decision) becomes a new row and the old one is never edited. An open trade gives a
+  live view that is not stored. `INTELLIGENCE_REPORT_PDF_ENABLED=false` answers 501 `REPORT_PDF_DISABLED`; a missing `reportlab` answers 501
+  `REPORT_PDF_UNAVAILABLE`; the other formats keep working.
+* **Access:** on `Ai-backend` the intelligence API is open to anyone who can reach the server (no login). Reports contain P&L and parameters: restrict access at the
+  network level or restore the staff check before exposing the app.
+* **Backups:** both new tables are in `export_intelligence_dataset` and are covered by the flush guard.
+
+## 7d. Session records and the daily Intelligence Report (Phase 9)
+
+* **Switch:** `INTELLIGENCE_SESSION_RECORD_ENABLED=true` (needs `INTELLIGENCE_ENABLED=true` and a restarted `celery-intelligence` + beat). Nothing is built while it is off; the read API still gives a live view.
+* **What runs:** `build_session_records` every 5 minutes refreshes today's and yesterday's record for each exchange that has strategies (NSE for INR instruments, NYSE otherwise) and freezes a record
+  `INTELLIGENCE_SESSION_FINALIZE_MINUTES` (default 30) after the close. A FINAL record never changes. The optional model summary is produced at freezing time, only if `INTELLIGENCE_REVIEWS_ENABLED=true`
+  and a model is configured; otherwise the report says why there is none. It costs about $0.002 and 10 s per session on `deepseek-v4-flash`.
+* **Reports:** `GET /api/v1/intelligence/reports/daily/?date=YYYY-MM-DD&zone=XNSE|XNYS&format=json|markdown|html|pdf`. `date` is the exchange-local session date (each exchange's own current date when omitted). The
+  report is stored (`intel_report_artifact`, kind DAILY) only when every included exchange's record is FINAL; otherwise the header says "live view" and nothing is stored. The Sessions tab in the UI offers the same.
+* **Rebuilding a day:** a FINAL record is intentionally immutable. To see the current numbers of a past day use the live API (`sessions/<zone>/<date>/` for a day with no stored record, or the report endpoint). Deleting a
+  FINAL row is a database operation outside this layer and should be treated like deleting any audit record.
+* **Missing days:** a day with no stored record (the layer was off) is rendered as a live view from stored rows; its "decisions not taken" depend on the engine ledger still holding those rows (newest 500 per strategy).
+* **Hours:** regular hours are fixed in `services/session.py` (NSE 09:15-15:30 IST, NYSE 09:30-16:00 ET). Holidays and early closes are not modelled; on a holiday the record simply shows no activity.
+* **Backups:** `intel_session_record` is in `export_intelligence_dataset` and the flush guard.
+
+## 7e. Outside context: calendars, news, announcements (Phase 10)
+
+* **Switch on:** set `FINNHUB_API_KEY` and `MARKETAUX_API_KEY` in the deployment environment (never in a committed file), `INTELLIGENCE_CONTEXT_ENABLED=true`, optionally `INTELLIGENCE_CONTEXT_SOURCES` (default `finnhub,marketaux,rbi,fed`), restart `celery-intelligence` and beat. **Switch it on early: context cannot be back-filled**, so a trade entered before collection began will say "no outside context had been collected".
+* **Where requests happen:** only in the `poll_context` beat task inside `celery-intelligence` (every 5 minutes; each job is due-gated by its own interval). Web requests, reports, briefs, metrics and the API only read stored rows. The container needs HTTPS egress to `finnhub.io`, `api.marketaux.com`, `rbi.org.in` and `www.federalreserve.gov`.
+* **Budget:** Finnhub Pro about 5 to 7 requests per cycle (shared with the engine's own Finnhub use). Marketaux is on a FREE plan (100 requests a day): the poller makes about 24, stops at `MARKETAUX_DAILY_CALL_CAP` (60) and when the provider reports 5 requests left. Upgrade the plan before raising the cap.
+* **Health:** `GET /api/v1/intelligence/health/` shows each source as OK / FAILING / NOT_CONFIGURED / NO_DATA_YET / DISABLED. A failing source backs off (the wait doubles per failure up to 6 hours) and recovers by itself; a missing key is NOT_CONFIGURED, not an error. The session report's source line shows the same.
+* **Data terms:** headlines and calendar entries are stored and shown in internal reports with their source and publication time. Check each vendor's licence for redistribution before sharing a report outside the company (Finnhub and Marketaux terms, RBI and Federal Reserve press releases are public documents). Marketaux's free plan returns short descriptions only.
+* **Retention:** items older than `INTELLIGENCE_CONTEXT_RETENTION_DAYS` (120) are deleted nightly unless a frozen trade links to them. Tables `intel_context_*`, `intel_episode_context` and `intel_daily_brief` are in the dataset export and the flush guard.
+* **Not covered:** India company news and sentiment (Finnhub returns nothing for NSE symbols; verified), NSE corporate events, IBKR news (needs gateway work and news subscriptions), outside-context scoring by a model.
+* **Daily brief:** `GET /api/v1/intelligence/briefs/<XNSE|XNYS>/<YYYY-MM-DD>/` (stored, or a live view). It is rebuilt every 15 minutes until the exchange opens and then frozen.
+
+## 7f. Learning upgrades and the playbook (Phase 11)
+
+* **Daily task:** `daily_learning` (every 24 h in `celery-intelligence`) now also resolves experiments, refreshes the edge monitor, performance slices and calibration, then writes the digest. A failing step is logged and the others still run.
+* **Reading the Learning tab:** *Lessons* show the chance it is luck (q): a lesson is promoted only if q <= 0.10 after correcting for how many lessons are being tested. *Experiments* are measurement plans, never instructions: acknowledge the ones you will keep an eye on, reject the ones that do not apply (a reason is required). *Edge monitor* flags a strategy whose recent trades drift away from its own early trades: it needs 15 closed trades, and about 1 stable strategy in 20 still raises a false alarm within 50 trades. *Performance* shows a pooled mean next to the raw one for slices with few trades.
+* **Thresholds** (env `INTELLIGENCE_LEARNING_THRESHOLDS`, JSON): `fdr_q` (0.10), `experiment_min_n` (8), `experiment_days` (90), `cusum_ref_n` (10), `cusum_k` (0.75), `cusum_h` (10), `cusum_clip` (3), `cusum_min_calibration` (15). Do not lower `cusum_h` without re-running the simulation in the Session 12 notes: the textbook values false-alarm far too often with a short baseline.
+* **Switching off:** nothing here has its own switch: it runs with the learning loop (`INTELLIGENCE_ENABLED`). Plans are created from rule findings, so they appear even when the language-model review is switched off.
+* **Metrics version 3:** the first sweep after deployment recomputes every closed episode once (new `operator.*` and `selection.risk_profile` keys); frozen evidence packs and reviews are untouched.
+
 ## 8. Known limits (by design)
 
 * One trade is not evidence. Reviews, suggestions and lessons carry `n`; lessons stay hypotheses until confirmed on later trades.
