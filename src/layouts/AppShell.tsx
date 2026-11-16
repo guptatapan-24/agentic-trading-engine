@@ -1,5 +1,5 @@
 import {useIsFetching, useQuery, useQueryClient} from '@tanstack/react-query'
-import {Activity, BookOpen, Bot, ChevronRight, Gauge, Lightbulb, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, X} from 'lucide-react'
+import {Activity, BookOpen, Bot, ChevronRight, Filter, Gauge, Lightbulb, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, X} from 'lucide-react'
 import {NavLink, Outlet, useLocation} from 'react-router-dom'
 import {queries} from '../api/queries'
 import {ErrorState, StatusBadge} from '../components/ui'
@@ -52,7 +52,7 @@ export function AppShell() {
       {mobileNavigationOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMobileNavigationOpen(false)} />}
       <aside className={`sidebar ${mobileNavigationOpen ? 'sidebar-open' : ''}`}>
         <div className="brand"><div className="brand-mark"><Gauge /></div><div className="brand-copy"><strong>Finflock</strong><span>Execution terminal</span></div><button className="icon-button sidebar-mode-toggle" title={sidebarMode === 'expanded' ? 'Use compact sidebar' : 'Use expanded sidebar'} aria-label={sidebarMode === 'expanded' ? 'Use compact sidebar' : 'Use expanded sidebar'} onClick={() => setSidebarMode(sidebarMode === 'expanded' ? 'compact' : 'expanded')}>{sidebarMode === 'expanded' ? <PanelLeftClose /> : <PanelLeftOpen />}</button><button className="icon-button sidebar-close" aria-label="Close navigation" onClick={() => setMobileNavigationOpen(false)}><X /></button></div>
-        <nav aria-label="Primary navigation">{navigation.map((group) => <section className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(({to, label, icon: Icon}) => <NavLink key={to} to={to} title={sidebarMode === 'compact' ? label : undefined} aria-label={label} onClick={() => setMobileNavigationOpen(false)} className={({isActive}) => isActive ? 'active' : ''}><Icon /><span>{label}</span><ChevronRight /></NavLink>)}</section>)}</nav>
+        <nav aria-label="Primary navigation">{navigation.map((group) => <section className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(({to, label, icon: Icon, badge}: {to: string; label: string; icon: typeof Filter; badge?: string}) => <NavLink key={to} to={to} title={sidebarMode === 'compact' ? label : undefined} aria-label={label} onClick={() => setMobileNavigationOpen(false)} className={({isActive}) => isActive ? 'active' : ''}><Icon /><span>{label}</span>{badge && <em className="nav-badge">{badge}</em>}<ChevronRight /></NavLink>)}</section>)}</nav>
         <div className="safety-note"><StatusBadge status={system.data?.mode || 'MULTI_SESSION'} /><p>Session-routed. No direct TWS access.</p></div>
       </aside>
       <div className="app-main">

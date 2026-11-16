@@ -254,3 +254,5 @@
 .manual-live-warning { margin-bottom: .8rem; }
 .global-error { padding: .6rem 1rem 0; }
 .nav-scrim { display: none; }
+/* Sidebar "NEW" badge (Strategy Selection). */
+.nav-badge { margin-left: auto; padding: .08rem .38rem; border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: .56rem; font-style: normal; font-weight: 760; letter-spacing: .06em; }
