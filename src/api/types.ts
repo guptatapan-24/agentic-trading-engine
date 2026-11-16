@@ -388,8 +388,11 @@ export interface StrategyStreamStatus {
   stale_after_seconds: number
 }
 
+type ParameterType = 'integer' | 'number' | 'string' | 'boolean'
+
 export interface ParameterProperty {
-  type?: 'integer' | 'number' | 'string' | 'boolean'
+  /** A nullable field arrives as a JSON-schema type list, e.g. ['number', 'null']. */
+  type?: ParameterType | (ParameterType | 'null')[]
   title?: string
   description?: string
   enum?: Scalar[]
