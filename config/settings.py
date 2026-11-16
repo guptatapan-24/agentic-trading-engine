@@ -572,6 +572,11 @@ CELERY_TASK_ROUTES = {
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
+# NSE trading holidays for the options exit gate and selector calendar (finflock_options.NseCalendar):
+# session guard, expiry eve, trading days to expiry. Expiry DATES always come from the contract.
+# Comma-separated ISO dates; load the full year from the NSE holiday circular.
+NSE_TRADING_HOLIDAYS = [d.strip() for d in os.getenv(
+    "NSE_TRADING_HOLIDAYS", "2026-11-10,2026-11-24").split(",") if d.strip()]
 # Risk profiling (apps/strategies/risk_profiles.py), on by default. Off: the legacy parameter
 # flow runs unchanged. On: option strategies take only `risk_profile` and the
 # server resolves every parameter. SHADOW (only while ENABLED is off) logs how a

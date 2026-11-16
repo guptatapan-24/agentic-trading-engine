@@ -179,7 +179,7 @@ def _run_row(run, parameters, snapshots):
     prior_state = context.get("strategy_state_data") or {}
     targets = list(run.targets.all())
     snapshot = snapshots.get(option.get("selection_snapshot_id"))
-    if snapshot is None and option.get("status") in {"HOLDING", "SOFT_EXIT", "LOCKED_POSITION"}:
+    if snapshot is None and option.get("status") in {"HOLDING", "SOFT_EXIT", "LOCKED_POSITION", "EXIT_GATE_EXIT"}:
         snapshot = snapshots.get(prior_state.get("selection_snapshot_id"))
     evidence = _snapshot_evidence(snapshot) if snapshot else {}
     measured = option.get("rps_observation") or {}
@@ -253,6 +253,9 @@ def _run_row(run, parameters, snapshots):
     elif decision == "HOLDING":
         reason = f"Holding {_label(selected_key) or 'position'}: {option.get('reason') or (signal.reason if signal else '')}".rstrip(": ")
         details = ["RPS, IV score, TQS and the ATR band are the entry values this structure is locked to"] if snapshot else []
+        gate = option.get("exit_gate") or {}
+        if gate.get("stop_cost_to_close") is not None:
+            details.append(f"Exit gate ({gate.get('profile')}): stop when cost to close reaches {gate['stop_cost_to_close']}")
     else:
         reason = option.get("reason") or (signal.reason if signal else "") or "No action"
         if status == "EXPIRY_ALREADY_ENTERED" and signal:

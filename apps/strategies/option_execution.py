@@ -16,7 +16,7 @@ three profit/regime soft exits in ``option_analytics.exit_policy``; the range is
 reported, never gated on.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 
@@ -37,7 +37,9 @@ from apps.market_streams.subscriptions import acquire_consumer_lease
 
 from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
+from .option_analytics import gate_runtime
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
+from .option_analytics.finflock_options import ExitGate, StructureSelector
 from .option_analytics.runtime import rank_candidates
 from .option_templates import AUTO_CANDIDATES, AUTO_OPTION_STRATEGY_KEY, OPTION_TEMPLATES
 
@@ -180,6 +182,7 @@ def _context_from_snapshot(instance, snapshot):
         "expiration": snapshot.expiration.isoformat(),
         "legs": legs,
         "exit_baseline": (snapshot.source_snapshot or {}).get("exit_baseline"),
+        "atr14": str(snapshot.atr_value),
     }
     return {
         "status": "READY" if ready else "WAITING_FOR_OPTION_QUOTES",
@@ -192,6 +195,7 @@ def _context_from_snapshot(instance, snapshot):
         "selection_snapshot_id": snapshot.pk,
         "legs": legs,
         "exit_baseline": state_data["exit_baseline"],
+        "atr14": state_data["atr14"],
         "state_data": state_data,
     }
 
@@ -265,21 +269,33 @@ def _chain_features(instrument, event_date):
 
 
 def _observation(instance, bar, event_date, *, spot, chain_rows, observed_at):
+    return _observation_with_features(
+        instance, event_date, spot=spot, chain_rows=chain_rows, observed_at=observed_at,
+    )[0]
+
+
+def _observation_with_features(instance, event_date, *, spot, chain_rows, observed_at):
     features = _feature_history(instance.instrument, observed_at)
-    return rps_engine.build_observation(
+    observation = rps_engine.build_observation(
         features=features, session_date=event_date, spot=float(spot),
         chain_rows=chain_rows, parameters=instance.parameters,
         chain_features=_chain_features(instance.instrument, event_date),
     )
+    return observation, features
 
 
 def prepare_exit_context(instance, bar, *, gateway=None):
-    """Evaluate the approved soft-exit policy for an open structure.
+    """Evaluate the exit policy for an open structure.
 
-    Returns the controller's decision alongside a refreshed baseline, or a
-    status explaining why the policy could not be evaluated -- in which case the
-    position is held, which is the source's failure mode too.
+    Intraday strategies use the analyst's exit gate (``finflock_options``):
+    session guards, data quality, expiry-day time exit, hard stop, favourable
+    exits. Daily strategies, or ``exit_gate_enabled = false``, keep the
+    previous soft-exit policy below, returning the controller's decision with a
+    refreshed baseline, or a status explaining why it could not be evaluated --
+    in which case the position is held.
     """
+    if gate_runtime.exit_gate_enabled(instance.parameters, instance.timeframe):
+        return _exit_gate_context(instance, bar, gateway=gateway)
     state_data = instance.state_data or {}
     legs = list(state_data.get("legs") or [])
     positions = {
@@ -336,6 +352,136 @@ def prepare_exit_context(instance, bar, *, gateway=None):
         "exit_decision": decision,
         "exit_baseline": decision["baseline"],
         "state_data": {"exit_baseline": decision["baseline"], "exit_evaluation": decision["metrics"]},
+    }
+
+
+def _lot_units(legs, held):
+    """Units per lot in the gate's terms: exchange lot size x contract multiplier."""
+    for leg in legs:
+        if leg.get("lot_size"):
+            return int(D(str(leg["lot_size"])) * D(str(leg.get("multiplier") or 1)))
+    for item in held.values():
+        return int(D(item.instrument.lot_size or 1) * D(str(item.instrument.multiplier or 1)))
+    return 1
+
+
+def _entry_atr(instance, state_data):
+    if state_data.get("atr14") not in (None, ""):
+        return state_data["atr14"]
+    snapshot = OptionSelectionSnapshot.objects.filter(
+        pk=state_data.get("selection_snapshot_id"), strategy_instance=instance,
+    ).only("atr_value").first() if state_data.get("selection_snapshot_id") else None
+    return snapshot.atr_value if snapshot else None
+
+
+def _record_exit_alert(instance, bar_end, payload):
+    """Persist a gate alert (stale data, stop, emergency) as an audit event.
+
+    Alerting must never be able to break an exit, so failures are swallowed.
+    """
+    try:
+        from apps.audit.models import AuditEvent
+
+        AuditEvent.objects.get_or_create(
+            idempotency_key=f"exit-gate-alert:{instance.pk}:{bar_end.isoformat()}:{payload['reason']}",
+            defaults={
+                "event_type": "OPTION_EXIT_GATE_ALERT", "actor": "system:exit-gate",
+                "aggregate_type": "StrategyInstance", "aggregate_id": str(instance.pk),
+                "data": {"instance_name": instance.name, "bar_end": bar_end.isoformat(),
+                         "action": payload["action"], "reason": payload["reason"],
+                         "detail": payload["detail"]},
+            },
+        )
+    except Exception:  # noqa: BLE001 -- an alert is advisory
+        pass
+
+
+def _exit_gate_context(instance, bar, *, gateway=None):
+    """One bar of the analyst's exit gate for an open intraday structure."""
+    from apps.market_data.ibkr_options import DELAYED_TICK_TYPE, expected_tick_type
+
+    parameters = instance.parameters
+    state_data = instance.state_data or {}
+    legs = list(state_data.get("legs") or [])
+    held = {
+        item.instrument_id: item
+        for item in StrategyAttributedPosition.objects.filter(
+            strategy_instance=instance, portfolio=instance.portfolio,
+        ).exclude(quantity=0).select_related("instrument__option_contract")
+    }
+    bar_end = parse_datetime(str(bar.get("window_end"))) or timezone.now()
+    expiries = [
+        item.instrument.option_contract.expiration for item in held.values()
+        if hasattr(item.instrument, "option_contract")
+    ]
+    expiry = min(expiries) if expiries else (
+        date.fromisoformat(state_data["expiration"]) if state_data.get("expiration") else None
+    )
+    opened = str(state_data.get("opened_at") or bar_end.date().isoformat())
+    position = gate_runtime.build_position(
+        state_legs=legs,
+        held={instrument_id: (item.quantity, item.average_cost) for instrument_id, item in held.items()},
+        expiry=expiry, opened_at=datetime.combine(date.fromisoformat(opened[:10]), datetime.min.time()),
+        structure_key=state_data.get("selected_strategy"), position_id=instance.pk,
+    ) if expiry and set(held) == {int(leg["instrument_id"]) for leg in legs} else None
+
+    quotes, spot, quote_error = {}, None, None
+    if position is not None and settings.OPTION_CHAIN_PROVIDER == "IBKR":
+        client = IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway)
+        try:
+            spot = client.underlying_price(instance.instrument)
+            quotes = client.contract_quotes([{"conid": leg["conid"]} for leg in legs])
+        except (IBKROptionDataUnavailable, GatewayError) as exc:
+            # The gate treats missing quotes as stale: it defers, alerts, and
+            # still takes the time exit and the emergency exit.
+            quote_error = str(exc)
+    elif position is not None:
+        quote_error = "The exit gate reads leg quotes from the IBKR chain provider"
+    recent = ((state_data.get("exit_gate_state") or {}).get("after") or {}).get("recent_spots") or []
+    if spot is None:
+        spot = bar.get("close") or (recent[-1][1] if recent else None)
+
+    if position is None or spot is None:
+        due = bool(expiry) and gate_runtime.fallback_time_exit_due(
+            bar_end=bar_end, expiry=expiry, parameters=parameters,
+        )
+        why = ("the held legs do not match the recorded credit structure"
+               if position is None else "no spot price is available")
+        payload = {
+            "action": "EXIT" if due else "HOLD",
+            "reason": "EXPIRY_DAY_TIME_EXIT" if due else "EXIT_GATE_UNAVAILABLE",
+            "detail": f"exit gate unavailable: {why}" + ("; expiry-day time exit" if due else ""),
+            "alert": True, "metrics": {}, "orders": [], "abandoned_legs": [],
+            "profile": gate_runtime.exit_profile(parameters, instance.definition.key),
+            "stop_cost_to_close": None,
+        }
+        payload["ledger_text"] = f"{payload['reason']}: {payload['detail']}"
+        _record_exit_alert(instance, bar_end, payload)
+        return {"status": "EXIT_GATE_EXIT" if due else "LOCKED_POSITION",
+                "reason": payload["ledger_text"], "exit_gate": payload}
+
+    delayed = expected_tick_type(instance.portfolio.gateway_session) == DELAYED_TICK_TYPE
+    profile, config = gate_runtime.exit_config(
+        parameters, instance.definition.key, lot_units=_lot_units(legs, held),
+        delayed_quotes=delayed, delayed_max_age=settings.OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS,
+    )
+    gate = ExitGate(config, gate_runtime.nse_calendar())
+    snapshot = gate_runtime.build_snapshot(
+        bar_end=bar_end, spot=spot,
+        quotes={str(leg["conid"]): quotes[str(leg["conid"])] for leg in legs if str(leg["conid"]) in quotes},
+        atr14=_entry_atr(instance, state_data),
+    )
+    decision, saved = gate_runtime.evaluate_exit(gate, position, snapshot, state_data.get("exit_gate_state"))
+    payload = gate_runtime.decision_payload(decision, profile=profile, stop_level=gate.stop_cost_to_close(position))
+    if quote_error:
+        payload["quote_error"] = quote_error
+    if decision.alert:
+        _record_exit_alert(instance, bar_end, payload)
+    return {
+        "status": "EXIT_GATE_EXIT" if decision.is_exit else "HOLDING",
+        "reason": decision.ledger_text(),
+        "exit_gate": payload,
+        "state_data": {"exit_gate_state": saved, "exit_evaluation": payload["metrics"]},
     }
 
 
@@ -423,6 +569,11 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     # the window.
     if not _entry_window_open(parameters, event_stamp):
         return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
+    if gate_runtime.selector_enabled(parameters, instance.definition.key, instance.timeframe):
+        return _selector_entry(
+            instance, version, event_stamp=event_stamp, market_bar_id=market_bar_id,
+            market_bar_version=market_bar_version, dhan_client=dhan_client, gateway=gateway,
+        )
     client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
     expiries = [
         expiry for expiry in client.expiries(instance.instrument, parameters)
@@ -529,6 +680,23 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             "selection_evidence": selection_evidence,
             "candidate_rankings": selection_evidence["rankings"],
         }
+    return _lock_selection(
+        instance, version, market_bar_id=market_bar_id, market_bar_version=market_bar_version,
+        provider=provider, observed_at=main_chain["observed_at"], observation=observation,
+        score=score, threshold=threshold, spot=spot, selected_key=selected_key, selected=selected,
+        selected_definitions=selected_definitions, expiration=near_expiry,
+        selection_evidence=selection_evidence, gateway=gateway,
+        decision_order=[
+            "RPS_FLOOR", "APPROVED_RANGE_IV_BREACH_ENTRY", "BOUNDED_LOSS_POP_EV",
+            "APPROVED_ROUTING", "HARD_GATES", "TQS_14_FACTOR", "RISK_ADJUSTED_RETURN",
+        ],
+    )
+
+
+def _lock_selection(instance, version, *, market_bar_id, market_bar_version, provider, observed_at,
+                    observation, score, threshold, spot, selected_key, selected, selected_definitions,
+                    expiration, selection_evidence, gateway, decision_order):
+    """Qualify the chosen legs with IBKR and lock them in a selection snapshot."""
     qualified_legs = []
     for leg, definition in zip(selected, selected_definitions):
         instrument, _, option = qualify_option_contract(
@@ -552,7 +720,7 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     snapshot = OptionSelectionSnapshot.objects.create(
         strategy_instance=instance, strategy_version=version,
         market_bar_id=market_bar_id, market_bar_version=market_bar_version,
-        observed_at=main_chain["observed_at"], provider=provider, model_version=MODEL_VERSION,
+        observed_at=observed_at, provider=provider, model_version=MODEL_VERSION,
         atr_reference=D(str(observation["spot"])),
         atr_value=D(str(observation["atr14_daily"])),
         atr_support=D(str(observation["atr_support"])),
@@ -560,10 +728,10 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         oi_support=None if observation["oi_support"] is None else D(str(observation["oi_support"])),
         oi_resistance=None if observation["oi_resistance"] is None else D(str(observation["oi_resistance"])),
         spot=spot, entry_score=score, selected_strategy=selected_key,
-        expiration=near_expiry, candidate_rankings=selection_evidence["rankings"],
+        expiration=expiration, candidate_rankings=selection_evidence["rankings"],
         selected_legs=qualified_legs,
         source_snapshot={
-            "observed_at": main_chain["observed_at"].isoformat(),
+            "observed_at": observed_at.isoformat(),
             "rps_observation": observation,
             "selection_evidence": selection_evidence,
             "exit_baseline": baseline,
@@ -572,11 +740,96 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             "atr_multiplier": str(rps_engine.ATR_MULTIPLIER),
             "entry_threshold": str(threshold),
             "entry_score_weights": rps_engine.WEIGHTS,
-            "decision_order": [
-                "RPS_FLOOR", "APPROVED_RANGE_IV_BREACH_ENTRY", "BOUNDED_LOSS_POP_EV",
-                "APPROVED_ROUTING", "HARD_GATES", "TQS_14_FACTOR", "RISK_ADJUSTED_RETURN",
-            ],
+            "decision_order": decision_order,
         },
     )
     _ensure_option_leases(instance, qualified_legs)
     return _context_from_snapshot(instance, snapshot)
+
+
+SELECTOR_DECISION_ORDER = [
+    "OPEN_POSITION", "ENTRY_WINDOW_0930_1500", "RPS_FLOOR", "IV_RV_PREMIUM", "BAND_FRESH",
+    "SPOT_INSIDE_BAND", "EXPIRY_2_TO_7_TRADING_DAYS", "TWO_SIDED_STRIKES", "ROUTING", "NET_CREDIT",
+]
+
+
+def _selector_entry(instance, version, *, event_stamp, market_bar_id, market_bar_version,
+                    dhan_client=None, gateway=None):
+    """The analyst's two-sided StructureSelector (finflock_options) for one bar.
+
+    Both sides are priced on every evaluation and the route is iron condor,
+    put spread, call spread or no trade. The expiry is chosen first (2-7
+    trading days) so only that expiry's chain is requested.
+    """
+    parameters = instance.parameters
+    event_date = event_stamp.astimezone(gate_runtime.IST).date()
+    client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
+    if provider != "IBKR":
+        return {
+            "status": "UNSUPPORTED_PROVIDER",
+            "reason": "The two-sided selector requires the IBKR chain (bid/ask and IV per contract)",
+        }
+    calendar = gate_runtime.nse_calendar()
+    config = gate_runtime.selector_config(parameters, lot_units=1)
+    expiry, days = gate_runtime.choose_expiry(
+        client.expiries(instance.instrument, parameters), event_stamp, config, calendar,
+    )
+    if expiry is None:
+        return {
+            "status": "NO_EXPIRY",
+            "reason": (f"No expiry with {config.min_trading_days_to_expiry:g}-"
+                       f"{config.max_trading_days_to_expiry:g} trading days left"),
+        }
+    chain = client.chain(
+        instance.instrument,
+        {**parameters, "option_strike_count": int(parameters.get("selector_strike_count", 41))},
+        expiry,
+    )
+    rows, spot = chain["rows"], chain["spot"]
+    definition = rows[0]["chain_definition"]
+    lot_units = int(D(str(rows[0].get("lot_size") or 1)) * D(str(definition["multiplier"])))
+    config = gate_runtime.selector_config(parameters, lot_units=lot_units)
+    observation, features = _observation_with_features(
+        instance, event_date, spot=spot, chain_rows=rows, observed_at=chain["observed_at"],
+    )
+    if observation is None or observation["rps_base"] is None:
+        return {"status": "MISSING_BOUNDARY", "reason": "RPS is unavailable from causal daily inputs"}
+    score = D(str(observation["rps_base"]))
+    threshold = D(str(parameters["rps_threshold"]))
+    measured = {"entry_score": str(score), "entry_threshold": str(threshold), "rps_observation": observation}
+    extras = gate_runtime.history_extras(
+        features, event_date, spot, observation["atr14_daily"],
+        bias_scale_atr=float(parameters.get("selector_bias_scale_atr", 1.25)),
+    )
+    inputs = gate_runtime.selector_inputs(
+        bar_end=event_stamp, spot=spot, observation=observation, extras=extras,
+        expiry=expiry, chain_rows=rows, quote_time=chain["observed_at"],
+    )
+    choice = gate_runtime.select_for_definition(
+        StructureSelector(config, calendar), inputs, instance.definition.key,
+    )
+    evidence = gate_runtime.choice_evidence(choice, inputs=inputs, extras=extras, config=config)
+    evidence["trading_days_to_expiry"] = round(days, 3)
+    if choice.structure.value == "NO_TRADE":
+        return {
+            "status": "NO_ELIGIBLE_STRUCTURE",
+            "reason": f"Selector: {choice.reasons[-1]}",
+            **measured,
+            "selection_evidence": evidence,
+            "state_data": {"selection_evidence": evidence, "rps_observation": observation},
+        }
+    legs = gate_runtime.legs_from_choice(choice, rows, expiry)
+    if not legs:
+        return {
+            "status": "NO_LIQUID_STRUCTURE",
+            "reason": "A chosen strike is missing from the fetched chain",
+            **measured, "selection_evidence": evidence,
+        }
+    return _lock_selection(
+        instance, version, market_bar_id=market_bar_id, market_bar_version=market_bar_version,
+        provider=provider, observed_at=chain["observed_at"], observation=observation,
+        score=score, threshold=threshold, spot=spot, selected_key=choice.structure.value,
+        selected=legs, selected_definitions=[leg["chain_definition"] for leg in legs],
+        expiration=expiry, selection_evidence=evidence, gateway=gateway,
+        decision_order=SELECTOR_DECISION_ORDER,
+    )

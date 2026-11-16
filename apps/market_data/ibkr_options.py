@@ -121,6 +121,8 @@ class IBKROptionChainClient:
                 "conid": str(row["conid"]), "bid": bid, "ask": ask, "close": (bid + ask) / 2,
                 "iv": decimal_value(row.get("iv"), positive=True),
                 "volume": decimal_value(row.get("volume")),
+                # When the quote was observed; the exit gate judges staleness on it.
+                "observed_at": parse_datetime(str(row.get("observed_at") or "")),
             }
         return quotes
 

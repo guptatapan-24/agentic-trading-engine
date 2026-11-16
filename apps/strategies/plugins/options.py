@@ -16,10 +16,11 @@ class OptionStrategyPlugin(StrategyPlugin):
     """Runtime adapter for the seeded RPS option templates.
 
     Entry is decided upstream in `option_execution`; this plugin turns the
-    approved selection into leg targets and applies the lifecycle.  Positions
-    are held to expiry: the only discretionary close is one of the three
-    profit/regime soft exits, which `option_execution.prepare_exit_context`
-    evaluates and reports as `SOFT_EXIT`.
+    approved selection into leg targets and applies the lifecycle.  Intraday
+    strategies exit through the analyst's exit gate (`finflock_options`,
+    evaluated in `option_execution.prepare_exit_context` and reported as
+    `exit_gate`). Daily strategies keep the previous lifecycle: contract
+    expiry, hold period, or one of the three profit/regime soft exits.
     """
 
     key = "OPTION_TEMPLATE"
@@ -171,6 +172,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             # The range, volume and IV the three soft exits are measured
             # against, fixed at entry and carried for the position's life.
             "exit_baseline": option_context.get("exit_baseline"),
+            "atr14": option_context.get("atr14"),
             "entered_expiries": sorted(entered_expiries | selected_expiries),
             "exit_requested": False,
             "last_entry_check": entry_check,
@@ -194,10 +196,35 @@ class OptionStrategyPlugin(StrategyPlugin):
         hold_days = int(context.strategy_instance.parameters.get("hold_days", 0))
         exit_dte = int(context.strategy_instance.parameters.get("exit_dte", 0))
         nearest_expiry = min(expiries)
-        expiry_exit = (nearest_expiry - event_date).days <= exit_dte
         strategy_exit = hold_days > 0 and (event_date - opened).days >= hold_days
-        decision = option_context.get("exit_decision") or {}
-        soft_exit = option_context.get("status") == "SOFT_EXIT"
+        gate = option_context.get("exit_gate")
+        if state_data.get("exit_requested"):
+            # An exit already sent is finished, never reversed: a later bar that
+            # would "hold" must not re-target legs that are being closed.
+            reason = state_data.get("exit_reason") or "Exit in progress"
+            return self._exit_decision(state_data, held, f"Exit in progress: {reason}",
+                                       state_data.get("exit_reason_codes"), state_data.get("exit_metrics"))
+        if gate is not None:
+            state_data = {
+                **state_data,
+                **{key: value for key, value in (option_context.get("state_data") or {}).items()
+                   if key in {"exit_gate_state", "exit_evaluation"}},
+                "exit_gate_last": {key: gate.get(key) for key in
+                                   ("action", "reason", "ledger_text", "metrics", "profile", "stop_cost_to_close")},
+            }
+            if gate.get("action") == "EXIT":
+                return self._exit_decision(
+                    state_data, held, gate.get("ledger_text") or gate.get("reason"), [gate.get("reason")],
+                    {**(gate.get("metrics") or {}), "reference_orders": gate.get("orders") or [],
+                     "abandoned_legs": gate.get("abandoned_legs") or []},
+                    abandoned=set(gate.get("abandoned_legs") or []),
+                )
+            expiry_exit = soft_exit = False
+            decision = {}
+        else:
+            expiry_exit = (nearest_expiry - event_date).days <= exit_dte
+            decision = option_context.get("exit_decision") or {}
+            soft_exit = option_context.get("status") == "SOFT_EXIT"
         # The running peak P&L the giveback rules measure against moves every
         # bar, so the refreshed baseline is kept whether or not anything fired.
         if option_context.get("exit_baseline"):
@@ -229,6 +256,14 @@ class OptionStrategyPlugin(StrategyPlugin):
             reason = "Strategy hold-period exit"
         else:
             reason = "Approved soft exit: " + "; ".join(decision.get("reason_codes") or [])
+        return self._exit_decision(
+            state_data, held, reason,
+            decision.get("reason_codes") if soft_exit else None,
+            decision.get("metrics") if soft_exit else None,
+        )
+
+    def _exit_decision(self, state_data, held, reason, codes, metrics, *, abandoned=frozenset()):
+        """Flatten every held leg (legs the gate abandons to expiry excepted)."""
         targets = tuple(
             StrategyLegTarget(
                 instrument=item.instrument,
@@ -243,13 +278,13 @@ class OptionStrategyPlugin(StrategyPlugin):
                 },
             )
             for item in held
+            if str(getattr(getattr(item.instrument, "broker_contract", None), "conid", item.instrument_id)) not in abandoned
         )
         return StrategyDecision(
             "EXIT_OPTIONS", None, "FLAT", reason, "EXIT_PENDING",
             state_data={
                 **state_data, "exit_requested": True, "exit_reason": reason,
-                "exit_reason_codes": decision.get("reason_codes") if soft_exit else None,
-                "exit_metrics": decision.get("metrics") if soft_exit else None,
+                "exit_reason_codes": codes, "exit_metrics": metrics,
             },
             targets=targets,
         )
