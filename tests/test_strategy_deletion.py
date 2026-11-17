@@ -528,3 +528,25 @@ def test_an_intent_that_ended_without_an_order_does_not_block_deletion(portfolio
                                instrument=instrument, side="SELL", quantity=1, eligible=True,
                                idempotency_key=f"still-pending-{status}")
     assert "ACTIVE_EXECUTIONS" in {item["code"] for item in _blockers(instance, [version.pk])}
+
+
+def test_an_option_strategy_with_entry_evidence_can_be_deleted(client, portfolio, instrument):
+    """17 Nov: a FLAT iron condor failed with "a protected related record still exists" (its option selections)."""
+    from datetime import date
+
+    from apps.strategies.models import OptionSelectionSnapshot
+
+    instance = make_instance(portfolio, instrument, name="Condor with evidence")
+    version = instance.versions.get()
+    selection = OptionSelectionSnapshot.objects.create(
+        strategy_instance=instance, strategy_version=version, market_bar_id="entry", observed_at=timezone.now(),
+        atr_reference=22000, atr_value=400, atr_support=21700, atr_resistance=22300, spot=22000, entry_score=61,
+        selected_strategy="IRON_CONDOR", expiration=date(2026, 11, 23), candidate_rankings=[], selected_legs=[],
+        source_snapshot={})
+
+    response = delete_request(client, instance, key="delete-condor-evidence")
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["data"]["deleted"]["option_selections"] == 1
+    assert not StrategyInstance.objects.filter(pk=instance.pk).exists()
+    assert not OptionSelectionSnapshot.objects.filter(pk=selection.pk).exists()

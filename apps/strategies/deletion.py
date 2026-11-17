@@ -20,6 +20,7 @@ from apps.oms.models import Order, OrderIntent
 from apps.risk.models import KillSwitch
 
 from .models import (
+    OptionSelectionSnapshot,
     StrategyAllocation,
     StrategyAction,
     StrategyAttributedPosition,
@@ -427,6 +428,9 @@ def _delete_mutable_records(instance, version_ids, *, attempt_key):
             strategy_instance=instance
         ).count(),
         "construction_assignments_detached": instance.construction_assignments.count(),
+        "option_selections": OptionSelectionSnapshot.objects.filter(
+            Q(strategy_instance=instance) | Q(strategy_version_id__in=version_ids)
+        ).count(),
     }
 
     StrategySignal.objects.filter(
@@ -447,6 +451,11 @@ def _delete_mutable_records(instance, version_ids, *, attempt_key):
     StrategyAction.objects.filter(strategy_instance=instance).delete()
     StrategyWarmupReadiness.objects.filter(strategy_instance=instance).delete()
     instance.construction_assignments.update(created_strategy_instance=None)
+    # An option strategy's entry evidence protects its instance and versions; without this an option strategy
+    # that ever entered could never be deleted ("a protected related record still exists", 17 Nov).
+    OptionSelectionSnapshot.objects.filter(
+        Q(strategy_instance=instance) | Q(strategy_version_id__in=version_ids)
+    ).delete()
     StrategyVersion.objects.filter(strategy_instance=instance).delete()
     OutboxEvent.objects.select_for_update().filter(
         Q(aggregate_type="strategy_instance", aggregate_id=str(instance.pk))
