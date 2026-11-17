@@ -23,7 +23,7 @@ from apps.rebalancing.coordinator import (
     coordinate_portfolio,
 )
 from apps.rebalancing.services import plan_rebalance, recover_incomplete, time_out_stuck_rebalance
-from apps.strategies.models import StrategyAttributedPosition
+from apps.strategies.models import StrategyAttributedPosition, StrategyRun
 from apps.strategies.reporting import attributed_fills
 from tests.test_option_strategy_execution import _option, _portfolio, _underlying
 from tests.test_target_coordination import make_instrument, make_portfolio, make_strategy
@@ -258,3 +258,115 @@ def test_the_strategy_api_says_which_entry_path_an_option_strategy_runs(client, 
     option = client.get(f"/api/v1/strategy-instances/{instance.pk}/").json()["data"]["option_execution"]
     assert option["engine_path"] == path
     assert (option["selector_trading_days"] is not None) == (path == "TWO_SIDED_SELECTOR")
+
+
+# ------------------------------------------- 5. operator flatten of an option structure (17 Nov incident)
+
+def _held_condor(drift_threshold="0.01"):
+    """Today's case: a 1-lot condor whose wings are worth less than the drift threshold, the shorts more."""
+    from apps.allocation.models import RebalancePolicy
+    from apps.market_streams.models import InstrumentMarketState
+    from apps.strategies.framework import create_instance
+
+    portfolio, underlying = _portfolio(), _underlying()  # NAV 100,000; multiplier 50
+    RebalancePolicy.objects.create(portfolio=portfolio, mode="PAPER", instrument_drift_threshold=drift_threshold,
+                                   minimum_trade_notional=1, fee_buffer=0, cash_buffer_percent=0, maximum_turnover=2)
+    instance, _ = create_instance(name="IC", definition_key="IRON_CONDOR", portfolio=portfolio,
+                                  instrument_id=underlying.pk, timeframe="5m", parameters={"lots": 1},
+                                  target_configuration={"target_weight": 0}, execution_mode="PAPER", qualify=False)
+    expiry = date.today() + timedelta(days=6)
+    legs = {}
+    for index, (strike, right, quantity, price) in enumerate(
+            [(22000, "P", -1, 30), (21000, "P", 1, 10), (24000, "C", -1, 30), (25000, "C", 1, 10)]):
+        leg = _option(underlying, expiry, strike, right, 40 + index)
+        InstrumentMarketState.objects.create(instrument=leg, status="FRESH", reference_price=price,
+                                             latest_event_at=timezone.now(), stale_after_seconds=3600)
+        StrategyAttributedPosition.objects.create(strategy_instance=instance, portfolio=portfolio, instrument=leg,
+                                                  quantity=quantity, average_cost=price)
+        PortfolioPosition.objects.create(portfolio=portfolio, instrument=leg, quantity=quantity, average_cost=price)
+        legs[(strike, right)] = leg
+    return portfolio, instance, legs
+
+
+def test_an_option_flatten_closes_every_leg_exactly_and_buys_back_shorts_first():
+    from apps.position_sizing.models import PositionSizingDecision
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, legs = _held_condor()
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    assert snapshot.status == "READY", snapshot.rejected_targets
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-condor", target_snapshot=snapshot, automatic=True)
+
+    assert not run.targets.filter(suppressed=True).exists()  # before: both wings skipped as BELOW_DRIFT_THRESHOLD
+    intents = {intent.instrument_id: intent for intent in OrderIntent.objects.filter(rebalance=run)}
+    assert len(intents) == 4 and all(Decimal(i.quantity) == 1 for i in intents.values())
+    shorts = [legs[(22000, "P")].pk, legs[(24000, "C")].pk]
+    wings = [legs[(21000, "P")].pk, legs[(25000, "C")].pk]
+    assert all(intents[pk].side == "BUY" and intents[pk].eligible for pk in shorts)       # stage 0: buy back shorts
+    assert all(intents[pk].side == "SELL" and not intents[pk].eligible for pk in wings)   # stage 1: after the shorts
+    assert run.phase == "OPTION_HEDGES"
+    # exact option legs never go through the stock ADV sizer (options have no ADV -> it approved zero)
+    assert not PositionSizingDecision.objects.filter(order_intent__rebalance=run).exists()
+
+
+def test_an_operator_flatten_does_not_go_stale_while_waiting():
+    from apps.strategies.framework import flatten_instance
+    from apps.strategies.models import StrategyTarget
+
+    portfolio, instance, _legs = _held_condor()
+    flatten_instance(instance)
+    old = timezone.now() - timedelta(hours=3)
+    StrategyTarget.objects.filter(strategy_instance=instance).update(signal_time=old, created_at=old)
+    StrategyRun.objects.filter(strategy_instance=instance).update(completed_at=old)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    assert snapshot.status == "READY", snapshot.rejected_targets
+    assert not any(item.get("reason") == "STALE_TARGET" for item in snapshot.rejected_targets)
+
+
+def test_holding_a_disabled_option_strategy_trades_nothing():
+    portfolio, instance, _legs = _held_condor()
+    instance.enabled = False
+    instance.state = "PAUSED"
+    instance.save(update_fields=["enabled", "state"])
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "hold-condor", target_snapshot=snapshot, automatic=True)
+    assert not OrderIntent.objects.filter(rebalance=run).exists()
+
+
+@override_settings(PORTFOLIO_LIFECYCLE_EXACT_QUANTITY=False)
+def test_the_switch_restores_the_previous_weight_based_flatten():
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, _legs = _held_condor()
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-old", target_snapshot=snapshot, automatic=True)
+    assert set(run.targets.filter(suppressed=True).values_list("suppression_reason", flat=True)) == {"BELOW_DRIFT_THRESHOLD"}
+
+
+# --------------------------------------------- 6. a rejected sell ends the run instead of freezing it
+
+def test_a_sell_rejected_before_any_order_ends_the_run_and_frees_the_portfolio():
+    from apps.rebalancing.services import advance_rebalance
+
+    portfolio = make_portfolio("sells-rejected")
+    held, wanted = make_instrument("HELDX"), make_instrument("WANTEDX")
+    seller, _v, _r, seller_target = make_strategy(portfolio, held, "seller")
+    make_strategy(portfolio, wanted, "buyer", weight="0.10")
+    _quantity_target(seller_target, 0)
+    StrategyAttributedPosition.objects.create(strategy_instance=seller, portfolio=portfolio, instrument=held,
+                                              quantity=10)
+    PortfolioPosition.objects.create(portfolio=portfolio, instrument=held, quantity=10)
+    PortfolioTargetCoordination.objects.create(portfolio=portfolio, needs_coordination=True)
+    run = coordinate_portfolio(portfolio.pk)
+    assert run.phase == "SELLS"
+    sell = OrderIntent.objects.get(rebalance=run, side="SELL")
+    OrderIntent.objects.filter(pk=sell.pk).update(operation_status="RISK_REJECTED")  # e.g. sizing approved zero
+
+    run = advance_rebalance(run)
+
+    assert run.status == "FAILED" and run.phase == "BLOCKED"  # buys stay unsent, as for a failed sell order
+    assert not OrderIntent.objects.get(rebalance=run, side="BUY").eligible
+    coordination = PortfolioTargetCoordination.objects.get(portfolio=portfolio)
+    assert coordination.status != "ACTIVE" and coordination.active_rebalance_id is None

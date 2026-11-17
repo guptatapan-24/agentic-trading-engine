@@ -34,22 +34,68 @@ def completion(content, *, reasoning=40, completion_tokens=60, finish="stop", to
                       "completion_tokens_details": {"reasoning_tokens": reasoning}}}
 
 
+class FakePipeline:
+    """WATCH/MULTI/EXEC semantics of redis-py's pipeline, over FakeRedis."""
+
+    def __init__(self, redis):
+        self.redis, self.queued, self.watched_version = redis, None, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def watch(self, key):
+        self.watched_version = self.redis.version
+
+    def unwatch(self):
+        self.watched_version = None
+
+    def zcount(self, key, low, high):
+        floor = float(str(low).lstrip("("))
+        return sum(1 for exp in self.redis.members.values() if exp > floor)
+
+    def multi(self):
+        self.queued = []
+
+    def zremrangebyscore(self, key, low, high):
+        self.queued.append(lambda: self.redis.drop_expired(float(high)))
+
+    def zadd(self, key, mapping):
+        self.queued.append(lambda: self.redis.members.update(mapping))
+
+    def expire(self, key, seconds):
+        self.queued.append(lambda: None)
+
+    def execute(self):
+        import redis
+
+        if self.watched_version != self.redis.version:
+            raise redis.WatchError("watched key changed")
+        for step in self.queued:
+            step()
+        self.redis.version += 1
+
+
 class FakeRedis:
-    """Just enough of redis-py for the limiter: runs the semantics of the Lua script in Python."""
+    """Just enough of redis-py for the limiter (no scripts: the platform Redis refuses EVAL)."""
 
     def __init__(self):
-        self.members = {}
+        self.members, self.version = {}, 0
 
-    def eval(self, script, numkeys, key, now, lease, maximum, token):
-        live = {t: exp for t, exp in self.members.items() if exp > float(now)}
-        self.members = live
-        if len(live) < int(maximum):
-            self.members[token] = float(now) + float(lease)
-            return 1
-        return 0
+    def eval(self, *args, **kwargs):
+        raise AssertionError("the limiter must not use Lua scripts")
+
+    def pipeline(self):
+        return FakePipeline(self)
+
+    def drop_expired(self, now):
+        self.members = {t: exp for t, exp in self.members.items() if exp > now}
 
     def zrem(self, key, token):
         self.members.pop(token, None)
+        self.version += 1
 
 
 @pytest.fixture
@@ -262,9 +308,36 @@ def test_limiter_lease_expires_so_a_crashed_worker_cannot_leak_a_slot():
         assert "dead-worker" not in redis.members
 
 
+def test_limiter_retries_when_another_process_changes_the_set_mid_transaction():
+    redis = FakeRedis()
+    original = redis.pipeline
+    raced = []
+
+    def racing_pipeline():
+        pipe = original()
+        if not raced:  # another worker takes a slot between our WATCH and EXEC, once
+            real_watch = pipe.watch
+
+            def watch(key):
+                real_watch(key)
+                raced.append(1)
+                redis.members["other-worker"] = 9e12
+                redis.version += 1
+            pipe.watch = watch
+        return pipe
+
+    redis.pipeline = racing_pipeline
+    limiter = ConcurrencyLimiter("race", max_concurrency=2, redis_client=redis, sleep=lambda s: None)
+    with limiter.slot(wait_seconds=0):
+        assert len(redis.members) == 2  # the retry saw the other worker's lease and still fit
+    with pytest.raises(LlmBusy):  # with the other worker holding one of 1 slot, nothing is left
+        with ConcurrencyLimiter("race", max_concurrency=1, redis_client=redis, sleep=lambda s: None).slot(wait_seconds=0):
+            pass
+
+
 def test_limiter_falls_back_to_a_local_semaphore_when_redis_is_down():
     class Broken:
-        def eval(self, *a, **k):
+        def pipeline(self, *a, **k):
             raise ConnectionError("redis down")
 
     limiter = ConcurrencyLimiter("local", max_concurrency=1, redis_client=Broken(), sleep=lambda s: None)

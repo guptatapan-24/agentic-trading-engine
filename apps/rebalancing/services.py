@@ -601,7 +601,13 @@ def advance_rebalance(run):
     requested = sum((D(x.quantity) for x in sell_intents), D(0))
     filled = sum((D(x.order.filled_quantity) for x in sell_intents if hasattr(x, "order")), D(0))
     threshold = D(run.policy.partial_fill_threshold if run.policy else "0.95")
-    terminal = all(hasattr(x,"order") and x.order.status in {"FILLED","CANCELLED","REJECTED","EXPIRED"} for x in sell_intents)
+    # A sell refused before any order existed (RISK_REJECTED, or FAILED by the time limit) is final too, as in the
+    # option-hedge branch; counting only orders left such a run open forever and froze the whole portfolio.
+    terminal = all(
+        (hasattr(x, "order") and x.order.status in TERMINAL_ORDER_STATUSES)
+        or (not hasattr(x, "order") and x.operation_status in TERMINAL_INTENT_STATUSES)
+        for x in sell_intents
+    )
     fill_ratio=filled/requested if requested else D(1)
     if terminal and fill_ratio < threshold:
         run.phase="BLOCKED"

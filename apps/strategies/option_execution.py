@@ -355,6 +355,7 @@ def prepare_exit_context(instance, bar, *, gateway=None):
         "reason": "; ".join(decision["explanations"]) or "No soft-exit trigger fired",
         "exit_decision": decision,
         "exit_baseline": decision["baseline"],
+        "live_view": _live_hold_view(instance, bar, legs, quotes, spot, observation=observation),
         "state_data": {"exit_baseline": decision["baseline"], "exit_evaluation": decision["metrics"]},
     }
 
@@ -398,6 +399,48 @@ def _record_exit_alert(instance, bar_end, payload):
         )
     except Exception:  # noqa: BLE001 -- an alert is advisory
         pass
+
+
+def _float_or_none(value):
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _live_hold_view(instance, bar, legs, quotes, spot, observation=None):
+    """How the open trade looks on this bar, for the decision ledger only.
+
+    Nothing here is read by any decision: the exit gate and the soft-exit policy have already decided. It uses data the
+    hold check fetched anyway (spot, the held legs' quotes) plus the daily feature history, so it adds no IBKR request.
+    RPS "now" is measured without the open-interest factor (that needs the full chain, which a hold does not fetch);
+    the RPS model drops an unmeasured factor and renormalises, as it does for any missing input. Never raises.
+    """
+    view = {"basis": "LIVE"}
+    try:
+        if observation is None:
+            observed_at = parse_datetime(str(bar.get("window_end"))) or timezone.now()
+            observation = _observation(
+                instance, bar, observed_at.date(), spot=spot, chain_rows=[], observed_at=observed_at,
+            ) or {}
+        view.update({
+            "rps": _float_or_none(observation.get("rps_base")),
+            "rps_note": "open-interest factor not measured while holding",
+            "atr_support": _float_or_none(observation.get("atr_support")),
+            "atr_resistance": _float_or_none(observation.get("atr_resistance")),
+        })
+    except Exception as exc:  # noqa: BLE001 -- display only; the hold decision is already made
+        view["rps_unavailable"] = str(exc)[:200]
+    try:
+        shorts = [leg for leg in legs if str(leg.get("side") or "").upper() == "SELL"]
+        now = [_float_or_none((quotes.get(str(leg.get("conid"))) or {}).get("iv")) for leg in shorts]
+        entry = [_float_or_none(leg.get("iv")) for leg in shorts]
+        now, entry = [x for x in now if x], [x for x in entry if x]
+        view["short_iv_now"] = round(sum(now) / len(now), 6) if now else None
+        view["short_iv_entry"] = round(sum(entry) / len(entry), 6) if entry else None
+    except Exception as exc:  # noqa: BLE001
+        view["iv_unavailable"] = str(exc)[:200]
+    return view
 
 
 def _exit_gate_context(instance, bar, *, gateway=None):
@@ -489,6 +532,7 @@ def _exit_gate_context(instance, bar, *, gateway=None):
         "status": "EXIT_GATE_EXIT" if decision.is_exit else "HOLDING",
         "reason": decision.ledger_text(),
         "exit_gate": payload,
+        "live_view": _live_hold_view(instance, bar, legs, quotes, spot),
         "state_data": {"exit_gate_state": saved, "exit_evaluation": payload["metrics"]},
     }
 

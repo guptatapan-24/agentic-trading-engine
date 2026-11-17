@@ -317,3 +317,29 @@ def test_history_extras_measure_ten_day_vol_and_the_two_session_bias():
     assert extras["directional_bias"] == pytest.approx(1.0)
     flat = gate_runtime.history_extras(frame, date(2026, 11, 16), closes[-2], 325.05)
     assert flat["directional_bias"] == pytest.approx(0.0)
+
+
+def test_the_hold_also_records_a_live_view_without_another_gateway_call(monkeypatch, settings):
+    from apps.strategies import option_execution
+
+    instance, _ = _holding_condor()
+    calls = []
+    original = option_execution._observation
+    monkeypatch.setattr(option_execution, "_observation",
+                        lambda *a, **k: calls.append(k.get("chain_rows")) or original(*a, **k))
+    context = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 14, 50), 27.70)
+    assert context["status"] == "HOLDING"
+    view = context["live_view"]
+    assert view["basis"] == "LIVE"
+    assert calls == [[]]  # RPS now uses no chain: the hold fetched only spot + the held legs
+    assert "rps" in view or "rps_unavailable" in view
+
+
+def test_a_failing_live_view_never_changes_the_hold_decision(monkeypatch, settings):
+    from apps.strategies import option_execution
+
+    instance, _ = _holding_condor()
+    monkeypatch.setattr(option_execution, "_observation", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
+    context = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 14, 50), 27.70)
+    assert (context["status"], context["exit_gate"]["action"]) == ("HOLDING", "HOLD")
+    assert context["live_view"]["rps_unavailable"] == "db down"

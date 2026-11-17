@@ -4,6 +4,7 @@ Redis holds a sorted set of lease expiry times, so a crashed worker cannot leak 
 If Redis is unreachable the limiter degrades to a per-process semaphore: intelligence fails open (R2), it never blocks
 or raises into trading code.
 """
+import math
 import threading
 import time
 import uuid
@@ -13,16 +14,10 @@ from django.conf import settings
 
 from .base import LlmError
 
-# KEYS[1]=set, ARGV: now, lease_seconds, max, token. Returns 1 when the lease was taken.
-_ACQUIRE = """
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[3]) then
-  redis.call('ZADD', KEYS[1], tonumber(ARGV[1]) + tonumber(ARGV[2]), ARGV[4])
-  redis.call('EXPIRE', KEYS[1], math.ceil(tonumber(ARGV[2])) + 5)
-  return 1
-end
-return 0
-"""
+# The platform Redis refuses scripts (EVAL/EVALSHA) for this app, so the slot is taken with an optimistic transaction:
+# WATCH the set, count live leases, and only then MULTI/EXEC the add. If another process changed the set in between,
+# EXEC aborts (WatchError) and the attempt is repeated, so at most `max` live leases can ever exist.
+_MAX_TRANSACTION_RETRIES = 8
 
 
 class LlmBusy(LlmError):
@@ -60,10 +55,31 @@ class ConcurrencyLimiter:
         if client is None:
             return None
         try:
-            return bool(client.eval(_ACQUIRE, 1, self.key, time.time(), self.lease, self.max, token))
+            return self._acquire(client, token)
         except Exception:
             self._redis_failed = True  # stay local for this process; a restart retries Redis
             return None
+
+    def _acquire(self, client, token):
+        import redis
+
+        for _attempt in range(_MAX_TRANSACTION_RETRIES):
+            now = time.time()
+            with client.pipeline() as pipe:
+                try:
+                    pipe.watch(self.key)
+                    if pipe.zcount(self.key, f"({now}", "+inf") >= self.max:  # live leases only
+                        pipe.unwatch()
+                        return False
+                    pipe.multi()
+                    pipe.zremrangebyscore(self.key, "-inf", now)
+                    pipe.zadd(self.key, {token: now + self.lease})
+                    pipe.expire(self.key, int(math.ceil(self.lease)) + 5)
+                    pipe.execute()
+                    return True
+                except redis.WatchError:
+                    continue  # another process took or freed a slot meanwhile: look again
+        return False  # heavy contention: treated as busy, the caller keeps trying until its deadline
 
     @contextmanager
     def slot(self, wait_seconds=30.0):

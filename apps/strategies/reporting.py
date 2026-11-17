@@ -170,6 +170,93 @@ def _snapshot_evidence(snapshot):
     }
 
 
+GATE_HOLD_KEYS = ("capture", "peak_capture", "pnl_points_mid", "locked_profit_after_close_rs", "cost_to_close_mid",
+                  "cost_to_close_exec", "entry_credit", "max_loss", "trading_days_to_expiry")
+SOFT_HOLD_KEYS = ("current_pnl", "peak_pnl", "max_profit", "profit_capture_pct", "profit_giveback_pct",
+                  "iv_change_pct", "volume_change_pct", "probability_of_profit", "probability_of_loss",
+                  "expected_pnl_if_hold", "current_iv", "dte")
+
+
+def _hold_view(option):
+    """The open trade on this bar: the exit check's own numbers (measured, never filled in) plus the live RPS / IV.
+
+    Entry scores (RPS, IV score, TQS) stay what they were at entry -- the record of why the trade was taken; this is
+    the position-monitoring side. When the check could not run, ``unavailable`` says why and no number is shown.
+    """
+    gate, soft = option.get("exit_gate") or {}, option.get("exit_decision") or {}
+    live = option.get("live_view") or {}
+    if gate:
+        metrics = gate.get("metrics") or {}
+        view = {"source": "EXIT_GATE", "action": gate.get("action"), "reason": gate.get("reason"),
+                "detail": gate.get("detail"), "profile": gate.get("profile"),
+                "stop_cost_to_close": gate.get("stop_cost_to_close"), "quote_error": gate.get("quote_error"),
+                **{key: metrics.get(key) for key in GATE_HOLD_KEYS}}
+        if not metrics:
+            view["unavailable"] = gate.get("detail") or gate.get("quote_error") or "the exit gate had no fresh quotes"
+    elif soft:
+        metrics = soft.get("metrics") or {}
+        view = {"source": "SOFT_EXIT", "action": soft.get("decision"), "reason_codes": soft.get("reason_codes"),
+                **{key: metrics.get(key) for key in SOFT_HOLD_KEYS}}
+    elif option.get("status") == "LOCKED_POSITION":
+        view = {"source": None, "unavailable": option.get("reason") or "the hold check could not run"}
+    else:
+        return None
+    view["live"] = {key: live.get(key) for key in (
+        "rps", "rps_note", "rps_unavailable", "atr_support", "atr_resistance",
+        "short_iv_now", "short_iv_entry", "iv_unavailable")} if live else None
+    return view
+
+
+def _selector_view(selection):
+    """The two-sided selector's own measures (it has no IV score or TQS), when the row came from it."""
+    if not str(selection.get("model") or "").startswith("finflock-structure-selector"):
+        return None
+    inputs = selection.get("inputs") or {}
+    iv, rv = _float(inputs.get("iv_atm")), _float(inputs.get("realised_vol_10d"))
+    return {
+        "structure": selection.get("structure"), "expiry": selection.get("expiry"),
+        "trading_days_to_expiry": selection.get("trading_days_to_expiry"),
+        "iv_atm": iv, "realised_vol_10d": rv, "iv_rv": round(iv / rv, 4) if iv and rv else None,
+        "breach_put": selection.get("breach_prob_put"), "breach_call": selection.get("breach_prob_call"),
+        "est_credit": selection.get("est_credit"), "max_loss": selection.get("max_loss"),
+        "reason": selection.get("reason"),
+    }
+
+
+def _float(value):
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pct(value, digits=0):
+    number = _float(value)
+    return "—" if number is None else f"{number * 100:.{digits}f}%"
+
+
+def _hold_line(hold):
+    """One sentence for the 'Why' column of a holding row."""
+    if hold.get("unavailable"):
+        return f"Live hold values unavailable: {hold['unavailable']}"
+    if hold.get("source") == "EXIT_GATE":
+        parts = [f"captured {_pct(hold.get('capture'))} (peak {_pct(hold.get('peak_capture'))})"]
+        if hold.get("cost_to_close_mid") is not None:
+            stop = hold.get("stop_cost_to_close")
+            parts.append(f"close cost {_text(hold['cost_to_close_mid'])}" + (f" · stop at {_text(stop)}" if stop else ""))
+        if hold.get("locked_profit_after_close_rs") is not None:
+            parts.append(f"₹{_text(hold['locked_profit_after_close_rs'])} if closed now")
+        if hold.get("trading_days_to_expiry") is not None:
+            parts.append(f"{_text(hold['trading_days_to_expiry'], 2)} trading days left")
+        return f"Exit check {hold.get('action') or ''}: " + " · ".join(parts)
+    parts = [f"P&L {_text(hold.get('current_pnl'))}", f"captured {_pct(hold.get('profit_capture_pct'))}",
+             f"giveback {_pct(hold.get('profit_giveback_pct'))}", f"IV {_pct(hold.get('iv_change_pct'))}",
+             f"POP {_pct(hold.get('probability_of_profit'))}"]
+    if hold.get("dte") is not None:
+        parts.append(f"{hold['dte']} DTE")
+    return "Soft-exit check: " + " · ".join(parts)
+
+
 def _run_row(run, parameters, snapshots):
     context = run.context_snapshot or {}
     bar = context.get("bar") or {}
@@ -235,6 +322,10 @@ def _run_row(run, parameters, snapshots):
         "candidates": [_candidate(item) for item in rankings],
         "orders": [],
         "target_count": len(targets),
+        # RPS / IV score / TQS on a holding or exit row are the entry values the structure is locked to.
+        "values_basis": "ENTRY" if decision in {"HOLDING", "EXITED"} and snapshot is not None else "BAR",
+        "hold": _hold_view(option) if decision in {"HOLDING", "EXITED"} else None,
+        "selector": _selector_view(selection),
     }
     row["rps_passed"] = _passed(row["rps"], row["rps_threshold"])
     row["iv_passed"] = _passed(row["iv_score"], row["iv_score_threshold"])
@@ -250,12 +341,23 @@ def _run_row(run, parameters, snapshots):
     elif decision == "EXITED":
         reason = (signal.reason if signal else "") or "Exit"
         details = [option.get("reason")] if option.get("reason") and option.get("reason") != reason else []
+        if row["hold"] and not row["hold"].get("unavailable"):
+            details.append("At exit: " + _hold_line(row["hold"]))
     elif decision == "HOLDING":
         reason = f"Holding {_label(selected_key) or 'position'}: {option.get('reason') or (signal.reason if signal else '')}".rstrip(": ")
-        details = ["RPS, IV score, TQS and the ATR band are the entry values this structure is locked to"] if snapshot else []
-        gate = option.get("exit_gate") or {}
-        if gate.get("stop_cost_to_close") is not None:
-            details.append(f"Exit gate ({gate.get('profile')}): stop when cost to close reaches {gate['stop_cost_to_close']}")
+        details = []
+        if row["hold"]:
+            details.append(_hold_line(row["hold"]))
+            live = row["hold"].get("live") or {}
+            now = []
+            if live.get("rps") is not None:
+                now.append(f"RPS now {_text(live['rps'], 2)} (entry {_text(row['rps'], 2) or '—'})")
+            if live.get("short_iv_now") is not None:
+                now.append(f"short-leg IV {_pct(live['short_iv_now'], 1)} (entry {_pct(live.get('short_iv_entry'), 1)})")
+            if now:
+                details.append(" · ".join(now))
+        if snapshot:
+            details.append("RPS, IV score, TQS and the ATR band in the columns are the entry values (locked)")
     else:
         reason = option.get("reason") or (signal.reason if signal else "") or "No action"
         if status == "EXPIRY_ALREADY_ENTERED" and signal:

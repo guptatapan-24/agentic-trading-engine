@@ -170,6 +170,8 @@ def _broker_url():
 
 
 CELERY_BROKER_URL = _broker_url()
+# Redis ACL refuses scripts (EVAL/EVALSHA): kombu's unacked-restore mutex is released with plain WATCH/MULTI instead.
+CELERY_REDIS_LUA_FREE_LOCKS = os.getenv("CELERY_REDIS_LUA_FREE_LOCKS", "true").strip().lower() in {"1", "true", "yes", "on"}
 if REDIS_KEY_PREFIX:
     # kombu prepends this to every queue, binding and unacked key, so an ACL limited to the prefix is respected.
     CELERY_BROKER_TRANSPORT_OPTIONS = {"global_keyprefix": REDIS_KEY_PREFIX}
@@ -236,6 +238,9 @@ PORTFOLIO_TARGET_STRATEGY_ISOLATION = os.getenv("PORTFOLIO_TARGET_STRATEGY_ISOLA
 # Strategies whose trades on one contract cancel out exactly settle between themselves at the reference price
 # (no broker order, no commission) instead of neither being credited (apps/rebalancing/services.py).
 PORTFOLIO_INTERNAL_CROSS_ENABLED = os.getenv("PORTFOLIO_INTERNAL_CROSS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+# Lifecycle HOLD/FLATTEN (operator flatten, kill/error policies) target exact strategy-attributed quantities, option
+# flattens close shorts first, and an operator flatten does not go stale (apps/rebalancing/coordinator.py).
+PORTFOLIO_LIFECYCLE_EXACT_QUANTITY = os.getenv("PORTFOLIO_LIFECYCLE_EXACT_QUANTITY", "true").strip().lower() in {"1", "true", "yes", "on"}
 # A new option structure is held back before any leg is bought when the account cannot fund all of it
 # (wings' premium + short legs' collateral), so a strategy is never left holding only its wings.
 PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK = os.getenv("PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK", "true").strip().lower() in {"1", "true", "yes", "on"}

@@ -236,7 +236,8 @@ def test_entry_row_says_why_the_trade_was_placed_and_the_pnl_is_strategy_scoped(
     assert hold["decision"] == "HOLDING" and hold["reason"] == "Holding IRON CONDOR: No soft-exit trigger fired"
     # A hold reports its own bar's close, and is explicit that the scores are the locked entry's.
     assert hold["spot"] == "22100" and hold["rps"] == "74.2000"
-    assert "entry values this structure is locked to" in hold["reason_details"][0]
+    assert hold["values_basis"] == "ENTRY"
+    assert any("entry values (locked)" in item for item in hold["reason_details"])
 
     exit_time = entered_at + timedelta(days=1)
     _fill(portfolio, short_call, "BUY", 1, 30, "sc-exit", attributions=[(instance, D(1))], when=exit_time)
@@ -281,3 +282,33 @@ def test_chart_shows_the_atr_boundary_and_only_entry_and_exit_points(client):
     assert pnl["open_position"] is False and D(pnl["unrealized_pnl"]) == 0
     # Longs lost 10 each, shorts gained 10 each: flat gross, eight fills of fees.
     assert D(pnl["gross_realized_pnl"]) == 0 and D(pnl["running_pnl"]) == D(-16)
+
+
+def test_holding_rows_show_the_live_exit_check_and_rps_now_next_to_the_locked_entry_scores():
+    from apps.strategies.reporting import _hold_view, _hold_line, _selector_view
+
+    option = {
+        "status": "HOLDING",
+        "exit_gate": {"action": "HOLD", "reason": "NO_EXIT", "detail": "hold", "profile": "NEUTRAL",
+                      "stop_cost_to_close": 62.0,
+                      "metrics": {"capture": 0.42, "peak_capture": 0.55, "cost_to_close_mid": 18.4,
+                                  "locked_profit_after_close_rs": 1240.5, "trading_days_to_expiry": 3.2,
+                                  "entry_credit": 31.7, "max_loss": 68.3}},
+        "live_view": {"rps": 61.2, "short_iv_now": 0.151, "short_iv_entry": 0.142},
+    }
+    hold = _hold_view(option)
+    assert hold["capture"] == 0.42 and hold["live"]["rps"] == 61.2
+    line = _hold_line(hold)
+    assert "captured 42% (peak 55%)" in line and "stop at 62.00" in line and "3.20 trading days left" in line
+
+    # a bar whose quotes were missing shows why, never numbers
+    blind = _hold_view({"status": "HOLDING", "exit_gate": {"action": "DEFER", "detail": "stale quotes", "metrics": {}}})
+    assert _hold_line(blind) == "Live hold values unavailable: stale quotes"
+    assert _hold_view({"status": "LOCKED_POSITION", "reason": "legs mismatch"})["unavailable"] == "legs mismatch"
+
+    selector = _selector_view({"model": "finflock-structure-selector-1.0.0", "structure": "NO_TRADE",
+                               "expiry": "2026-11-24", "trading_days_to_expiry": 3.6,
+                               "inputs": {"iv_atm": 0.11, "realised_vol_10d": 0.10},
+                               "breach_prob_put": 0.18, "breach_prob_call": 0.21})
+    assert selector["iv_rv"] == 1.1 and selector["expiry"] == "2026-11-24"
+    assert _selector_view({"model": "rps-templates"}) is None

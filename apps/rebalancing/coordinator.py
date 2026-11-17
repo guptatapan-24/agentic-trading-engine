@@ -596,6 +596,7 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
             continue
 
         lifecycle_targets = {target.instrument_id: target for target in targets}
+        lifecycle_exact = getattr(settings, "PORTFOLIO_LIFECYCLE_EXACT_QUANTITY", True)
         if lifecycle == "FLATTEN_REQUESTED":
             if not targets:
                 rejected.append({"strategy_instance_id":instance.pk,"reason":"MISSING_FLATTEN_TARGET"})
@@ -612,7 +613,9 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                 })
                 if not version or target.strategy_version_id != version.pk:
                     rejected.append({"strategy_instance_id":instance.pk,"target_id":target.pk,"reason":"INACTIVE_STRATEGY_VERSION"});invalid=True
-                elif age > max_age:
+                elif age > max_age and not (lifecycle_exact and (target.metadata or {}).get("operator")):
+                    # An operator's flatten is a standing instruction until the strategy is flat, not a market
+                    # signal that loses meaning with age; letting it expire left the position open silently.
                     rejected.append({"strategy_instance_id":instance.pk,"target_id":target.pk,"reason":"STALE_TARGET","age_seconds":age});invalid=True
                 else:
                     source_runs.add(target.run_id)
@@ -632,6 +635,16 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
             contract_multiplier = _decimal(instrument.multiplier) or D(1)
             effective_weight = quantity*price*contract_multiplier/account_nav if account_nav>0 else D(0)
             current_attributed_quantity = _decimal(row.quantity) if row else D(0)
+            metadata = dict(lifecycle_target.metadata or {}) if lifecycle_target else {}
+            if lifecycle_exact:
+                # HOLD keeps and FLATTEN zeroes exactly the strategy-attributed contracts: an exact quantity, never a
+                # weight. As a weight, a flatten fell under the drift threshold (small legs skipped), went through the
+                # stock ADV sizer (options have no ADV -> zero quantity, rejected) and lost the option staging.
+                exact_quantity_instruments.add(instrument_id)
+                if behavior == "FLATTEN" and instrument.asset_class == "OPT":
+                    # Close like the automatic option exit: buy back shorts first, then sell the protection.
+                    metadata = {**metadata, "option_strategy": metadata.get("option_strategy") or instance.definition.key,
+                                "exit": True}
             contribution = {
                 "strategy_instance_id":instance.pk,"strategy_version_id":version.pk if version else None,
                 "strategy_version":version.version if version else instance.version,
@@ -641,7 +654,7 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                 "age_seconds":0,"lifecycle":lifecycle,"lifecycle_policy":behavior,
                 "target_type":lifecycle_target.target_type if lifecycle_target else "HOLD",
                 "target_weight":None,"target_quantity":str(quantity),
-                "target_metadata":lifecycle_target.metadata if lifecycle_target else {},
+                "target_metadata":metadata,
                 "contract_multiplier":str(contract_multiplier),"capital_share":None,
                 "effective_weight":str(effective_weight),"attributed_quantity":str(current_attributed_quantity),
                 "desired_attributed_quantity":str(quantity),
