@@ -818,6 +818,69 @@ export interface StrategyLedgerRow {
   target_count: number
   reason: string
   reason_details: string[]
+  /** ENTRY: RPS / IV score / TQS are the values the open structure was entered on (holding and exit rows). */
+  values_basis?: 'ENTRY' | 'BAR'
+  /** The open trade on this bar (holding and exit rows): the exit check's own numbers plus live RPS / IV. */
+  hold?: StrategyLedgerHold | null
+  /** Two-sided selector rows: its own measures (it has no IV score or TQS). */
+  selector?: StrategyLedgerSelector | null
+}
+
+export interface StrategyLedgerHold {
+  source: 'EXIT_GATE' | 'SOFT_EXIT' | null
+  unavailable?: string
+  action?: string | null
+  reason?: string | null
+  detail?: string | null
+  profile?: string | null
+  stop_cost_to_close?: number | null
+  quote_error?: string | null
+  capture?: number | null
+  peak_capture?: number | null
+  pnl_points_mid?: number | null
+  locked_profit_after_close_rs?: number | null
+  cost_to_close_mid?: number | null
+  cost_to_close_exec?: number | null
+  entry_credit?: number | null
+  max_loss?: number | null
+  trading_days_to_expiry?: number | null
+  reason_codes?: string[] | null
+  current_pnl?: number | null
+  peak_pnl?: number | null
+  max_profit?: number | null
+  profit_capture_pct?: number | null
+  profit_giveback_pct?: number | null
+  iv_change_pct?: number | null
+  volume_change_pct?: number | null
+  probability_of_profit?: number | null
+  probability_of_loss?: number | null
+  expected_pnl_if_hold?: number | null
+  current_iv?: number | null
+  dte?: number | null
+  live?: {
+    rps?: number | null
+    rps_note?: string | null
+    rps_unavailable?: string | null
+    atr_support?: number | null
+    atr_resistance?: number | null
+    short_iv_now?: number | null
+    short_iv_entry?: number | null
+    iv_unavailable?: string | null
+  } | null
+}
+
+export interface StrategyLedgerSelector {
+  structure: string | null
+  expiry: string | null
+  trading_days_to_expiry: number | null
+  iv_atm: number | null
+  realised_vol_10d: number | null
+  iv_rv: number | null
+  breach_put: number | null
+  breach_call: number | null
+  est_credit: number | null
+  max_loss: number | null
+  reason: string | null
 }
 
 export interface StrategyPnlLeg {

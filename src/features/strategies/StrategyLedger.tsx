@@ -4,7 +4,7 @@ import ToggleButton from '@mui/material/ToggleButton'
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import {DataGrid, type GridColDef} from '@mui/x-data-grid'
 import type {UseQueryResult} from '@tanstack/react-query'
-import type {DecimalValue, StrategyLedgerDecision, StrategyLedgerRow} from '../../api/types'
+import type {DecimalValue, StrategyLedgerDecision, StrategyLedgerHold, StrategyLedgerRow, StrategyLedgerSelector} from '../../api/types'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
 import {TerminalMuiProvider, terminalGridSx} from '../../components/ui/muiTheme'
 
@@ -37,14 +37,39 @@ export function DecisionChip({decision}: {decision: StrategyLedgerDecision}) {
   return <Chip size="small" label={config.label} color={config.color} variant={config.color === 'default' ? 'outlined' : 'filled'} sx={{fontWeight: 650, fontSize: 12}} />
 }
 
-/** A score against its floor: green when it cleared, red when it did not. */
-export function ScoreCell({value, threshold, passed}: {value: DecimalValue | null; threshold: DecimalValue | null; passed: boolean | null}) {
-  if (numeric(value) === null) return <span className="ledger-muted">—</span>
-  const tone = passed === true ? 'ledger-pass' : passed === false ? 'ledger-fail' : ''
+/** A score against its floor: green when it cleared, red when it did not. On a holding or exit row the score is
+ * the entry's (`entry`): shown greyed and labelled, not coloured as a new decision, with the live value below. */
+export function ScoreCell({value, threshold, passed, entry = false, now}: {value: DecimalValue | null; threshold: DecimalValue | null; passed: boolean | null; entry?: boolean; now?: string | null}) {
+  if (numeric(value) === null) return now ? <span className="ledger-score"><span className="ledger-muted">—</span><small className="ledger-now">{now}</small></span> : <span className="ledger-muted">—</span>
+  const tone = entry ? 'ledger-entry' : passed === true ? 'ledger-pass' : passed === false ? 'ledger-fail' : ''
   return <span className="ledger-score">
     <strong className={`mono ${tone}`}>{formatNumber(value, 2)}</strong>
-    {numeric(threshold) !== null && <small>{passed ? '≥' : '<'} {formatNumber(threshold, 2)}</small>}
+    {entry ? <small>at entry</small> : numeric(threshold) !== null && <small>{passed ? '≥' : '<'} {formatNumber(threshold, 2)}</small>}
+    {now && <small className="ledger-now">{now}</small>}
   </span>
+}
+
+function pct(value: number | null | undefined, digits = 0) {
+  return value === null || value === undefined ? '—' : `${(value * 100).toFixed(digits)}%`
+}
+
+/** The live value shown under an entry score on holding rows. */
+function liveRps(row: StrategyLedgerRow) {
+  const rps = row.hold?.live?.rps
+  return rps === null || rps === undefined ? null : `now ${formatNumber(rps, 2)}`
+}
+
+function liveIv(row: StrategyLedgerRow) {
+  const live = row.hold?.live
+  if (live?.short_iv_now != null) return `short IV ${pct(live.short_iv_now, 1)}${live.short_iv_entry != null ? ` (entry ${pct(live.short_iv_entry, 1)})` : ''}`
+  if (row.selector?.iv_rv != null) return `IV/RV ${formatNumber(row.selector.iv_rv, 2)}`
+  return null
+}
+
+function selectorBreach(row: StrategyLedgerRow) {
+  const selector = row.selector
+  if (!selector || (selector.breach_put == null && selector.breach_call == null)) return null
+  return `breach P ${pct(selector.breach_put)} · C ${pct(selector.breach_call)}`
 }
 
 const compactTime = new Intl.DateTimeFormat(undefined, {day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false})
@@ -95,17 +120,17 @@ const columns: GridColDef<StrategyLedgerRow>[] = [
   {
     field: 'rps', headerName: 'RPS', width: 86, type: 'number', headerAlign: 'left', align: 'left',
     valueGetter: (value) => numeric(value as DecimalValue),
-    renderCell: ({row}) => <ScoreCell value={row.rps} threshold={row.rps_threshold} passed={row.rps_passed} />,
+    renderCell: ({row}) => <ScoreCell value={row.rps} threshold={row.rps_threshold} passed={row.rps_passed} entry={row.values_basis === 'ENTRY'} now={liveRps(row)} />,
   },
   {
     field: 'iv_score', headerName: 'IV score', width: 86, type: 'number', headerAlign: 'left', align: 'left',
     valueGetter: (value) => numeric(value as DecimalValue),
-    renderCell: ({row}) => <ScoreCell value={row.iv_score} threshold={row.iv_score_threshold} passed={row.iv_passed} />,
+    renderCell: ({row}) => <ScoreCell value={row.iv_score} threshold={row.iv_score_threshold} passed={row.iv_passed} entry={row.values_basis === 'ENTRY'} now={liveIv(row)} />,
   },
   {
     field: 'tqs', headerName: 'TQS', width: 86, type: 'number', headerAlign: 'left', align: 'left',
     valueGetter: (value) => numeric(value as DecimalValue),
-    renderCell: ({row}) => <ScoreCell value={row.tqs} threshold={row.tqs_threshold} passed={row.tqs_passed} />,
+    renderCell: ({row}) => <ScoreCell value={row.tqs} threshold={row.tqs_threshold} passed={row.tqs_passed} entry={row.values_basis === 'ENTRY'} now={selectorBreach(row)} />,
   },
   {
     field: 'spot', headerName: 'Spot', width: 92, type: 'number', headerAlign: 'left', align: 'left',
@@ -194,15 +219,17 @@ function LedgerRowDrawer({row, onClose}: {row: StrategyLedgerRow | null; onClose
       {row.reason_details.length > 0 && <ul>{row.reason_details.map((detail) => <li key={detail}>{detail}</li>)}</ul>}
     </section>
     <dl className="detail-list columns">
-      <div><dt>RPS</dt><dd><ScoreCell value={row.rps} threshold={row.rps_threshold} passed={row.rps_passed} /></dd></div>
-      <div><dt>IV score</dt><dd><ScoreCell value={row.iv_score} threshold={row.iv_score_threshold} passed={row.iv_passed} /></dd></div>
-      <div><dt>TQS</dt><dd><ScoreCell value={row.tqs} threshold={row.tqs_threshold} passed={row.tqs_passed} /></dd></div>
+      <div><dt>RPS</dt><dd><ScoreCell value={row.rps} threshold={row.rps_threshold} passed={row.rps_passed} entry={row.values_basis === 'ENTRY'} now={liveRps(row)} /></dd></div>
+      <div><dt>IV score</dt><dd><ScoreCell value={row.iv_score} threshold={row.iv_score_threshold} passed={row.iv_passed} entry={row.values_basis === 'ENTRY'} now={liveIv(row)} /></dd></div>
+      <div><dt>TQS</dt><dd><ScoreCell value={row.tqs} threshold={row.tqs_threshold} passed={row.tqs_passed} entry={row.values_basis === 'ENTRY'} /></dd></div>
       <div><dt>IV rank / percentile</dt><dd className="mono">{formatNumber(row.iv_rank, 2)} / {formatNumber(row.iv_percentile, 2)}</dd></div>
       <div><dt>Spot</dt><dd className="mono">{formatNumber(row.spot ?? row.bar_close, 2)}</dd></div>
       <div><dt>ATR band</dt><dd className="mono">{formatNumber(row.atr_support, 2)} – {formatNumber(row.atr_resistance, 2)}</dd></div>
       <div><dt>OI walls</dt><dd className="mono">{formatNumber(row.oi_support, 2)} – {formatNumber(row.oi_resistance, 2)}</dd></div>
       <div><dt>Gate status</dt><dd><StatusBadge status={row.status || 'UNKNOWN'} /></dd></div>
     </dl>
+    {row.hold && <LiveExitCheck hold={row.hold} exited={row.decision === 'EXITED'} entryRps={row.rps} />}
+    {row.selector && <SelectorMeasures selector={row.selector} />}
     {row.candidates.length > 0 && <>
       <h4 className="ledger-drawer-heading">Candidate structures</h4>
       <DataTable
@@ -236,8 +263,58 @@ function LedgerRowDrawer({row, onClose}: {row: StrategyLedgerRow | null; onClose
   </DetailDrawer>
 }
 
+/** The open trade on this bar, from the exit check itself; never filled in when the check could not run. */
+export function LiveExitCheck({hold, exited, entryRps}: {hold: StrategyLedgerHold; exited: boolean; entryRps: DecimalValue | null}) {
+  const live = hold.live
+  const heading = exited ? 'At exit' : 'Live exit check'
+  if (hold.unavailable) return <section aria-label={heading}>
+    <h4 className="ledger-drawer-heading">{heading}</h4>
+    <p className="field-help">Live hold values unavailable: {hold.unavailable}</p>
+  </section>
+  const gate = hold.source === 'EXIT_GATE'
+  return <section aria-label={heading}>
+    <h4 className="ledger-drawer-heading">{heading}{gate && hold.profile ? ` · ${hold.profile} profile` : ''}</h4>
+    <dl className="detail-list columns">
+      <div><dt>Action</dt><dd><StatusBadge status={hold.action || 'UNKNOWN'} />{hold.reason && hold.reason !== hold.action && <small> {hold.reason.replaceAll('_', ' ').toLowerCase()}</small>}</dd></div>
+      {gate ? <>
+        <div><dt>Credit captured</dt><dd className="mono">{pct(hold.capture)} <small>peak {pct(hold.peak_capture)}</small></dd></div>
+        <div><dt>Cost to close (mid / exec)</dt><dd className="mono">{formatNumber(hold.cost_to_close_mid ?? null, 2)} / {formatNumber(hold.cost_to_close_exec ?? null, 2)}</dd></div>
+        <div><dt>Hard stop at cost to close</dt><dd className="mono">{formatNumber(hold.stop_cost_to_close ?? null, 2)}</dd></div>
+        <div><dt>Profit if closed now</dt><dd className="mono">₹{formatNumber(hold.locked_profit_after_close_rs ?? null, 2)}</dd></div>
+        <div><dt>Entry credit / max loss (pts)</dt><dd className="mono">{formatNumber(hold.entry_credit ?? null, 2)} / {formatNumber(hold.max_loss ?? null, 2)}</dd></div>
+        <div><dt>Trading days to expiry</dt><dd className="mono">{formatNumber(hold.trading_days_to_expiry ?? null, 2)}</dd></div>
+      </> : <>
+        <div><dt>P&amp;L now / peak</dt><dd className="mono">{formatNumber(hold.current_pnl ?? null, 2)} / {formatNumber(hold.peak_pnl ?? null, 2)}</dd></div>
+        <div><dt>Captured / given back</dt><dd className="mono">{pct(hold.profit_capture_pct)} / {pct(hold.profit_giveback_pct)}</dd></div>
+        <div><dt>IV / volume change</dt><dd className="mono">{pct(hold.iv_change_pct)} / {pct(hold.volume_change_pct)}</dd></div>
+        <div><dt>POP / P(loss)</dt><dd className="mono">{pct(hold.probability_of_profit)} / {pct(hold.probability_of_loss)}</dd></div>
+        <div><dt>Expected P&amp;L if held</dt><dd className="mono">{formatNumber(hold.expected_pnl_if_hold ?? null, 2)}</dd></div>
+        <div><dt>DTE</dt><dd className="mono">{hold.dte ?? '—'}</dd></div>
+      </>}
+      <div><dt>RPS now / at entry</dt><dd className="mono">{live?.rps != null ? formatNumber(live.rps, 2) : '—'} / {formatNumber(entryRps, 2)}{live?.rps_note && <small> {live.rps_note}</small>}{live?.rps_unavailable && <small> unavailable: {live.rps_unavailable}</small>}</dd></div>
+      <div><dt>Short-leg IV now / at entry</dt><dd className="mono">{pct(live?.short_iv_now, 1)} / {pct(live?.short_iv_entry, 1)}</dd></div>
+    </dl>
+    {hold.quote_error && <p className="field-help">Quotes: {hold.quote_error}</p>}
+  </section>
+}
+
+/** The two-sided selector's own measures: it weighs IV against realised volatility and breach odds, not IV score / TQS. */
+export function SelectorMeasures({selector}: {selector: StrategyLedgerSelector}) {
+  return <section aria-label="Selector measures">
+    <h4 className="ledger-drawer-heading">Two-sided selector</h4>
+    <dl className="detail-list columns">
+      <div><dt>Structure</dt><dd>{selector.structure?.replaceAll('_', ' ') || '—'}</dd></div>
+      <div><dt>Expiry</dt><dd className="mono">{selector.expiry || '—'} <small>{formatNumber(selector.trading_days_to_expiry, 2)} trading days</small></dd></div>
+      <div><dt>ATM IV / realised vol 10d</dt><dd className="mono">{pct(selector.iv_atm, 1)} / {pct(selector.realised_vol_10d, 1)}</dd></div>
+      <div><dt>IV / RV</dt><dd className="mono">{formatNumber(selector.iv_rv, 2)}</dd></div>
+      <div><dt>Breach put / call</dt><dd className="mono">{pct(selector.breach_put)} / {pct(selector.breach_call)}</dd></div>
+      <div><dt>Est. credit / max loss</dt><dd className="mono">{formatNumber(selector.est_credit, 2)} / {formatNumber(selector.max_loss, 2)}</dd></div>
+    </dl>
+  </section>
+}
+
 export function StrategyLedgerPanel({query, pageSize, title = 'Decision ledger'}: {query: UseQueryResult<StrategyLedgerRow[], Error>; pageSize?: number; title?: string}) {
-  const description = 'Every evaluated bar: RPS, IV score and TQS against their floors, the ATR band, and exactly why a trade was or was not placed'
+  const description = 'Every evaluated bar: RPS, IV score and TQS against their floors, the ATR band, and exactly why a trade was or was not placed. While a trade is open the scores are its entry values; the live exit check is shown beside them.'
   if (query.isLoading) return <TerminalPanel id="strategy-ledger" title={title} description={description}><Skeleton lines={6} /></TerminalPanel>
   if (query.isError) return <ErrorState title="Ledger is unavailable" error={query.error} onRetry={() => void query.refetch()} />
   const rows = Array.isArray(query.data) ? query.data : []

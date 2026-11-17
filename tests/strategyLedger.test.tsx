@@ -162,3 +162,49 @@ test('without order attribution a run of entry signals is drawn once', () => {
     ['09:31', '09:32', '09:33'].map((minute, index) => row({id: `run:${index}`, time: `2026-09-25T${minute}:00Z`, decision: 'ENTERED', orders: []})))
   expect(traces.find((trace) => trace.name === 'RPS + POP entry')?.x).toEqual([plotTime('2026-09-25T09:31:00Z')])
 })
+
+
+test('a holding row greys the entry scores, shows RPS and IV now, and the live exit check in its drawer', async () => {
+  const holding = row({
+    id: 'run:3', run_id: 3, time: '2026-09-05T10:00:00Z', decision: 'HOLDING', signal_type: 'HOLD_OPTIONS', status: 'HOLDING',
+    gate: null, rps: '74.2', iv_score: 68, tqs: '72.5', selected_strategy: 'IRON_CONDOR', values_basis: 'ENTRY',
+    reason: 'Holding IRON CONDOR: HOLD', reason_details: ['Exit check HOLD: captured 42% (peak 55%)'],
+    hold: {source: 'EXIT_GATE', action: 'HOLD', reason: 'HOLD', profile: 'NEUTRAL', stop_cost_to_close: 62,
+      capture: 0.42, peak_capture: 0.55, cost_to_close_mid: 18.4, cost_to_close_exec: 19.1, locked_profit_after_close_rs: 1240.5,
+      entry_credit: 31.7, max_loss: 68.3, trading_days_to_expiry: 3.2,
+      live: {rps: 61.2, rps_note: 'open-interest factor not measured while holding', short_iv_now: 0.151, short_iv_entry: 0.142}},
+  })
+  renderGrid([holding])
+  const grid = screen.getByRole('grid')
+  expect(within(grid).getAllByText('at entry')).toHaveLength(3)
+  expect(within(grid).getByText('now 61.2')).toBeInTheDocument()
+  expect(within(grid).getByText('short IV 15.1% (entry 14.2%)')).toBeInTheDocument()
+
+  await userEvent.click(within(grid).getByText('Holding IRON CONDOR: HOLD'))
+  const check = screen.getByLabelText('Live exit check')
+  expect(check).toHaveTextContent('NEUTRAL profile')
+  expect(check).toHaveTextContent('42%')
+  expect(check).toHaveTextContent('peak 55%')
+  expect(check).toHaveTextContent('Hard stop at cost to close62')
+  expect(check).toHaveTextContent('61.2 / 74.2')
+})
+
+
+test('a hold whose quotes were missing says why instead of showing numbers', async () => {
+  const blind = row({id: 'run:4', decision: 'HOLDING', values_basis: 'ENTRY', reason: 'Holding IRON CONDOR: DEFER',
+    hold: {source: 'EXIT_GATE', unavailable: 'stale quotes on 2 legs'}})
+  renderGrid([blind])
+  await userEvent.click(within(screen.getByRole('grid')).getByText('Holding IRON CONDOR: DEFER'))
+  expect(screen.getByLabelText('Live exit check')).toHaveTextContent('Live hold values unavailable: stale quotes on 2 legs')
+})
+
+
+test('a selector row shows IV/RV and breach odds where IV score and TQS would be', () => {
+  const selector = row({id: 'run:5', iv_score: null, tqs: null, iv_passed: null, tqs_passed: null,
+    selector: {structure: 'NO_TRADE', expiry: '2026-11-24', trading_days_to_expiry: 3.6, iv_atm: 0.11, realised_vol_10d: 0.1,
+      iv_rv: 1.1, breach_put: 0.18, breach_call: 0.21, est_credit: null, max_loss: null, reason: 'IV/RV 1.10 below 1.25'}})
+  renderGrid([selector])
+  const grid = screen.getByRole('grid')
+  expect(within(grid).getByText('IV/RV 1.1')).toBeInTheDocument()
+  expect(within(grid).getByText('breach P 18% · C 21%')).toBeInTheDocument()
+})

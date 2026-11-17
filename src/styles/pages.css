@@ -229,3 +229,6 @@
 
 .chart-pill { padding: .3rem .6rem; border-radius: 999px; background: #132634; color: #9cc2da; font-size: .68rem; letter-spacing: .04em; white-space: nowrap; }
 .ledger-time { white-space: nowrap; }
+/* Decision ledger: entry scores on holding rows are a record, not a new decision. */
+.ledger-entry { color: var(--text-muted); font-weight: 600; }
+.ledger-now { color: var(--text-secondary, inherit); }
