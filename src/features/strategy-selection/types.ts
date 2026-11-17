@@ -52,8 +52,10 @@ export interface EngineView {
   selection_score?: number | null
   risk_adjusted_return?: number | null
   net_expected_pnl?: number
-  engine_would_accept?: boolean
+  engine_would_accept?: boolean | null
   engine_rejection?: string | null
+  verdict_applies?: boolean
+  verdict_note?: string
   gate_failures?: string[]
   graded_shortfalls?: string[]
   gates?: Record<string, boolean>
@@ -140,7 +142,12 @@ export interface InstanceRecord {
   last_loss_exit_at: string | null
   open_positions: {structure: string; expiry: string | null; short_strikes: unknown[]}[]
   engine_gate: Record<string, unknown>
+  engine_path?: 'TWO_SIDED_SELECTOR' | 'RANKED_TEMPLATES'
+  engine_decision?: {status?: string; reason?: string; evaluated_at?: string; entry_score?: string | number; entry_threshold?: string | number; selection_evidence?: Record<string, unknown>}
 }
+
+export interface ChainCaptureInfo {expiry: string; captured_at: string; observed_at: string; age_s: number; strikes: number; source_instance_id: number | null}
+export interface ChainSourceInfo {source: 'STRATEGIES' | 'IBKR'; max_age_s?: number; captures: ChainCaptureInfo[]}
 
 export interface ConfigParameter {
   path: string

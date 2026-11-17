@@ -1,4 +1,4 @@
-import type {BoardPayload, Check} from './types'
+import type {BoardPayload, ChainSourceInfo, Check, InstanceRecord} from './types'
 import {CheckLine, CheckList, ModeBadge, StateBadge, Tile, dash, inr, num, pct, show} from './shared'
 
 const NODE_TITLES: Record<string, string> = {
@@ -52,6 +52,7 @@ export function FreshnessPanel({board}: {board: BoardPayload}) {
   return <section className="panel ss-section">
     <h3>Data freshness &amp; anchors</h3>
     <p className="ss-muted">Missing or stale inputs never count as a pass.</p>
+    <ChainSourceNote source={board.market.chain_source as ChainSourceInfo | undefined} />
     <CheckList checks={board.freshness} />
     <h3>Upcoming events</h3>
     {upcoming === null ? <p className="ss-muted">Event calendar unavailable (enable the intelligence context calendar).</p>
@@ -59,6 +60,35 @@ export function FreshnessPanel({board}: {board: BoardPayload}) {
         : <p className="ss-muted">No scheduled events in the next 30 days.</p>}
     {board.market.errors?.length ? <div className="ss-note ss-note-warning">{board.market.errors.map((e: string) => <div key={e}>{e}</div>)}</div> : null}
   </section>
+}
+
+function istTime(value: string): string {
+  const when = new Date(value)
+  return Number.isNaN(when.getTime()) ? value
+    : when.toLocaleString('en-IN', {timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false})
+}
+
+function ChainSourceNote({source}: {source?: ChainSourceInfo}) {
+  if (!source) return null
+  if (source.source === 'IBKR') return <p className="ss-muted">Option chain: the board's own IBKR snapshot.</p>
+  return <div className="ss-box">
+    <div><b>Option chain: reused from the strategies</b> (the board never asks IBKR itself; chains older than {Math.round((source.max_age_s ?? 900) / 60)} min are not used).</div>
+    {source.captures.length
+      ? source.captures.map((c) => <div key={c.expiry} className="ss-muted">Expiry {c.expiry}: {c.strikes} strikes, captured {Math.round(c.age_s)} s ago{c.source_instance_id ? ` by instance ${c.source_instance_id}` : ''}</div>)
+      : <div className="ss-muted">No recent strategy chain: the board evaluates when a strategy is scanning for an entry.</div>}
+  </div>
+}
+
+function EngineDecision({i}: {i: InstanceRecord}) {
+  const d = i.engine_decision || {}
+  const selector = i.engine_path === 'TWO_SIDED_SELECTOR'
+  return <div className="ss-box">
+    <div><b>Engine's own latest decision</b> · {selector ? 'two-sided selector (picks its own expiry and strikes)' : 'ranked template legs'}</div>
+    {d.status
+      ? <div className="ss-muted">{d.status}{d.evaluated_at ? ` at ${istTime(d.evaluated_at)} IST` : ''}: {d.reason || dash}{d.entry_score !== undefined ? ` · RPS ${show(d.entry_score)} vs ${show(d.entry_threshold)}` : ''}</div>
+      : <div className="ss-muted">No entry decision recorded yet.</div>}
+    {selector && <div className="ss-muted">Board candidates for this instance show the engine's numbers on the board's legs, not a would-enter verdict: this engine path does not rank template legs.</div>}
+  </div>
 }
 
 export function InstancePanel({board}: {board: BoardPayload}) {
@@ -72,6 +102,7 @@ export function InstancePanel({board}: {board: BoardPayload}) {
       <div className="ss-muted">Engine state {i.engine_state}{i.enabled ? '' : ' (disabled)'} · lots {i.lots} · last evaluation {i.monitoring_age_s === null ? 'none' : `${Math.round(i.monitoring_age_s)} s ago`}</div>
       {i.pending_order_ref && <div className="ss-muted">Pending {i.pending_order_ref}</div>}
       {i.open_positions.map((p) => <div key={String(p.expiry)} className="ss-muted">Open: {p.structure} {p.expiry} shorts {show(p.short_strikes)}</div>)}
+      <EngineDecision i={i} />
       <div className="ss-muted">Engine gates: RPS {num(i.engine_gate.rps as number, 1)} vs {show(i.engine_gate.rps_threshold)} · IV score ≥ {show(i.engine_gate.iv_score_threshold)} · TQS {show(i.engine_gate.tqs_threshold)} (graded, not enforced by the engine) · min net P&amp;L {show(i.engine_gate.min_net_pnl)} · cost/leg/lot ₹{show(i.engine_gate.round_trip_cost_per_lot)}</div>
     </div>)}
     {uncovered.length > 0 && <div className="ss-note">Not covered by the plan (not evaluated): {uncovered.map((u) => `${u.name} (${u.definition__key})`).join(', ')}</div>}

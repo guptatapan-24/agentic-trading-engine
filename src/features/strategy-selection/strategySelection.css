@@ -37,7 +37,7 @@
 .ss-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
 .ss-tile { display: grid; gap: .15rem; padding: .55rem .65rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-subtle); min-width: 0; }
 .ss-tile span { color: var(--text-muted); font-size: .58rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-.ss-tile strong { font-family: var(--font-mono, ui-monospace, monospace); font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-tile strong { font-family: var(--font-mono, ui-monospace, monospace); font-size: .86rem; overflow-wrap: anywhere; }
 .ss-tile small { color: var(--text-muted); font-size: .6rem; }
 .ss-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .ss-muted { margin: 0; color: var(--text-muted); font-size: .74rem; }
@@ -75,6 +75,11 @@ details.ss-details > summary { cursor: pointer; color: var(--accent); font-size:
 
 .ss-filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .7rem 1rem; border-bottom: 1px solid var(--border); }
 .ss-filters input[type="search"], .ss-filters select { min-height: 30px; padding: .25rem .5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-input); color: var(--text); font-size: .72rem; }
+/* The app's global form styles make every input/select full width and every label a stacked grid. */
+.ss-filters select { width: auto; flex: 0 1 auto; }
+.ss-filters input[type="search"] { width: auto; flex: 1 1 260px; min-width: 200px; }
+.ss-filters label { display: inline-flex; width: auto; align-items: center; gap: .35rem; white-space: nowrap; }
+.ss-filters label input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .ss-table-wrap { overflow-x: auto; }
 .ss-table { width: 100%; border-collapse: collapse; font-size: .7rem; }
 .ss-table th { position: sticky; top: 0; padding: .5rem .55rem; border-bottom: 1px solid var(--border); background: var(--surface-raised); color: var(--text-muted); font-size: .58rem; letter-spacing: .07em; text-align: left; text-transform: uppercase; white-space: nowrap; }

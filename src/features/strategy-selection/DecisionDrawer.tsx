@@ -69,7 +69,7 @@ export function DecisionDrawer({board, candidateId, onClose, onCompare, onReview
           <td className="num">{pct(l.iv)}</td><td className="num">{num(l.delta, 3)}</td><td className="num">{num(l.oi, 0)}</td><td className="num">{num(l.volume, 0)}</td><td className="num">{l.quote_age_s === null ? dash : `${l.quote_age_s}s`}</td></tr>)}</tbody></table></div>
       <h3>Engine view (the trading engine's own verdict on these legs)</h3>
       {!e.available ? <p className="ss-muted">{e.reason}</p> : <div className="ss-box">
-        <div><b>{e.engine_would_accept ? 'The engine would enter this candidate.' : `The engine would refuse it: ${e.engine_rejection}`}</b></div>
+        <div><b>{e.verdict_applies === false ? e.verdict_note : e.engine_would_accept ? 'The engine would enter this candidate.' : `The engine would refuse it: ${e.engine_rejection}`}</b></div>
         <div className="ss-muted">TQS {num(e.tqs, 2)} vs threshold {num(e.tqs_threshold, 1)} (graded only) · band {e.decision_band} · size × {show(e.size_multiplier)} · selection score {num(e.selection_score, 5)} · net expected P&amp;L {inr(e.net_expected_pnl)} · routed {show(e.routed)}</div>
         <div className="ss-muted">Hard gate failures: {show(e.gate_failures)} · graded shortfalls: {show(e.graded_shortfalls)} · unmeasured TQS factors: {show(e.tqs_unmeasured_factors)}</div>
         <div className="ss-muted">Entry signal: IV score {show(e.entry_signal?.iv_score)} · breach (settlement at breakevens) {pct(e.entry_signal?.either_breach_probability)} · {show(e.entry_signal?.reasons)}</div>

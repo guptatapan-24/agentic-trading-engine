@@ -20,7 +20,8 @@ const KEY_ROWS: [string, (c: Candidate) => string][] = [
   ['TQS (engine)', (c) => num(c.metrics.tqs, 1)],
   ['Credit / width', (c) => num(c.metrics.credit_to_width, 3)],
   ['Credit / cost', (c) => num(c.metrics.credit_to_cost, 2)],
-  ['Engine verdict', (c) => (c.engine.available ? (c.engine.engine_would_accept ? 'would enter' : `would refuse: ${c.engine.engine_rejection}`) : c.engine.reason || dash)],
+  ['Engine verdict', (c) => (!c.engine.available ? c.engine.reason || dash : c.engine.verdict_applies === false ? 'not applicable: the engine uses the two-sided selector'
+    : c.engine.engine_would_accept ? 'would enter' : `would refuse: ${c.engine.engine_rejection}`)],
 ]
 
 export function CompareTab({board, ids, onAuto, onClear}: {board: BoardPayload; ids: string[]; onAuto: () => void; onClear: () => void}) {

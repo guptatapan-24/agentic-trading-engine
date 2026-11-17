@@ -24,7 +24,11 @@ export function StrategySelectionPage() {
   const run = latest.data?.run ?? null
   const [stage, setStage] = useState<number | null>(null)
   const [overrides, setOverrides] = useState<Record<string, unknown>>({})
-  const [tab, setTab] = useState<Tab>('Overview')
+  // ?tab=candidates (or any tab name, case and spaces ignored) opens that tab, so a link can point at it.
+  const [tab, setTab] = useState<Tab>(() => {
+    const wanted = new URLSearchParams(window.location.search).get('tab')?.toLowerCase().replace(/[^a-z]/g, '')
+    return TABS.find((t) => t.toLowerCase().replace(/[^a-z]/g, '') === wanted) ?? 'Overview'
+  })
   const [drawer, setDrawer] = useState<string | null>(null)
   const [compare, setCompare] = useState<string[]>([])
   const [reviewId, setReviewId] = useState<string | null>(null)

@@ -85,7 +85,8 @@ function Row({c, maxAge, ticked, disableTick, onTick, onOpen}: {c: Candidate; ma
     <td className="num">{num(m.credit_to_cost, 2)}</td>
     <td className="num">{inr(m.cost_statutory)} · {inr(m.cost_engine_flat)}</td>
     <td><span className={`ss-badge ${q === 'FRESH' ? 'ss-selected' : q === 'STALE' ? 'ss-rejected' : 'ss-awaiting'}`}>{q}</span></td>
-    <td>{!e.available ? <small>{e.reason}</small> : <>
+    <td>{!e.available ? <small>{e.reason}</small> : e.verdict_applies === false ? <>
+      <span className="ss-badge ss-awaiting">SELECTOR PATH</span><small title={e.verdict_note}>engine picks its own strikes</small></> : <>
       <span className={`ss-badge ${e.engine_would_accept ? 'ss-selected' : 'ss-rejected'}`}>{e.engine_would_accept ? 'WOULD ENTER' : 'WOULD REFUSE'}</span>
       <small>{e.decision_band} · score {num(e.selection_score, 4)}</small></>}</td>
     <td className="reason">{c.reason}</td>
