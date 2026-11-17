@@ -454,12 +454,16 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
     # through the position its fills produced. An automatic intent keeps its
     # QUEUED operation status after its order fills, so counting it again would
     # double the filled quantity and make the next rebalance trade it back.
+    # An unsent intent of a rebalance that has already ended will never be sent, so it reserves nothing.
+    # Counting it offset the real position: run 239's unsent BUY of a short call made the next Flatten treat
+    # that short as covered (projected 0) and sell its protection while it stayed open (17 Nov).
     reserved_intents = list(
         OrderIntent.objects.filter(
             portfolio=portfolio,
             operation_status__in=RESERVED_INTENT_STATUSES,
             order__isnull=True,
         )
+        .filter(Q(rebalance__isnull=True) | Q(rebalance__status__in=ACTIVE_REBALANCE_STATUSES))
         .select_related("instrument", "capital_reservation")
     )
     price_instrument_ids = {

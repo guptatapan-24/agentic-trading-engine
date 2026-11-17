@@ -370,3 +370,113 @@ def test_a_sell_rejected_before_any_order_ends_the_run_and_frees_the_portfolio()
     assert not OrderIntent.objects.get(rebalance=run, side="BUY").eligible
     coordination = PortfolioTargetCoordination.objects.get(portfolio=portfolio)
     assert coordination.status != "ACTIVE" and coordination.active_rebalance_id is None
+
+
+# ------------------- 7. a blocked run's unsent intent must not hide an open short (17 Nov, runs 239 -> 240)
+
+def _leftover_buy(portfolio, leg, *, run=None, status="PENDING", eligible=False, key="leftover"):
+    """An intent that never got an order, like run 239's BUY of the short 25450 CE."""
+    return OrderIntent.objects.create(rebalance=run, portfolio=portfolio, instrument=leg, side="BUY", quantity=1,
+                                      operation_status=status, eligible=eligible, idempotency_key=key)
+
+
+def test_an_ended_runs_unsent_buy_no_longer_hides_the_short_from_the_next_flatten():
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, legs = _held_condor()
+    short_call = legs[(24000, "C")]
+    ended = RebalanceRun.objects.create(portfolio=portfolio, trigger="STRATEGY_TARGETS", mode="PAPER",
+                                        status="FAILED", phase="BLOCKED", idempotency_key="run-239")
+    _leftover_buy(portfolio, short_call, run=ended)  # data written before the fix stays PENDING forever
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    assert Decimal(snapshot.current_positions[str(short_call.pk)]["projected_quantity"]) == -1  # before: 0
+
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-240", target_snapshot=snapshot, automatic=True)
+
+    intents = {intent.instrument_id: intent for intent in OrderIntent.objects.filter(rebalance=run)}
+    assert len(intents) == 4  # before: 3, the short call was skipped as BELOW_MINIMUM_QUANTITY
+    assert intents[short_call.pk].side == "BUY" and intents[short_call.pk].eligible
+
+
+def test_an_unsent_intent_of_a_run_still_in_progress_keeps_its_reservation():
+    portfolio, _instance, legs = _held_condor()
+    short_call = legs[(24000, "C")]
+    active = RebalanceRun.objects.create(portfolio=portfolio, trigger="STRATEGY_TARGETS", mode="PAPER",
+                                         status="EXECUTING", phase="OPTION_SHORTS", idempotency_key="run-active")
+    _leftover_buy(portfolio, short_call, run=active, status="QUEUED", eligible=True)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    assert Decimal(snapshot.current_positions[str(short_call.pk)]["projected_quantity"]) == 0
+
+
+def test_a_blocked_option_exit_releases_its_unsent_wing_sells():
+    from apps.rebalancing.services import advance_rebalance
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, legs = _held_condor()
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-blocked", target_snapshot=snapshot, automatic=True)
+    assert run.phase == "OPTION_HEDGES"
+    OrderIntent.objects.filter(rebalance=run, side="BUY").update(operation_status="RISK_REJECTED")
+
+    run = advance_rebalance(run)
+
+    assert run.phase == "BLOCKED"
+    wings = OrderIntent.objects.filter(rebalance=run, side="SELL")
+    assert wings.count() == 2
+    assert all(w.operation_status == "FAILED" and not w.eligible for w in wings)
+    assert all(w.operation_error.startswith("REBALANCE_ENDED_UNSENT") for w in wings)
+    assert all(Decimal(row["reserved_signed_order_intents"]) == 0
+               for row in build_portfolio_target_snapshot(portfolio).current_positions.values())
+
+
+def test_a_blocked_sell_stage_releases_its_unsent_buys():
+    from apps.rebalancing.services import advance_rebalance
+
+    portfolio = make_portfolio("sells-release")
+    held, wanted = make_instrument("HELDR"), make_instrument("WANTEDR")
+    seller, _v, _r, seller_target = make_strategy(portfolio, held, "seller")
+    make_strategy(portfolio, wanted, "buyer", weight="0.10")
+    _quantity_target(seller_target, 0)
+    StrategyAttributedPosition.objects.create(strategy_instance=seller, portfolio=portfolio, instrument=held,
+                                              quantity=10)
+    PortfolioPosition.objects.create(portfolio=portfolio, instrument=held, quantity=10)
+    PortfolioTargetCoordination.objects.create(portfolio=portfolio, needs_coordination=True)
+    run = coordinate_portfolio(portfolio.pk)
+    OrderIntent.objects.filter(rebalance=run, side="SELL").update(operation_status="RISK_REJECTED")
+
+    advance_rebalance(run)
+
+    buy = OrderIntent.objects.get(rebalance=run, side="BUY")
+    assert buy.operation_status == "FAILED" and buy.operation_error.startswith("REBALANCE_ENDED_UNSENT")
+
+
+def test_wings_are_never_sold_while_a_short_being_closed_gets_no_buy_back():
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, legs = _held_condor()
+    short_call = legs[(24000, "C")]
+    # A live reservation (an intent not tied to any run) makes the short look covered: no buy-back is planned.
+    _leftover_buy(portfolio, short_call, status="QUEUED", eligible=True, key="manual-cover")
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-guard", target_snapshot=snapshot, automatic=True)
+
+    targets = {row.instrument_id: row for row in run.targets.all()}
+    for wing in (legs[(21000, "P")], legs[(25000, "C")]):
+        assert targets[wing.pk].suppressed and targets[wing.pk].suppression_reason == "SHORT_LEG_NOT_COVERED"
+    intents = OrderIntent.objects.filter(rebalance=run)
+    assert not intents.filter(side="SELL").exists()  # no wing is sold
+    assert intents.filter(side="BUY", instrument=legs[(22000, "P")]).exists()  # the covered short still closes
+
+
+def test_the_guard_leaves_a_normal_flatten_alone():
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, instance, _legs = _held_condor()
+    flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-normal", target_snapshot=snapshot, automatic=True)
+    assert not run.targets.filter(suppression_reason="SHORT_LEG_NOT_COVERED").exists()
+    assert OrderIntent.objects.filter(rebalance=run).count() == 4

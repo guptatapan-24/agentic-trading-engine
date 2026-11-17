@@ -63,6 +63,24 @@ def _net_order_policy(snapshot, instrument_id, reference_price, side):
     return order_type, time_in_force, limit
 
 
+def _release_unsent_intents(run, reason):
+    """Mark the intents a blocked run will never send as FAILED.
+
+    A run that ends BLOCKED leaves its later-stage intents (option short legs, or buys after a failed sell
+    stage) ineligible and PENDING with no order. PENDING counts as reserved exposure in the next target
+    snapshot, so such an intent kept offsetting the position for good: on 17 Nov run 239's unsent BUY 65 of a
+    short call made the next Flatten see that short as already covered, and the wings were sold while it
+    stayed open. Only ineligible PENDING intents with no order are touched; the order worker claims eligible
+    intents only, so this cannot race an order being placed.
+    """
+    return OrderIntent.objects.filter(
+        rebalance=run, eligible=False, order__isnull=True, operation_status="PENDING",
+    ).update(
+        operation_status="FAILED", retryable=False,
+        operation_error=f"REBALANCE_ENDED_UNSENT: {reason}"[:1000],
+    )
+
+
 def _snapshot_attribution(snapshot):
     attribution = {}
     contribution_rows = {}
@@ -73,6 +91,32 @@ def _snapshot_attribution(snapshot):
         attribution.setdefault(instrument_id, {})[strategy_instance_id] = contribution
         contribution_rows[(instrument_id, strategy_instance_id)] = row
     return attribution, contribution_rows
+
+
+def _uncovered_option_shorts(snapshot, candidates, contribution_rows):
+    """Short option legs an exit wants to buy back that get no buy-back order in this run.
+
+    A leg counts as covered when the plan buys it (an unsuppressed positive trade), or when other strategies'
+    trades on the same contract cancel it out exactly (an internal cross: the short moves to them, no order).
+    """
+    planned = {item["instrument"].pk: item for item in candidates}
+    deltas_by_instrument = {}
+    for (instrument_id, _strategy_id), row in contribution_rows.items():
+        deltas_by_instrument.setdefault(instrument_id, []).append(D(str(row.get("strategy_trade_delta", 0) or 0)))
+    uncovered = set()
+    for (instrument_id, _strategy_id), row in contribution_rows.items():
+        if not (row.get("target_metadata") or {}).get("exit"):
+            continue
+        attributed = D(str(row.get("attributed_quantity", 0) or 0))
+        trade = D(str(row.get("strategy_trade_delta", 0) or 0))
+        if attributed >= 0 or trade <= 0:
+            continue  # not a short being bought back
+        if sum(deltas_by_instrument.get(instrument_id, []), D(0)) == 0:
+            continue  # crossed internally with another strategy
+        item = planned.get(instrument_id)
+        if item is None or item["reason"] or item["delta"] <= 0:
+            uncovered.add(instrument_id)
+    return sorted(uncovered)
 
 
 def _option_execution_stage(snapshot, instrument_id, delta):
@@ -299,12 +343,14 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
         target_weights = {item.instrument_id: D(item.optimized_weight) for item in optimization_run.targets.all()}
         target_quantities = {}
         attribution = {}
+        contribution_rows = {}
     elif construction_run:
         if construction_run.plan.portfolio_id != portfolio.pk or construction_run.status != "COMPLETED":
             raise ValueError("Construction run is not a completed target set for this portfolio")
         target_weights = {item.instrument_id: D(item.target_weight) for item in construction_run.targets.all()}
         target_quantities = {}
         attribution = {}
+        contribution_rows = {}
     else:
         target_weights = {
             int(instrument_id): D(str(weight))
@@ -402,6 +448,20 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             "drift":drift, "target":target_qty, "delta":delta, "price":price, "lot":lot,
             "multiplier":multiplier,"exact_quantity":exact_quantity,"option_stage":option_stage,
             "estimated_cost":estimated_cost, "reason":reason})
+    uncovered_shorts = _uncovered_option_shorts(target_snapshot, candidates, contribution_rows) if target_snapshot else []
+    if uncovered_shorts:
+        # Never sell the protection while a short it protects stays open: hold every closing sell of a long
+        # option leg back until each short being closed has its own buy-back planned in this run.
+        held = []
+        for item in candidates:
+            if item["option_stage"] == 1 and item["delta"] < 0 and not item["reason"]:
+                item["reason"] = "SHORT_LEG_NOT_COVERED"
+                held.append(item["instrument"].pk)
+        import logging
+        logging.getLogger(__name__).warning(
+            "option_exit_guard run_id=%s portfolio_id=%s uncovered_short_instruments=%s held_sells=%s",
+            run.pk, portfolio.pk, uncovered_shorts, held,
+        )
     has_option_stages=any(item["option_stage"] is not None and not item["reason"] for item in candidates)
     has_option_hedge_stage=any(item["option_stage"] == 0 and not item["reason"] for item in candidates)
     candidates.sort(key=lambda x: (
@@ -585,6 +645,7 @@ def advance_rebalance(run):
             run.last_error=(f"Option protection stage ended at fill ratio {fill_ratio}; required threshold is {threshold}. Short-leg intents remain ineligible.")
             run.last_recalculated_at=timezone.now();run.completed_at=timezone.now()
             run.save(update_fields=["phase","status","last_error","last_recalculated_at","completed_at"])
+            _release_unsent_intents(run, run.last_error)
             from apps.rebalancing.coordinator import release_portfolio_coordination
             release_portfolio_coordination(run)
             return run
@@ -617,6 +678,7 @@ def advance_rebalance(run):
         run.last_recalculated_at=timezone.now()
         run.completed_at=timezone.now()
         run.save(update_fields=["phase","status","last_error","last_recalculated_at","completed_at"])
+        _release_unsent_intents(run, run.last_error)
         from apps.rebalancing.coordinator import release_portfolio_coordination
         release_portfolio_coordination(run)
         return run
