@@ -845,6 +845,7 @@ def _selector_entry(instance, version, *, event_stamp, market_bar_id, market_bar
     )
     evidence = gate_runtime.choice_evidence(choice, inputs=inputs, extras=extras, config=config)
     evidence["trading_days_to_expiry"] = round(days, 3)
+    evidence["expiry"] = evidence.get("expiry") or expiry.isoformat()  # also on no-trade bars, for the page
     if choice.structure.value == "NO_TRADE":
         return {
             "status": "NO_ELIGIBLE_STRUCTURE",

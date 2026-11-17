@@ -261,6 +261,90 @@ def _strategy_limit_error(instance, target, capital, price):
 
 
 @transaction.atomic
+def _option_entry_collateral_rejections(contributions, *, account, portfolio, reference_prices):
+    """Hold back option entries the account cannot fund in full, before any leg is bought.
+
+    The pre-trade risk engine checks a short leg's collateral only after its protective long legs have
+    filled. With several short-premium strategies sharing one account, a later strategy could buy its wings
+    and then have its shorts held for cash, leaving it with only the wings it paid for. This estimates the
+    whole new structure the same way (short legs: wing width x quantity x multiplier, or strike x quantity x
+    multiplier without a same-strategy wing; long legs: premium) and, in allocation priority order, holds
+    back a strategy whose structure does not fit the cash left after active reservations. Exits and
+    strategies that are not opening anything are never touched.
+    """
+    from apps.instruments.models import Instrument
+    from apps.risk.models import CapitalReservation
+    from apps.risk.services import _contract_multiplier
+
+    if not getattr(settings, "PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK", True):
+        return []
+    if not getattr(settings, "OPTION_PRETRADE_RISK_ENABLED", True):
+        return []  # option pre-trade risk is switched off; do not add a check it would not make
+    by_strategy = {}
+    for row in contributions:
+        metadata = row.get("target_metadata") or {}
+        if not metadata.get("option_strategy") or metadata.get("exit"):
+            continue
+        by_strategy.setdefault(int(row["strategy_instance_id"]), []).append(row)
+    if not by_strategy:
+        return []
+    instruments = Instrument.objects.select_related("option_contract").in_bulk(
+        {int(row["instrument_id"]) for rows in by_strategy.values() for row in rows}
+    )
+    reserved = sum((
+        _decimal(amount) for amount in CapitalReservation.objects.filter(
+            account=account, status__in=["ACTIVE", "CONSUMED"]
+        ).values_list("amount", flat=True)
+    ), D(0))
+    budget = _decimal(account.available_cash) * (D(1) - _decimal(portfolio.cash_buffer_pct)) - reserved
+    rejections = []
+    for strategy_instance_id, rows in by_strategy.items():
+        legs = []
+        for row in rows:
+            instrument = instruments.get(int(row["instrument_id"]))
+            contract = getattr(instrument, "option_contract", None) if instrument else None
+            if contract is None:
+                continue
+            legs.append((row, instrument, contract, _decimal(row.get("desired_attributed_quantity")),
+                         _decimal(row.get("attributed_quantity"))))
+        required = D(0)
+        for row, instrument, contract, desired, current in legs:
+            multiplier = _contract_multiplier(instrument)
+            if desired > 0 and desired > current:
+                required += (desired - max(current, D(0))) * reference_prices.get(instrument.pk, D(0)) * multiplier
+                continue
+            opening_short = max(-desired - max(-current, D(0)), D(0)) if desired < 0 else D(0)
+            if not opening_short:
+                continue
+            wings = [
+                other_contract for _row, _instrument, other_contract, other_desired, _current in legs
+                if other_desired > 0 and other_contract.right == contract.right
+                and other_contract.expiration == contract.expiration
+                and other_contract.underlying_conid == contract.underlying_conid
+                and ((contract.right == "P" and other_contract.strike < contract.strike)
+                     or (contract.right == "C" and other_contract.strike > contract.strike))
+            ]
+            if (row.get("target_metadata") or {}).get("option_strategy") != "CASH_SECURED_PUT" and wings:
+                nearest = min(wings, key=lambda item: abs(item.strike - contract.strike))
+                per_contract = abs(_decimal(nearest.strike) - _decimal(contract.strike)) * multiplier
+            else:
+                per_contract = _decimal(contract.strike) * multiplier
+            required += opening_short * per_contract
+        if required <= 0:
+            continue
+        if required > budget:
+            rejections.append({
+                "strategy_instance_id": strategy_instance_id,
+                "reason": "INSUFFICIENT_OPTION_COLLATERAL",
+                "detail": "The new option structure needs more cash than is left after other strategies' "
+                          "reservations; no leg was sent",
+                "required_collateral": str(required), "available_cash": str(max(budget, D(0))),
+            })
+            continue
+        budget -= required
+    return rejections
+
+
 def _isolate_rejections(rejected, *, allocations, latest, attributed, contributions, active_orders, reserved_intents):
     """Freeze only what a rejection touches instead of the whole portfolio.
 
@@ -592,6 +676,11 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                 external_quantity * price * multiplier / account_nav
                 if account_nav > 0 else D(0)
             )
+
+    if account_nav > 0:
+        rejected = [*rejected, *_option_entry_collateral_rejections(
+            contributions, account=account, portfolio=portfolio, reference_prices=reference_prices,
+        )]
 
     isolation = None
     if rejected and account_nav > 0 and getattr(settings, "PORTFOLIO_TARGET_STRATEGY_ISOLATION", True):

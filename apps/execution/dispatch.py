@@ -228,7 +228,8 @@ def decline_advanced_reject(order):
 
 
 @transaction.atomic
-def request_order_cancellation(order, idempotency_key, reason=""):
+def request_order_cancellation(order, idempotency_key, reason="", *, source="operator",
+                               reason_code="OPERATOR_CANCEL_REQUEST", operator_requested=True):
     order = Order.objects.select_for_update().get(pk=order.pk)
     prior_status = order.status
     if order.status not in {
@@ -244,12 +245,12 @@ def request_order_cancellation(order, idempotency_key, reason=""):
         order = transition(
             order,
             "CANCEL_PENDING",
-            "operator",
+            source,
             f"order:{order.internal_id}:cancel:{idempotency_key}",
             str(reason or "")[:255],
-            reason_code="OPERATOR_CANCEL_REQUEST",
+            reason_code=reason_code,
             details={"operator_reason": str(reason or "")[:255]},
-            operator_requested=True,
+            operator_requested=operator_requested,
         )
     return enqueue_broker_command(
         order,

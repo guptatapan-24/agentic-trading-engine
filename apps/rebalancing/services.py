@@ -97,6 +97,76 @@ def _option_execution_stage(snapshot, instrument_id, delta):
     return min(stages)
 
 
+def _cross_offsetting_strategy_trades(run, portfolio, target_snapshot, candidates, attribution, contribution_rows,
+                                      reference):
+    """Settle strategy trades that cancel out exactly on one contract, without a broker order.
+
+    Example: strategy A buys back 65 of a put while strategy B sells 65 of the same put on the same bar. The
+    portfolio's position does not change, so no order is created and, before this, neither strategy was ever
+    credited: A kept its short and B never got its leg. Each strategy's share now moves at the snapshot's
+    reference price with no commission, recorded as a `StrategyInternalCross` (read as a fill by
+    `reporting.attributed_fills`). Only exact cancels are handled here; a partial overlap already sends the
+    net order and splits it by each strategy's own trade.
+    """
+    from django.conf import settings
+
+    if not getattr(settings, "PORTFOLIO_INTERNAL_CROSS_ENABLED", True):
+        return []
+    from apps.allocation.models import StrategyInternalCross
+    from apps.audit.models import AuditEvent
+    from apps.instruments.models import Instrument
+    from apps.oms.services import apply_attributed_quantity
+    from apps.strategies.models import StrategyInstance
+
+    planned = {item["instrument"].pk: item for item in candidates}
+    crossed = []
+    for instrument_id, contributions in sorted(attribution.items()):
+        deltas = {
+            strategy_instance_id: D(str(contribution_rows[(instrument_id, strategy_instance_id)].get(
+                "strategy_trade_delta", 0) or 0))
+            for strategy_instance_id in contributions
+        }
+        if not any(deltas.values()) or sum(deltas.values(), D(0)) != 0:
+            continue
+        item = planned.get(instrument_id)
+        if item is not None and item.get("desired_delta", item["delta"]) != 0:
+            continue  # the portfolio itself trades this contract; the order's split covers the strategies
+        price = reference.get(instrument_id)
+        if price is None or price <= 0:
+            continue
+        instrument = item["instrument"] if item is not None else Instrument.objects.get(pk=instrument_id)
+        instances = StrategyInstance.objects.in_bulk([sid for sid, delta in deltas.items() if delta])
+        legs = []
+        for strategy_instance_id, delta in sorted(deltas.items()):
+            if not delta or strategy_instance_id not in instances:
+                continue
+            row = contribution_rows[(instrument_id, strategy_instance_id)]
+            cross, created = StrategyInternalCross.objects.get_or_create(
+                idempotency_key=f"internal-cross:{run.pk}:{instrument_id}:{strategy_instance_id}",
+                defaults={
+                    "rebalance": run, "portfolio": portfolio, "instrument": instrument,
+                    "strategy_instance": instances[strategy_instance_id],
+                    "strategy_version_id": row.get("strategy_version_id"),
+                    "quantity": delta, "price": price, "currency": instrument.currency or "",
+                },
+            )
+            if created:
+                apply_attributed_quantity(instances[strategy_instance_id], portfolio, instrument, delta, price)
+            legs.append({"strategy_instance_id": strategy_instance_id, "quantity": str(delta)})
+        if legs:
+            AuditEvent.objects.get_or_create(
+                idempotency_key=f"audit:internal-cross:{run.pk}:{instrument_id}",
+                defaults={
+                    "event_type": "strategy.internal_cross", "actor": "system", "aggregate_type": "rebalance_run",
+                    "aggregate_id": str(run.pk),
+                    "data": {"instrument_id": instrument_id, "price": str(price), "legs": legs,
+                             "target_snapshot_id": target_snapshot.pk},
+                },
+            )
+            crossed.append({"instrument_id": instrument_id, "price": str(price), "legs": legs})
+    return crossed
+
+
 def _portfolio_order_limit(snapshot, quantity, notional):
     limits = snapshot.portfolio_risk_limits or {}
     maximum_quantity = D(str(limits.get("maximum_order_quantity", "Infinity")))
@@ -473,6 +543,13 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
                     strategy_version_id=contribution_row.get("strategy_version_id"),
                     target_delta=contribution,
                     allocated_quantity=allocated_quantity)
+        if target_snapshot:
+            crossed = _cross_offsetting_strategy_trades(
+                run, portfolio, target_snapshot, candidates, attribution, contribution_rows, reference,
+            )
+            if crossed:
+                run.snapshot = {**run.snapshot, "internal_crosses": crossed}
+                run.save(update_fields=["snapshot"])
     OutboxEvent.objects.create(topic="portfolio.rebalance.planned.v1", event_type="portfolio.rebalance.planned",
         aggregate_type="portfolio", aggregate_id=str(portfolio.pk), partition_key=str(portfolio.pk),
         payload={"rebalance_run_id":run.pk,"mode":mode,"run_type":run_type,
@@ -649,6 +726,62 @@ def _finish_rebalance_at_safe_boundary(run):
     return run
 
 
+CANCELLABLE_ORDER_STATUSES = {"QUEUED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "UNKNOWN"}
+
+
+def time_out_stuck_rebalance(run, now=None):
+    """End what holds an automatic rebalance open longer than REBALANCE_ORDER_TIMEOUT_SECONDS.
+
+    A portfolio plans its next rebalance only after the current one ends, so one order that never fills (a
+    resting limit order, a broker that never answers) or one intent that is held forever (cash, gateway)
+    paused every strategy in the portfolio. Past the limit, such orders get a normal broker cancel and such
+    held intents are marked FAILED; the run then ends through the usual fill-ratio rules (option short legs
+    stay unsent when their protection did not fill) and the next coordination plans whatever the strategies
+    still need. Fills already received are kept. 0 turns this off.
+    """
+    from django.conf import settings
+    from apps.execution.dispatch import request_order_cancellation
+
+    limit = int(getattr(settings, "REBALANCE_ORDER_TIMEOUT_SECONDS", 300) or 0)
+    if limit <= 0 or not run.automatic or run.run_type != RunType.EXECUTION:
+        return []
+    now = now or timezone.now()
+    cutoff = now - timedelta(seconds=limit)
+    actions = []
+    for intent in OrderIntent.objects.filter(rebalance=run, created_at__lte=cutoff).select_related("order"):
+        order = getattr(intent, "order", None)
+        if order is not None:
+            if order.status in CANCELLABLE_ORDER_STATUSES and order.created_at <= cutoff:
+                try:
+                    request_order_cancellation(
+                        order, "rebalance-timeout",
+                        f"Rebalance order not finished after {limit}s; cancelled so the portfolio can continue",
+                        source="system", reason_code="REBALANCE_ORDER_TIMEOUT", operator_requested=False,
+                    )
+                    actions.append({"order": order.internal_id, "action": "CANCEL_REQUESTED"})
+                except ValueError:
+                    pass  # the order reached a final state meanwhile
+            continue
+        if not intent.eligible:
+            continue  # waits for an earlier stage; that stage's own timeout ends the run
+        with transaction.atomic():
+            locked = OrderIntent.objects.select_for_update().get(pk=intent.pk)
+            if locked.operation_status != "PENDING" or hasattr(locked, "order"):
+                continue
+            previous = locked.operation_error or "not submitted"
+            locked.operation_status = "FAILED"
+            locked.retryable = False
+            locked.operation_error = f"REBALANCE_ORDER_TIMEOUT after {limit}s: {previous}"[:1000]
+            locked.save(update_fields=["operation_status", "retryable", "operation_error"])
+        actions.append({"intent": intent.pk, "action": "FAILED"})
+    if actions:
+        import logging
+        logging.getLogger(__name__).warning(
+            "rebalance_timeout run_id=%s portfolio_id=%s actions=%s", run.pk, run.portfolio_id, actions,
+        )
+    return actions
+
+
 def recover_incomplete():
     recovered = 0
     for run in RebalanceRun.objects.filter(
@@ -656,6 +789,7 @@ def recover_incomplete():
         mode__in=ExecutionMode.values,
         run_type=RunType.EXECUTION,
     ):
+        time_out_stuck_rebalance(run)
         advance_rebalance(run)
         recovered += 1
     return recovered

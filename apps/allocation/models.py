@@ -275,3 +275,27 @@ class OrderIntentAttribution(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["order_intent", "strategy_instance"], name="unique_intent_strategy_instance_attribution")]
+
+
+class StrategyInternalCross(models.Model):
+    """One strategy's side of an internal transfer between strategies of one portfolio.
+
+    When strategies' trades on the same contract cancel out exactly in a rebalance, the portfolio's broker
+    position does not change and no order is sent. Each strategy's share then moves at the snapshot's
+    reference price with no commission, and this row is its fill-equivalent: `reporting.attributed_fills`
+    reads it next to the broker fills, so strategy P&L and the strategy's attributed position stay in step.
+    """
+
+    rebalance = models.ForeignKey("allocation.RebalanceRun", on_delete=models.PROTECT, related_name="internal_crosses")
+    portfolio = models.ForeignKey("portfolios.TradingPortfolio", on_delete=models.PROTECT)
+    instrument = models.ForeignKey("instruments.Instrument", on_delete=models.PROTECT)
+    strategy_instance = models.ForeignKey("strategies.StrategyInstance", on_delete=models.SET_NULL, null=True, blank=True)
+    strategy_version = models.ForeignKey("strategies.StrategyVersion", on_delete=models.SET_NULL, null=True, blank=True)
+    quantity = models.DecimalField(max_digits=24, decimal_places=8)
+    price = models.DecimalField(max_digits=24, decimal_places=8)
+    currency = models.CharField(max_length=8, blank=True)
+    idempotency_key = models.CharField(max_length=128, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["strategy_instance", "created_at"], name="internal_cross_strategy_idx")]

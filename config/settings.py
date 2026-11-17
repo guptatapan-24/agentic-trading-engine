@@ -233,6 +233,15 @@ PORTFOLIO_TARGET_MAX_AGE_SECONDS = int(os.getenv("PORTFOLIO_TARGET_MAX_AGE_SECON
 # only that strategy and the contracts it shares, instead of every strategy in
 # the portfolio. false restores the old all-or-nothing snapshot.
 PORTFOLIO_TARGET_STRATEGY_ISOLATION = os.getenv("PORTFOLIO_TARGET_STRATEGY_ISOLATION", "true").strip().lower() in {"1", "true", "yes", "on"}
+# Strategies whose trades on one contract cancel out exactly settle between themselves at the reference price
+# (no broker order, no commission) instead of neither being credited (apps/rebalancing/services.py).
+PORTFOLIO_INTERNAL_CROSS_ENABLED = os.getenv("PORTFOLIO_INTERNAL_CROSS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+# A new option structure is held back before any leg is bought when the account cannot fund all of it
+# (wings' premium + short legs' collateral), so a strategy is never left holding only its wings.
+PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK = os.getenv("PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK", "true").strip().lower() in {"1", "true", "yes", "on"}
+# An automatic rebalance whose order or held intent has not finished after this many seconds is ended
+# (broker cancel / intent FAILED) so one stuck order no longer pauses every strategy. 0 turns it off.
+REBALANCE_ORDER_TIMEOUT_SECONDS = int(os.getenv("REBALANCE_ORDER_TIMEOUT_SECONDS", "300"))
 PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS = int(
     os.getenv("PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS", "2")
 )

@@ -883,6 +883,10 @@ def test_exact_option_quantities_reach_rebalance_with_hedge_first_staging():
 
 def test_single_sided_option_structure_does_not_wait_for_a_missing_hedge_stage():
     portfolio, underlying = _portfolio(), _underlying()
+    # A cash-secured put needs strike x multiplier of cash (21,000 x 50); the up-front collateral check
+    # (PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK) would rightly hold it back on the default 100,000 account.
+    portfolio.account.available_cash = 2_000_000
+    portfolio.account.save(update_fields=["available_cash"])
     expiration = date.today() + timedelta(days=20)
     short_put = _option(underlying, expiration, 21000, "P", 21)
     instance, _ = create_instance(

@@ -401,6 +401,18 @@ def attributed_fills(instance):
                 "commission": Decimal(fill.commission) * share, "currency": fill.currency,
                 "order_id": order.internal_id, "side": intent.side,
             })
+    # Exact offsets between strategies settle internally with no broker order (rebalancing.services).
+    from apps.allocation.models import StrategyInternalCross
+    for cross in StrategyInternalCross.objects.filter(strategy_instance=instance).select_related("instrument"):
+        quantity = Decimal(cross.quantity)
+        events.append({
+            "time": cross.created_at, "execution_id": f"internal-cross:{cross.pk}",
+            "instrument_id": cross.instrument_id, "symbol": cross.instrument.symbol,
+            "quantity": quantity, "price": Decimal(cross.price),
+            "multiplier": Decimal(cross.instrument.multiplier or 1), "commission": Decimal(0),
+            "currency": cross.currency or cross.instrument.currency, "order_id": "",
+            "side": "BUY" if quantity > 0 else "SELL", "internal_cross": True,
+        })
     events.sort(key=lambda item: (item["time"], item["execution_id"]))
     return events
 

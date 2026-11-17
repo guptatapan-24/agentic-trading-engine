@@ -140,6 +140,23 @@ def _apply_late_commission(fill, raw_event, incoming_commission):
     return fill
 
 
+def apply_attributed_quantity(strategy_instance, portfolio, instrument, signed_quantity, price):
+    """Move one strategy's attributed position by `signed_quantity` at `price` (a fill or an internal cross)."""
+    from apps.strategies.models import StrategyAttributedPosition
+
+    strategy_position,_=StrategyAttributedPosition.objects.select_for_update().get_or_create(
+        strategy_instance=strategy_instance,portfolio=portfolio,instrument=instrument)
+    prior=Decimal(strategy_position.quantity);updated=prior+signed_quantity
+    if signed_quantity>0 and updated>0:
+        strategy_position.average_cost=((Decimal(strategy_position.average_cost)*max(prior,Decimal(0)))+
+            price*signed_quantity)/updated
+    elif updated==0:
+        strategy_position.average_cost=0
+    strategy_position.quantity=updated
+    strategy_position.save(update_fields=["quantity","average_cost","updated_at"])
+    return strategy_position
+
+
 @transaction.atomic
 def apply_execution(order, execution):
     order = Order.objects.select_for_update().select_related("intent__portfolio", "intent__instrument").get(pk=order.pk)
@@ -185,7 +202,6 @@ def apply_execution(order, execution):
         kind="FILL", reference=fill.execution_id, idempotency_key=f"cash:{fill.execution_id}")
     attributions=list(order.intent.attributions.select_for_update(of=("self",)).select_related("strategy_instance"))
     if attributions and order.quantity:
-        from apps.strategies.models import StrategyAttributedPosition
         gross_allocated=sum((abs(Decimal(x.allocated_quantity)) for x in attributions),Decimal(0)) or Decimal(1)
         for attribution in attributions:
             fill_fraction=fill.quantity/Decimal(order.quantity)
@@ -195,16 +211,8 @@ def apply_execution(order, execution):
             attribution.allocated_cost+=fill.commission*cost_share
             attribution.save(update_fields=["allocated_value","allocated_cost"])
             if attribution.strategy_instance_id:
-                strategy_position,_=StrategyAttributedPosition.objects.select_for_update().get_or_create(
-                    strategy_instance=attribution.strategy_instance,portfolio=order.intent.portfolio,instrument=order.intent.instrument)
-                prior=Decimal(strategy_position.quantity);updated=prior+attributed_signed
-                if attributed_signed>0 and updated>0:
-                    strategy_position.average_cost=((Decimal(strategy_position.average_cost)*max(prior,Decimal(0)))+
-                        fill.price*attributed_signed)/updated
-                elif updated==0:
-                    strategy_position.average_cost=0
-                strategy_position.quantity=updated
-                strategy_position.save(update_fields=["quantity","average_cost","updated_at"])
+                apply_attributed_quantity(attribution.strategy_instance,order.intent.portfolio,
+                    order.intent.instrument,attributed_signed,fill.price)
     AuditEvent.objects.create(event_type="fill.recorded", actor="broker", aggregate_type="order", aggregate_id=order.internal_id, data={"execution_id": fill.execution_id}, idempotency_key=f"audit:fill:{fill.execution_id}")
     OutboxEvent.objects.create(topic="executions.events.v1",event_type="execution.recorded",aggregate_type="account",
         aggregate_id=order.intent.portfolio.account.account_id,partition_key=order.intent.portfolio.account.account_id,
