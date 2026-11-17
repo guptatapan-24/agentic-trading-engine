@@ -1,11 +1,14 @@
-"""Engine wiring for the analyst's ``finflock_options`` exit gate and structure selector.
+"""Engine wiring for the analyst's ``finflock_options`` exit gate.
+
+Entry is not decided here: the analyst sent only the exit gates (confirmed
+17 Nov 2026), so every strategy enters through the engine's ranked-template
+path in ``option_execution``.
 
 ``finflock_options`` holds the decision logic exactly as delivered. This module
 only translates between it and the engine:
 
-* strategy parameters  -> ``ExitPolicyConfig`` / ``SelectorConfig``;
+* strategy parameters  -> ``ExitPolicyConfig``;
 * attributed positions, state legs and IBKR quotes -> ``Position`` / ``MarketSnapshot``;
-* the RPS observation and the live IBKR chain -> ``SelectorInputs``;
 * ``PositionState`` <-> ``state_data`` (idempotent when a bar is re-evaluated);
 * decisions -> JSON for the run snapshot and the ledger.
 
@@ -27,29 +30,22 @@ Engine adaptations (each one is listed in hard_exits.md, section 4):
 
 from __future__ import annotations
 
-import math
 from dataclasses import asdict, replace
-from datetime import date, datetime, time
+from datetime import date, time
 
 from .finflock_options import (
     DEFAULT_HOLIDAYS_2026, IST, ExitGate, ExitPolicyConfig, Leg, LegQuote, MarketSnapshot, NseCalendar, Position,
-    PositionState, Right, SelectorConfig, SelectorInputs, Side, Structure, StructureSelector,
+    PositionState, Right, Side, Structure,
 )
 
 
 AUTO_KEY = "RPS_OPTIONS_AUTO_SELECTOR"
 INTRADAY_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h"}
-# Definitions whose structure decision the two-sided selector makes.
-SELECTOR_DEFINITIONS = {AUTO_KEY, "IRON_CONDOR", "PUT_CREDIT_SPREAD", "CALL_CREDIT_SPREAD"}
 EXIT_PROFILES = ("FAVOURABLE", "MAX_EV")
 STRUCTURE_BY_KEY = {
     "IRON_CONDOR": Structure.IRON_CONDOR,
     "PUT_CREDIT_SPREAD": Structure.PUT_CREDIT_SPREAD,
     "CALL_CREDIT_SPREAD": Structure.CALL_CREDIT_SPREAD,
-}
-ROLES = {
-    (Right.PUT, Side.LONG): ("long_put", "BUY"), (Right.PUT, Side.SHORT): ("short_put", "SELL"),
-    (Right.CALL, Side.SHORT): ("short_call", "SELL"), (Right.CALL, Side.LONG): ("long_call", "BUY"),
 }
 
 
@@ -214,182 +210,3 @@ def fallback_time_exit_due(*, bar_end, expiry, parameters) -> bool:
     local = bar_end.astimezone(IST)
     exit_time = clock(parameters.get("exit_expiry_day_time"), "14:45")
     return local.date() > expiry or (local.date() == expiry and local.time() >= exit_time)
-
-
-# --------------------------------------------------------------------------- selector
-
-def selector_enabled(parameters, definition_key, timeframe) -> bool:
-    return (
-        str(parameters.get("structure_selector") or "TWO_SIDED").upper() == "TWO_SIDED"
-        and definition_key in SELECTOR_DEFINITIONS
-        and is_intraday(timeframe)
-    )
-
-
-def selector_config(parameters, *, lot_units):
-    return replace(
-        SelectorConfig(),
-        rps_min=float(parameters.get("rps_threshold", 35.0)),
-        iv_rv_min=float(parameters.get("selector_iv_rv_min", 1.25)),
-        min_trading_days_to_expiry=float(parameters.get("selector_min_trading_days", 2.0)),
-        max_trading_days_to_expiry=float(parameters.get("selector_max_trading_days", 7.0)),
-        wing_width=float(parameters.get("selector_wing_width", 200.0)),
-        max_breach_prob=float(parameters.get("selector_max_breach_prob", 0.30)),
-        min_net_credit_per_lot=float(parameters.get("selector_min_net_credit_per_lot", 1000.0)),
-        adx_range_max=float(parameters.get("selector_adx_range_max", 20.0)),
-        lot_units=max(1, int(lot_units)),
-    )
-
-
-def choose_expiry(listed, bar_end, config, calendar):
-    """The selector's own expiry rule, applied before the chain is fetched so
-    only one expiry's chain is requested."""
-    for expiry in sorted(set(listed)):
-        days = calendar.trading_days_to_expiry(bar_end, expiry)
-        if config.min_trading_days_to_expiry <= days <= config.max_trading_days_to_expiry:
-            return expiry, days
-    return None, None
-
-
-def history_extras(features, session_date, spot, atr14, *, bias_scale_atr=1.25):
-    """Inputs the RPS observation does not carry: 10-day realised vol and a
-    directional bias in [-1, 1].
-
-    Bias is the two-session move (spot minus the close two sessions back) in
-    ATR units, scaled by the regime board's trend threshold (1.25 ATR), so
-    +/-1 means "the board would call this a trend".
-    """
-    try:
-        history = features[features.index.date < session_date]
-        closes = history["close"].astype(float)
-    except (KeyError, AttributeError, TypeError):
-        return {"hv10": None, "directional_bias": 0.0, "two_session_move_atr": None}
-    hv10 = None
-    if len(closes) >= 11:
-        returns = [math.log(b / a) for a, b in zip(closes.iloc[-11:-1], closes.iloc[-10:]) if a > 0 and b > 0]
-        if len(returns) >= 10:
-            mean = sum(returns) / len(returns)
-            variance = sum((value - mean) ** 2 for value in returns) / (len(returns) - 1)
-            hv10 = math.sqrt(variance) * math.sqrt(252)
-    move = None
-    bias = 0.0
-    if len(closes) >= 2 and atr14:
-        move = (float(spot) - float(closes.iloc[-2])) / float(atr14)
-        bias = max(-1.0, min(1.0, move / float(bias_scale_atr)))
-    return {"hv10": hv10, "directional_bias": bias, "two_session_move_atr": move}
-
-
-def atm_iv(chain_rows, spot):
-    """Average IV of the call and put at the strike nearest spot (decimal)."""
-    rows = [row for row in chain_rows if row.get("iv") not in (None, "")]
-    if not rows:
-        return None
-    nearest = min(rows, key=lambda row: abs(float(row["strike"]) - float(spot)))["strike"]
-    values = [float(row["iv"]) for row in rows if row["strike"] == nearest and float(row["iv"]) > 0]
-    if not values:
-        return None
-    value = sum(values) / len(values)
-    return value / 100.0 if value > 3 else value
-
-
-def selector_inputs(*, bar_end, spot, observation, extras, expiry, chain_rows, quote_time):
-    support, resistance = float(observation["atr_support"]), float(observation["atr_resistance"])
-    book = {}
-    for row in chain_rows:
-        if row.get("bid") is None or row.get("ask") is None:
-            continue
-        book[(float(row["strike"]), str(row["right"]))] = LegQuote(float(row["bid"]), float(row["ask"]), quote_time)
-    adx = observation.get("adx14")
-    iv = atm_iv(chain_rows, spot) or observation.get("atm_iv")
-    return SelectorInputs(
-        ts=bar_end, spot=float(spot),
-        prior_close=(support + resistance) / 2.0,
-        prior_close_date=date.fromisoformat(str(observation["feature_cutoff"])[:10]),
-        atr14=float(observation["atr14_daily"]),
-        # A missing ADX must not look like a ranging market.
-        adx=float(adx) if adx is not None else 99.0,
-        directional_bias=float(extras.get("directional_bias") or 0.0),
-        rps_score=float(observation["rps_base"]),
-        iv_atm=float(iv) if iv else 0.0,
-        available_expiries=[expiry],
-        chain={expiry: book},
-        oi_put_wall=float(observation["oi_support"]) if observation.get("oi_support") is not None else None,
-        oi_call_wall=float(observation["oi_resistance"]) if observation.get("oi_resistance") is not None else None,
-        realised_vol_10d=extras.get("hv10"),
-        iv_score=None,
-        has_open_position=False,
-    )
-
-
-def select_for_definition(selector: StructureSelector, inputs: SelectorInputs, definition_key):
-    """The analyst's selector, with a fixed structure for fixed definitions.
-
-    The auto selector routes freely. An Iron Condor / Put / Call Credit Spread
-    definition can only open its own structure, so routing is steered to it with
-    the selector's own code (both sides must pass for a condor) and anything
-    else becomes NO_TRADE with the reason.
-    """
-    if definition_key == AUTO_KEY:
-        return selector.select(inputs)
-    target = STRUCTURE_BY_KEY[definition_key]
-    steered_inputs = {
-        Structure.IRON_CONDOR: replace(inputs, adx=0.0),
-        Structure.PUT_CREDIT_SPREAD: replace(inputs, directional_bias=1.0),
-        Structure.CALL_CREDIT_SPREAD: replace(inputs, directional_bias=-1.0),
-    }[target]
-    steered = StructureSelector(
-        replace(selector.cfg, allow_iron_condor=target == Structure.IRON_CONDOR), selector.cal,
-    ).select(steered_inputs)
-    route = (f"route: {target.value} (fixed by the strategy definition; "
-             f"ADX {inputs.adx:.1f}, bias {inputs.directional_bias:+.2f})")
-    reasons = tuple(route if line.startswith("route:") else line for line in steered.reasons)
-    if steered.structure == Structure.NO_TRADE:
-        return replace(steered, reasons=reasons)
-    if steered.structure != target:
-        return replace(
-            steered, structure=Structure.NO_TRADE, legs=(), est_credit=0.0, max_loss=0.0,
-            reasons=reasons[:-1] + (f"{target.value} needs its own side(s) to pass; only "
-                                    f"{steered.structure.value} did",),
-        )
-    return replace(steered, reasons=reasons)
-
-
-def legs_from_choice(choice, chain_rows, expiry):
-    """Map the chosen strikes onto live chain rows, in the template's leg shape."""
-    by_key = {(float(row["strike"]), str(row["right"])): row for row in chain_rows}
-    legs = []
-    for spec in choice.legs:
-        row = by_key.get((float(spec.strike), spec.right.value))
-        if row is None:
-            return []
-        role, side = ROLES[(spec.right, spec.side)]
-        legs.append({**row, "role": role, "side": side, "ratio": 1, "expiration": expiry, "expiry_group": "main"})
-    return legs
-
-
-def choice_evidence(choice, *, inputs, extras, config):
-    """Selection evidence in the shape the ledger already reads."""
-    eligible = choice.structure != Structure.NO_TRADE
-    return {
-        "model": "finflock-structure-selector-1.0.0",
-        "reason": choice.ledger_text(),
-        "reasons": list(choice.reasons),
-        "structure": choice.structure.value,
-        "expiry": choice.expiry.isoformat() if choice.expiry else None,
-        "est_credit": choice.est_credit, "max_loss": choice.max_loss,
-        "breach_prob_put": choice.breach_prob_put, "breach_prob_call": choice.breach_prob_call,
-        "inputs": {
-            "spot": inputs.spot, "prior_close": round(inputs.prior_close, 2),
-            "prior_close_date": inputs.prior_close_date.isoformat(), "atr14": inputs.atr14,
-            "adx": inputs.adx, "directional_bias": round(inputs.directional_bias, 4),
-            "two_session_move_atr": extras.get("two_session_move_atr"),
-            "rps": inputs.rps_score, "iv_atm": inputs.iv_atm, "realised_vol_10d": inputs.realised_vol_10d,
-            "oi_put_wall": inputs.oi_put_wall, "oi_call_wall": inputs.oi_call_wall,
-        },
-        "config": {key: (value.isoformat() if isinstance(value, time) else value)
-                   for key, value in asdict(config).items()},
-        "rankings": [{
-            "strategy_key": choice.structure.value, "eligible": eligible,
-            "rejection_reason": None if eligible else choice.reasons[-1],
-        }],
-    }

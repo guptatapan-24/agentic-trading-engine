@@ -1,6 +1,6 @@
-"""finflock_options.py: exit gates and structure selection for NIFTY weekly credit spreads.
+"""finflock_options.py: exit gates for NIFTY weekly credit spreads.
 
-VENDORED, UNMODIFIED LOGIC from the analyst's module of 16 Nov 2026
+VENDORED, UNMODIFIED EXIT LOGIC from the analyst's module of 16 Nov 2026
 (report "NIFTY strategies: exit gates and selector fix", finflock_options 1.0.0).
 Only the built-in tests and the demo were moved out: the 26 tests live in
 ``tests/test_finflock_options.py``. The engine wiring (parameters, quotes,
@@ -8,17 +8,18 @@ state persistence, ledger) is in ``option_analytics.gate_runtime``; do not edit
 the decision logic here without the analyst, so the code stays identical to
 the version his simulation replayed.
 
+17 Nov 2026: the analyst confirmed he sent only the exit gates. The
+StructureSelector / SelectorConfig section and its tests were removed; entry
+is decided by the engine's own ranked-template path, as before 16 Nov.
+
 Single-file version (Python 3.10+, standard library only).
 
     ExitGate           Per-bar exit decisions. Exits BEFORE expiry when conditions are favourable
                        (90% captured, 80% on the afternoon before expiry, or a 35-pt giveback from a
                        70%+ peak), stops out at 50% of max loss, otherwise holds to 14:45 on expiry day.
-    StructureSelector  Prices BOTH sides on every evaluation and routes to an IRON_CONDOR,
-                       PUT_CREDIT_SPREAD, CALL_CREDIT_SPREAD or NO_TRADE (fixes the auto-selector
-                       only ever picking one-sided credit spreads).
 
 Thresholds come from a 16,000-week simulation per case (see the 16 Nov 2026 report).
-All of them are fields on ExitPolicyConfig / SelectorConfig.
+All of them are fields on ExitPolicyConfig.
 """
 from __future__ import annotations
 
@@ -436,51 +437,6 @@ class ExitPolicyConfig:
         return replace(cls(), **clean)
 
 
-@dataclass(frozen=True)
-class SelectorConfig:
-    # ---- entry gates ----------------------------------------------------------------
-    rps_min: float = 35.0
-    iv_rv_min: float = 1.25
-    """Enter only when ATM IV / 10-day realised vol >= this (the volatility premium you sell)."""
-    iv_score_min_if_no_rv: float = 30.0
-    """Fallback gate while realised-vol history is warming up."""
-    max_spot_offset_half_widths: float = 1.0
-    """No new range trade if spot is outside the ATR band (|spot - prior close| > 1 half-width)."""
-    band_k_atr: float = 0.75
-    """Band = prior completed daily close +/- k x Wilder ATR(14) (matches the engine)."""
-    no_entry_before: time = time(9, 30)
-    no_entry_after: time = time(15, 0)
-
-    # ---- expiry choice ----------------------------------------------------------------
-    min_trading_days_to_expiry: float = 2.0
-    max_trading_days_to_expiry: float = 7.0
-
-    # ---- strikes ------------------------------------------------------------------------
-    strike_step: float = 50.0
-    wing_width: float = 200.0
-    short_strike_min_sigma: float = 0.6
-    """Short strikes at least this many expected-move SDs from spot (and outside band/OI wall)."""
-    max_breach_prob: float = 0.30
-    """Per side: risk-neutral P(settle beyond short strike) must be <= this."""
-    max_extra_steps: int = 6
-    """How many strike steps further OTM to search if the first strike fails the breach cap."""
-
-    # ---- routing ------------------------------------------------------------------------
-    adx_range_max: float = 20.0
-    """ADX at or below this = range regime -> iron condor when both sides pass."""
-    bias_threshold: float = 0.25
-    """|directional_bias| above this picks a side in trending markets."""
-    allow_iron_condor: bool = True
-
-    # ---- quality ------------------------------------------------------------------------
-    min_credit_to_width_per_side: float = 0.15
-    min_net_credit_per_lot: float = 1000.0
-    """Rupees per lot after round-trip fees."""
-    max_leg_spread_points: float = 3.0
-    lot_units: int = 65
-    fee_per_fill: float = 36.0
-
-
 # ============================================================================================
 # EXIT_GATES
 # Exit gates for defined-risk credit structures (credit spreads and iron condors).
@@ -699,206 +655,8 @@ class ExitGate:
         return ExitDecision(ExitAction.EXIT, reason, detail, tuple(orders), tuple(abandon), alert, metrics)
 
 
-# ============================================================================================
-# SELECTOR
-# Structure selector for the RPS Options Auto Selector.
-#
-# Fixes the "only call or put credit spreads" limitation: both sides are always priced
-# and checked (breach probability for the put AND call side), and the router picks
-#   * IRON_CONDOR        when both sides pass and the market is ranging (ADX low / no bias),
-#   * PUT_CREDIT_SPREAD  when only the put side passes, or the trend is up,
-#   * CALL_CREDIT_SPREAD when only the call side passes, or the trend is down,
-#   * NO_TRADE           otherwise, with the failing gate named in `reasons`.
-#
-# It also rejects entries the 6-16 Nov ledgers show going wrong: a stale ATR band,
-# spot already outside the band, too little time to expiry (a 1-day spread on 16 Nov),
-# and no volatility premium.
-# ============================================================================================
-Chain = Dict[date, Dict[Tuple[float, str], LegQuote]]
-
-
-@dataclass(frozen=True)
-class SelectorInputs:
-    ts: datetime
-    spot: float
-    prior_close: float
-    prior_close_date: date
-    atr14: float
-    adx: float
-    directional_bias: float            # -1 (bearish) .. +1 (bullish), e.g. from DI+/DI- or EMA slope
-    rps_score: float
-    iv_atm: float                      # decimal, e.g. 0.16
-    available_expiries: Sequence[date]
-    chain: Chain
-    oi_put_wall: Optional[float] = None
-    oi_call_wall: Optional[float] = None
-    realised_vol_10d: Optional[float] = None
-    iv_score: Optional[float] = None
-    has_open_position: bool = False
-
-
-@dataclass(frozen=True)
-class _Side:
-    ok: bool
-    short: Optional[float]
-    long: Optional[float]
-    credit: float
-    breach_prob: Optional[float]
-    note: str
-
-
-class StructureSelector:
-    def __init__(self, config: Optional[SelectorConfig] = None, calendar: Optional[NseCalendar] = None):
-        self.cfg = config or SelectorConfig()
-        self.cal = calendar or NseCalendar()
-
-    # ------------------------------------------------------------------ public
-    def select(self, x: SelectorInputs) -> StructureChoice:
-        cfg = self.cfg
-        reasons: List[str] = []
-        ts = x.ts.astimezone(IST)
-
-        def no_trade(why: str, expiry: Optional[date] = None, pp=None, pc=None) -> StructureChoice:
-            return StructureChoice(Structure.NO_TRADE, expiry, (), 0.0, 0.0, pp, pc, tuple(reasons + [why]))
-
-        if x.has_open_position:
-            return no_trade("position already open")
-        if not (cfg.no_entry_before <= ts.time() <= cfg.no_entry_after):
-            return no_trade(f"outside entry window {cfg.no_entry_before:%H:%M}-{cfg.no_entry_after:%H:%M}")
-        if x.rps_score < cfg.rps_min:
-            return no_trade(f"RPS {x.rps_score:.2f} < {cfg.rps_min:.2f}")
-        reasons.append(f"RPS {x.rps_score:.2f} >= {cfg.rps_min:.2f}")
-
-        # volatility premium --------------------------------------------------------
-        if x.realised_vol_10d:
-            ratio = x.iv_atm / x.realised_vol_10d
-            if ratio < cfg.iv_rv_min:
-                return no_trade(f"IV/RV {ratio:.2f} < {cfg.iv_rv_min:.2f} (no volatility premium)")
-            reasons.append(f"IV/RV {ratio:.2f} >= {cfg.iv_rv_min:.2f}")
-        else:
-            if x.iv_score is None or x.iv_score < cfg.iv_score_min_if_no_rv:
-                return no_trade(f"no realised vol and IV score {x.iv_score} < {cfg.iv_score_min_if_no_rv}")
-            reasons.append(f"IV score {x.iv_score:.2f} (realised vol warming up)")
-
-        # band freshness and position --------------------------------------------------
-        expected_prior = self.cal.previous_trading_day(ts.date())
-        if x.prior_close_date != expected_prior:
-            return no_trade(f"stale band: prior close dated {x.prior_close_date}, expected {expected_prior}")
-        half = cfg.band_k_atr * x.atr14
-        band_lo, band_hi = x.prior_close - half, x.prior_close + half
-        offset = abs(x.spot - x.prior_close) / half
-        if offset > cfg.max_spot_offset_half_widths:
-            return no_trade(f"spot {x.spot:.2f} outside band {band_lo:.2f}-{band_hi:.2f} ({offset:.2f} half-widths)")
-        reasons.append(f"band {band_lo:.0f}-{band_hi:.0f}, spot inside ({offset:.2f} half-widths)")
-
-        # expiry -------------------------------------------------------------------------
-        expiry = None
-        for e in sorted(x.available_expiries):
-            tdte = self.cal.trading_days_to_expiry(ts, e)
-            if cfg.min_trading_days_to_expiry <= tdte <= cfg.max_trading_days_to_expiry:
-                expiry = e
-                reasons.append(f"expiry {e} ({tdte:.1f} trading days)")
-                break
-        if expiry is None:
-            return no_trade(f"no expiry with {cfg.min_trading_days_to_expiry}-{cfg.max_trading_days_to_expiry} trading days left")
-        if expiry not in x.chain:
-            return no_trade(f"no option chain for {expiry}", expiry)
-
-        t = year_fraction(ts, expiry)
-        em = expected_move(x.spot, x.iv_atm, t)
-        put = self._put_side(x, expiry, t, em, band_lo)
-        call = self._call_side(x, expiry, t, em, band_hi)
-        reasons.append(f"put side: {put.note}")
-        reasons.append(f"call side: {call.note}")
-        pp, pc = put.breach_prob, call.breach_prob
-
-        # routing ------------------------------------------------------------------------------
-        ranging = x.adx <= cfg.adx_range_max
-        weak_bias = abs(x.directional_bias) < cfg.bias_threshold
-        if cfg.allow_iron_condor and put.ok and call.ok and (ranging or weak_bias):
-            choice = self._build(Structure.IRON_CONDOR, expiry, put, call, pp, pc, reasons +
-                                 [f"route: IRON_CONDOR (ADX {x.adx:.1f}, bias {x.directional_bias:+.2f}, both sides pass)"])
-        elif put.ok and (x.directional_bias >= 0 or not call.ok) and x.directional_bias > -cfg.bias_threshold:
-            choice = self._build(Structure.PUT_CREDIT_SPREAD, expiry, put, None, pp, pc, reasons +
-                                 [f"route: PUT_CREDIT_SPREAD (ADX {x.adx:.1f}, bias {x.directional_bias:+.2f})"])
-        elif call.ok and x.directional_bias < cfg.bias_threshold:
-            choice = self._build(Structure.CALL_CREDIT_SPREAD, expiry, None, call, pp, pc, reasons +
-                                 [f"route: CALL_CREDIT_SPREAD (ADX {x.adx:.1f}, bias {x.directional_bias:+.2f})"])
-        else:
-            return no_trade("no side passes for the current bias", expiry, pp, pc)
-
-        # economics ----------------------------------------------------------------------------
-        n_legs = len(choice.legs)
-        net_rs = choice.est_credit * cfg.lot_units - 2 * n_legs * cfg.fee_per_fill
-        if net_rs < cfg.min_net_credit_per_lot:
-            return no_trade(f"{choice.structure.value} net credit ₹{net_rs:.0f}/lot after fees "
-                            f"< ₹{cfg.min_net_credit_per_lot:.0f}", expiry, pp, pc)
-        return StructureChoice(choice.structure, expiry, choice.legs, choice.est_credit, choice.max_loss,
-                               pp, pc, choice.reasons + (f"net credit ₹{net_rs:.0f}/lot after fees",))
-
-    # ------------------------------------------------------------------ sides
-    def _quote(self, x: SelectorInputs, expiry: date, strike: float, right: str) -> Optional[LegQuote]:
-        return x.chain.get(expiry, {}).get((float(strike), right))
-
-    def _put_side(self, x: SelectorInputs, expiry: date, t: float, em: float, band_lo: float) -> _Side:
-        cfg = self.cfg
-        anchors = [band_lo, x.spot - cfg.short_strike_min_sigma * em]
-        if x.oi_put_wall is not None:
-            anchors.append(x.oi_put_wall)
-        base = math.floor(min(anchors) / cfg.strike_step) * cfg.strike_step
-        return self._search(x, expiry, t, base, -cfg.strike_step, "P")
-
-    def _call_side(self, x: SelectorInputs, expiry: date, t: float, em: float, band_hi: float) -> _Side:
-        cfg = self.cfg
-        anchors = [band_hi, x.spot + cfg.short_strike_min_sigma * em]
-        if x.oi_call_wall is not None:
-            anchors.append(x.oi_call_wall)
-        base = math.ceil(max(anchors) / cfg.strike_step) * cfg.strike_step
-        return self._search(x, expiry, t, base, cfg.strike_step, "C")
-
-    def _search(self, x: SelectorInputs, expiry: date, t: float, base: float, step: float, right: str) -> _Side:
-        cfg = self.cfg
-        prob = prob_finish_below if right == "P" else prob_finish_above
-        last_note = ""
-        first_p = None
-        for k in range(cfg.max_extra_steps + 1):
-            short = base + k * step
-            p = prob(x.spot, short, x.iv_atm, t)
-            first_p = p if first_p is None else first_p
-            if p > cfg.max_breach_prob:
-                last_note = f"short {short:.0f} breach {p:.2f} > {cfg.max_breach_prob:.2f}"
-                continue
-            long_ = short - cfg.wing_width if right == "P" else short + cfg.wing_width
-            qs, ql = self._quote(x, expiry, short, right), self._quote(x, expiry, long_, right)
-            if qs is None or ql is None or not qs.is_valid() or not ql.is_valid():
-                return _Side(False, short, long_, 0.0, p, f"missing quotes for {short:.0f}/{long_:.0f}{right}")
-            if (qs.ask - qs.bid) > cfg.max_leg_spread_points or (ql.ask - ql.bid) > cfg.max_leg_spread_points:
-                return _Side(False, short, long_, 0.0, p, f"bid-ask too wide on {short:.0f}/{long_:.0f}{right}")
-            credit = qs.mid - ql.mid
-            if credit < cfg.min_credit_to_width_per_side * cfg.wing_width:
-                return _Side(False, short, long_, credit, p,
-                             f"credit {credit:.2f} < {cfg.min_credit_to_width_per_side:.0%} of {cfg.wing_width:.0f} wide")
-            return _Side(True, short, long_, credit, p,
-                         f"short {short:.0f} / long {long_:.0f}{right}, breach {p:.2f}, credit {credit:.2f}")
-        return _Side(False, None, None, 0.0, first_p, last_note or "no strike passed")
-
-    def _build(self, structure: Structure, expiry: date, put: Optional[_Side], call: Optional[_Side],
-               pp: Optional[float], pc: Optional[float], reasons: List[str]) -> StructureChoice:
-        legs: List[LegSpec] = []
-        credit = 0.0
-        if put is not None:
-            legs += [LegSpec(put.long, Right.PUT, Side.LONG), LegSpec(put.short, Right.PUT, Side.SHORT)]
-            credit += put.credit
-        if call is not None:
-            legs += [LegSpec(call.short, Right.CALL, Side.SHORT), LegSpec(call.long, Right.CALL, Side.LONG)]
-            credit += call.credit
-        max_loss = self.cfg.wing_width - credit
-        return StructureChoice(structure, expiry, tuple(legs), round(credit, 2), round(max_loss, 2), pp, pc, tuple(reasons))
-
-
 __all__ = [
-    "NseCalendar", "IST", "ExitPolicyConfig", "SelectorConfig", "ExitGate", "SelectorInputs",
-    "StructureSelector", "CloseOrder", "ExitAction", "ExitDecision", "ExitReason", "Leg", "LegQuote",
+    "NseCalendar", "IST", "ExitPolicyConfig", "ExitGate", "CloseOrder", "ExitAction", "ExitDecision", "ExitReason", "Leg", "LegQuote",
     "LegSpec", "MarketSnapshot", "Position", "PositionState", "Right", "Side", "Structure", "StructureChoice",
 ]
 __version__ = "1.0.0"

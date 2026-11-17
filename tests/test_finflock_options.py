@@ -1,16 +1,16 @@
-"""The analyst's 26 built-in tests for finflock_options 1.0.0, unchanged.
+"""The analyst's built-in exit-gate tests for finflock_options 1.0.0, unchanged.
 
 Moved out of the single-file module so the vendored code under
 apps/strategies/option_analytics/finflock_options.py runs exactly as delivered.
-These are pure (no database).
+These are pure (no database). The selector tests were removed with the selector
+(17 Nov 2026: the analyst sent only the exit gates).
 """
-from dataclasses import replace
+
 from datetime import date, datetime, timedelta
 
 from apps.strategies.option_analytics.finflock_options import (
     IST, ExitAction, ExitGate, ExitPolicyConfig, ExitReason, Leg, LegQuote, MarketSnapshot, NseCalendar,
-    Position, PositionState, Right, SelectorConfig, SelectorInputs, Side, Structure, StructureSelector,
-    bs_price, year_fraction,
+    Position, PositionState, Right, Side, Structure,
 )
 
 _LOT = 65
@@ -43,33 +43,6 @@ def _snap(position, ts, spot, cost_mid, spread=1.0, atr=325.0, age_s=5):
     q = {leg.symbol: LegQuote(template[int(leg.strike)] * scale - spread / 2,
                               template[int(leg.strike)] * scale + spread / 2, qts) for leg in position.legs}
     return MarketSnapshot(ts, spot, q, atr)
-
-
-def _chain(spot, ts, expiries, iv=0.16, lo=23500, hi=27200, step=50, half_spread=0.5):
-    chain = {}
-    for e in expiries:
-        t = year_fraction(ts, e)
-        book = {}
-        for k in range(lo, hi + 1, step):
-            for r in ("P", "C"):
-                px = bs_price(spot, k, iv, t, r)
-                book[(float(k), r)] = LegQuote(max(0.0, px - half_spread), px + half_spread, ts)
-        chain[e] = book
-    return chain
-
-
-_SEL_TS = _ist(2026, 11, 16, 10, 10)
-_SEL_EXP = [date(2026, 11, 17), date(2026, 11, 23)]
-
-
-def _todays_inputs(**kw) -> SelectorInputs:
-    """16 Nov 10:10 selector screen: ADX 4.96, band 24,900-25,388, OI walls 25,176-25,502."""
-    base = SelectorInputs(
-        ts=_SEL_TS, spot=25309.0, prior_close=25144.30, prior_close_date=date(2026, 11, 13), atr14=325.05,
-        adx=4.96, directional_bias=0.0, rps_score=49.87, iv_atm=0.16, available_expiries=_SEL_EXP,
-        chain=_chain(25309.0, _SEL_TS, _SEL_EXP), oi_put_wall=25175.68, oi_call_wall=25502.15,
-        realised_vol_10d=0.09, iv_score=45.0)
-    return replace(base, **kw)
 
 
 # ---- exit gate tests ---------------------------------------------------------------------------
@@ -191,71 +164,3 @@ def test_holiday_shifted_expiry_eve():
     assert cal.weekly_expiry(date(2026, 11, 24)) == date(2026, 11, 23)
     assert cal.is_expiry_eve(_ist(2026, 11, 20, 14, 40), date(2026, 11, 23))
     assert cal.weekly_expiry(date(2026, 11, 10)) == date(2026, 11, 9)
-
-
-# ---- selector tests ------------------------------------------------------------------------------
-def test_range_day_routes_to_iron_condor_on_next_week():
-    c = StructureSelector().select(_todays_inputs())
-    assert c.structure == Structure.IRON_CONDOR, c.reasons
-    assert c.expiry == date(2026, 11, 23)
-    puts = sorted(l.strike for l in c.legs if l.right == Right.PUT)
-    calls = sorted(l.strike for l in c.legs if l.right == Right.CALL)
-    short_put = [l.strike for l in c.legs if l.right == Right.PUT and l.side == Side.SHORT][0]
-    short_call = [l.strike for l in c.legs if l.right == Right.CALL and l.side == Side.SHORT][0]
-    assert short_put <= 24900 and short_call >= 25550
-    assert puts[1] - puts[0] == 200 and calls[1] - calls[0] == 200
-    assert c.breach_prob_put <= 0.30 and c.breach_prob_call <= 0.30
-    assert c.est_credit > 0 and abs(c.max_loss - (200 - c.est_credit)) < 0.01
-
-
-def test_one_day_to_expiry_is_rejected():
-    c = StructureSelector().select(_todays_inputs(available_expiries=[date(2026, 11, 17)]))
-    assert c.structure == Structure.NO_TRADE and "trading days" in c.reasons[-1]
-
-
-def test_uptrend_sells_puts_downtrend_sells_calls():
-    assert StructureSelector().select(_todays_inputs(adx=30, directional_bias=0.6)).structure == Structure.PUT_CREDIT_SPREAD
-    assert StructureSelector().select(_todays_inputs(adx=30, directional_bias=-0.6)).structure == Structure.CALL_CREDIT_SPREAD
-
-
-def test_condor_disabled_falls_back_to_a_spread():
-    c = StructureSelector(SelectorConfig(allow_iron_condor=False)).select(_todays_inputs())
-    assert c.structure == Structure.PUT_CREDIT_SPREAD
-
-
-def test_stale_band_blocks_entry():
-    ts = _ist(2026, 11, 6, 13, 45)
-    exps = [date(2026, 11, 9), date(2026, 11, 17)]
-    x = _todays_inputs(ts=ts, spot=24751.65, prior_close=23960.60, prior_close_date=date(2026, 10, 30),
-                       atr14=296.7, chain=_chain(24751.65, ts, exps), available_expiries=exps)
-    c = StructureSelector().select(x)
-    assert c.structure == Structure.NO_TRADE and "stale band" in c.reasons[-1]
-
-
-def test_spot_outside_band_blocks_entry():
-    ts = _ist(2026, 11, 6, 13, 45)
-    exps = [date(2026, 11, 9), date(2026, 11, 17)]
-    x = _todays_inputs(ts=ts, spot=24751.65, prior_close=23960.60, prior_close_date=date(2026, 11, 5),
-                       atr14=296.7, chain=_chain(24751.65, ts, exps), available_expiries=exps)
-    c = StructureSelector().select(x)
-    assert c.structure == Structure.NO_TRADE and "outside band" in c.reasons[-1]
-
-
-def test_no_volatility_premium_blocks_entry():
-    c = StructureSelector().select(_todays_inputs(realised_vol_10d=0.15))
-    assert c.structure == Structure.NO_TRADE and "IV/RV" in c.reasons[-1]
-
-
-def test_rps_and_open_position_gates():
-    assert StructureSelector().select(_todays_inputs(rps_score=20)).structure == Structure.NO_TRADE
-    assert StructureSelector().select(_todays_inputs(has_open_position=True)).structure == Structure.NO_TRADE
-
-
-def test_low_net_credit_blocks_entry():
-    c = StructureSelector(SelectorConfig(min_net_credit_per_lot=50000)).select(_todays_inputs())
-    assert c.structure == Structure.NO_TRADE and "net credit" in c.reasons[-1]
-
-
-def test_warmup_without_realised_vol_uses_iv_score():
-    assert StructureSelector().select(_todays_inputs(realised_vol_10d=None, iv_score=45.0)).structure != Structure.NO_TRADE
-    assert StructureSelector().select(_todays_inputs(realised_vol_10d=None, iv_score=20.0)).structure == Structure.NO_TRADE

@@ -247,7 +247,7 @@ def test_the_check_follows_the_option_risk_switches():
 
 # ------------------------------------------------------------- 4. strategy page path
 
-@pytest.mark.parametrize("timeframe, path", [("5m", "TWO_SIDED_SELECTOR"), ("1d", "RANKED_TEMPLATES")])
+@pytest.mark.parametrize("timeframe, path", [("5m", "RANKED_TEMPLATES"), ("1d", "RANKED_TEMPLATES")])
 def test_the_strategy_api_says_which_entry_path_an_option_strategy_runs(client, timeframe, path):
     from apps.strategies.framework import create_instance
 
@@ -257,7 +257,7 @@ def test_the_strategy_api_says_which_entry_path_an_option_strategy_runs(client, 
                                   target_configuration={"target_weight": 0}, execution_mode="PAPER", qualify=False)
     option = client.get(f"/api/v1/strategy-instances/{instance.pk}/").json()["data"]["option_execution"]
     assert option["engine_path"] == path
-    assert (option["selector_trading_days"] is not None) == (path == "TWO_SIDED_SELECTOR")
+    assert option["selector_trading_days"] is None  # the two-sided selector was removed on 17 Nov 2026
 
 
 # ------------------------------------------- 5. operator flatten of an option structure (17 Nov incident)

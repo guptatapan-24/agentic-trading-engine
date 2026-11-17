@@ -192,7 +192,7 @@ def test_instance_shows_the_engines_own_latest_decision_and_path(lead):
         "selection_evidence": {"route": "IRON_CONDOR"}, "spot": 24010}}
     lead.save(update_fields=["state_data"])
     view = sources.instance_view(lead, timezone.now())
-    assert view.engine_path == "TWO_SIDED_SELECTOR"  # IRON_CONDOR on 5m bars
+    assert view.engine_path == "RANKED_TEMPLATES"  # IRON_CONDOR on 5m bars: no selector since 17 Nov 2026
     assert view.engine_decision["status"] == "NO_ELIGIBLE_STRUCTURE"
     assert view.engine_decision["selection_evidence"] == {"route": "IRON_CONDOR"}
     assert "spot" not in view.engine_decision

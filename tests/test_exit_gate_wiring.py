@@ -19,7 +19,7 @@ from apps.portfolios.models import TradingPortfolio
 from apps.strategies.framework import create_instance, evaluate_instance
 from apps.strategies.models import OptionSelectionSnapshot, StrategyAttributedPosition
 from apps.strategies.option_analytics import gate_runtime
-from apps.strategies.option_analytics.finflock_options import IST, bs_price, year_fraction
+from apps.strategies.option_analytics.finflock_options import IST
 from apps.strategies.option_execution import prepare_exit_context, prepare_option_context
 from tests.test_option_strategy_execution import _option, _portfolio, _underlying
 
@@ -206,117 +206,60 @@ def test_the_plugin_exits_on_the_gate_and_never_reverses_an_exit(monkeypatch, se
     assert "Exit in progress" in run.signal.reason
 
 
-# --- selector ---------------------------------------------------------------------
+# --- entry: ranked templates only (the two-sided selector was removed on 17 Nov 2026) ----------
 
-SEL_TS = _ist(2026, 11, 16, 10, 10)
-EXPIRIES = [date(2026, 11, 17), date(2026, 11, 23)]
-OBSERVATION = {
-    "spot": 25309.0, "atr_support": 25144.30 - 0.75 * 325.05, "atr_resistance": 25144.30 + 0.75 * 325.05,
-    "support": 25144.30 - 0.75 * 325.05, "resistance": 25144.30 + 0.75 * 325.05,
-    "feature_cutoff": "2026-11-13T00:00:00", "atr14_daily": 325.05, "adx14": 4.96, "rps_base": 49.87,
-    "oi_support": 25175.68, "oi_resistance": 25502.15, "atm_iv": None,
-}
+ENTRY_TS = _ist(2026, 11, 16, 10, 10)
 
 
-def _selector_chain(expiration):
-    t = year_fraction(SEL_TS, expiration)
-    definition = {"exchange": "NSE", "trading_class": "NIFTY", "multiplier": "1",
-                  "expirations": [e.isoformat() for e in EXPIRIES], "strikes": []}
-    rows = []
-    for index, strike in enumerate(range(23500, 27201, 50)):
-        for right in ("P", "C"):
-            price = bs_price(25309.0, strike, 0.16, t, right)
-            rows.append({"conid": 990000 + index * 2 + (right == "C"), "strike": D(strike), "right": right,
-                         "bid": D(str(round(max(0.0, price - 0.5), 4))), "ask": D(str(round(price + 0.5, 4))),
-                         "price": D(str(round(price, 4))), "oi": 1000, "volume": 100, "iv": D("0.16"),
-                         "lot_size": "65", "expiration": expiration, "chain_definition": definition})
-    definition["strikes"] = sorted({str(row["strike"]) for row in rows})
-    return rows
-
-
-def _selector_entry_setup(monkeypatch, settings, definition_key, *, expiries=EXPIRIES, bias=0.0):
+@pytest.mark.parametrize("definition_key", ["RPS_OPTIONS_AUTO_SELECTOR", "IRON_CONDOR", "PUT_CREDIT_SPREAD"])
+def test_intraday_entries_use_the_ranked_templates_even_with_old_selector_settings(
+        monkeypatch, settings, definition_key):
+    """Instances created on 17 Nov stored structure_selector=TWO_SIDED and selector_iv_rv_min=1.25.
+    The analyst sent only the exit gates, so those settings must no longer change how a strategy enters:
+    the bar goes through the RPS floor and the ranked templates, as before 16 Nov."""
     settings.OPTION_CHAIN_PROVIDER = "IBKR"
     portfolio, underlying = _base()
     instance, _ = create_instance(
-        name=f"NIFTY selector {definition_key}", definition_key=definition_key, portfolio=portfolio,
-        instrument_id=underlying.pk, timeframe="5m", parameters={"lots": 1, "rps_threshold": 35},
+        name=f"NIFTY entry {definition_key}", definition_key=definition_key, portfolio=portfolio,
+        instrument_id=underlying.pk, timeframe="5m",
+        parameters={"lots": 1, "rps_threshold": 35, "structure_selector": "TWO_SIDED", "selector_iv_rv_min": 1.25},
         target_configuration={"target_weight": 0}, execution_mode="PAPER", qualify=False,
     )
+    version = instance.versions.get(version=instance.version)
 
     class Chain:
         provider = "IBKR"
         definitions = None
 
         def expiries(self, instrument, parameters):
-            return list(expiries)
+            return [date(2026, 11, 17), date(2026, 11, 23)]
 
         def chain(self, instrument, parameters, expiration):
-            assert parameters["option_strike_count"] == 41
             return {"provider": "IBKR", "spot": D("25309"), "expiration": expiration,
-                    "observed_at": SEL_TS.astimezone(UTC), "rows": _selector_chain(expiration)}
+                    "observed_at": ENTRY_TS.astimezone(UTC), "rows": []}
 
-    qualified = []
+    ranked = []
 
-    def qualify(**payload):
-        qualified.append(payload)
-        strike = int(D(payload["strike"]))
-        expiration = date.fromisoformat(payload["expiration"])
-        item = _option(underlying, expiration, strike, payload["right"], 500 + len(qualified))
-        return item, item.broker_contract, item.option_contract
+    def rank(instance, candidates, **kwargs):
+        ranked.append((sorted(candidates), kwargs["expiration"]))
+        return [], {"reason": "ranked templates decided", "rankings": []}
 
-    monkeypatch.setattr("apps.strategies.option_execution.IBKROptionChainClient", lambda session, gateway=None: Chain())
-    monkeypatch.setattr("apps.strategies.option_execution.qualify_option_contract", qualify)
-    monkeypatch.setattr("apps.strategies.option_execution._ensure_option_leases", lambda *args: None)
-    monkeypatch.setattr("apps.strategies.option_execution._observation_with_features",
-                        lambda *args, **kwargs: (dict(OBSERVATION), None))
-    monkeypatch.setattr("apps.strategies.option_analytics.gate_runtime.history_extras",
-                        lambda *args, **kwargs: {"hv10": 0.09, "directional_bias": bias, "two_session_move_atr": 0.0})
-    return instance, instance.versions.get(version=instance.version)
+    observation = {"spot": 25309.0, "rps_base": 49.87, "atr14_daily": 325.05}
+    monkeypatch.setattr("apps.strategies.option_execution.IBKROptionChainClient",
+                        lambda session, gateway=None: Chain())
+    monkeypatch.setattr("apps.strategies.option_execution._observation", lambda *args, **kwargs: dict(observation))
+    monkeypatch.setattr("apps.strategies.option_execution.select_template_legs",
+                        lambda key, chains, parameters, spot: [{"strike": D("25000"), "role": "x"}])
+    monkeypatch.setattr("apps.strategies.option_execution.rank_candidates", rank)
 
+    context = prepare_option_context(instance, version, {"bar_id": f"e-{definition_key}", "version": 1,
+                                                         "window_end": ENTRY_TS.astimezone(UTC).isoformat()}, {})
 
-def test_the_auto_selector_opens_the_analysts_condor_on_the_23_nov_expiry(monkeypatch, settings):
-    instance, version = _selector_entry_setup(monkeypatch, settings, "RPS_OPTIONS_AUTO_SELECTOR")
-    context = prepare_option_context(instance, version, {"bar_id": "sel", "version": 1,
-                                                         "window_end": SEL_TS.astimezone(UTC).isoformat()}, {})
-    snapshot = OptionSelectionSnapshot.objects.get(strategy_instance=instance)
-    assert snapshot.selected_strategy == "IRON_CONDOR" and snapshot.expiration == date(2026, 11, 23)
-    strikes = {(leg["right"], leg["role"]): D(leg["strike"]) for leg in snapshot.selected_legs}
-    assert strikes[("P", "short_put")] <= 24900 and strikes[("C", "short_call")] >= 25550
-    assert strikes[("P", "short_put")] - strikes[("P", "long_put")] == 200
-    assert strikes[("C", "long_call")] - strikes[("C", "short_call")] == 200
-    evidence = snapshot.source_snapshot["selection_evidence"]
-    assert evidence["model"] == "finflock-structure-selector-1.0.0"
-    assert any(line.startswith("route: IRON_CONDOR") for line in evidence["reasons"])
-    assert context["atr14"] == "325.05000000" or float(context["atr14"]) == 325.05
-
-
-def test_one_day_to_expiry_is_refused(monkeypatch, settings):
-    instance, version = _selector_entry_setup(monkeypatch, settings, "RPS_OPTIONS_AUTO_SELECTOR",
-                                              expiries=[date(2026, 11, 17)])
-    context = prepare_option_context(instance, version, {"bar_id": "sel1", "version": 1,
-                                                         "window_end": SEL_TS.astimezone(UTC).isoformat()}, {})
-    assert context["status"] == "NO_EXPIRY" and "2-7 trading days" in context["reason"]
-
-
-def test_a_fixed_definition_opens_only_its_own_structure(monkeypatch, settings):
-    instance, version = _selector_entry_setup(monkeypatch, settings, "PUT_CREDIT_SPREAD")
-    prepare_option_context(instance, version, {"bar_id": "selp", "version": 1,
-                                               "window_end": SEL_TS.astimezone(UTC).isoformat()}, {})
-    snapshot = OptionSelectionSnapshot.objects.get(strategy_instance=instance)
-    assert snapshot.selected_strategy == "PUT_CREDIT_SPREAD" and len(snapshot.selected_legs) == 2
-    route = [line for line in snapshot.source_snapshot["selection_evidence"]["reasons"] if line.startswith("route:")]
-    assert route == ["route: PUT_CREDIT_SPREAD (fixed by the strategy definition; ADX 5.0, bias +0.00)"]
-
-
-def test_history_extras_measure_ten_day_vol_and_the_two_session_bias():
-    days = pd.date_range("2026-10-26", periods=14, freq="B")
-    closes = [25000 * (1.006 if index % 2 else 0.995) ** 1 + index for index in range(14)]
-    frame = pd.DataFrame({"close": closes}, index=days)
-    extras = gate_runtime.history_extras(frame, date(2026, 11, 16), closes[-2] + 325.05 * 1.25, 325.05)
-    assert extras["hv10"] and extras["hv10"] > 0
-    assert extras["directional_bias"] == pytest.approx(1.0)
-    flat = gate_runtime.history_extras(frame, date(2026, 11, 16), closes[-2], 325.05)
-    assert flat["directional_bias"] == pytest.approx(0.0)
+    assert context["status"] == "NO_ELIGIBLE_STRUCTURE"
+    assert context["reason"] == "ranked templates decided"
+    # entry_min_dte = 1 skips the same-day expiry; the next listed expiry is ranked.
+    assert ranked and ranked[0][1] == date(2026, 11, 17)
+    assert not hasattr(gate_runtime, "selector_enabled")
 
 
 def test_the_hold_also_records_a_live_view_without_another_gateway_call(monkeypatch, settings):

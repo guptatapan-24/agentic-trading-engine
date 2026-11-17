@@ -134,17 +134,10 @@ def instance_view(instance, now) -> InstanceView:
 def _engine_decision(instance):
     """The engine's own latest entry decision for this instance, as it recorded it (state_data.last_entry_check).
 
-    For intraday Auto / Iron Condor / put and call spreads the engine decides with the analyst's two-sided
-    selector, which picks its own expiry and strikes; the board's per-candidate engine view does not model that
-    path, so the recorded decision is the authoritative engine answer and is shown as such.
+    Every strategy enters through the engine's ranked templates (the two-sided selector was removed on
+    17 Nov 2026), so the path is always RANKED_TEMPLATES.
     """
-    try:
-        from apps.strategies.option_analytics import gate_runtime
-
-        path = ("TWO_SIDED_SELECTOR" if gate_runtime.selector_enabled(
-            instance.parameters or {}, instance.definition.key, instance.timeframe) else "RANKED_TEMPLATES")
-    except Exception:
-        path = "RANKED_TEMPLATES"
+    path = "RANKED_TEMPLATES"
     check = (instance.state_data or {}).get("last_entry_check") or {}
     keep = ("status", "reason", "evaluated_at", "entry_score", "entry_threshold", "selection_evidence")
     return path, {k: check.get(k) for k in keep if check.get(k) is not None}

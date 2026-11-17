@@ -425,15 +425,12 @@ def _instance(item, detail=False):
             # nothing is trading, so it wins over an older snapshot.
             if selection and not positions and not item.state_data.get("legs") and entry_check:
                 selection=None
-            from .option_analytics import gate_runtime
-            selector_path=gate_runtime.selector_enabled(item.parameters,item.definition.key,item.timeframe)
             row["option_execution"]={
                 # Which entry logic this instance runs, so the page shows that path's own gates.
-                "engine_path":"TWO_SIDED_SELECTOR" if selector_path else "RANKED_TEMPLATES",
-                "selector_trading_days":[
-                    item.parameters.get("selector_min_trading_days",2.0),
-                    item.parameters.get("selector_max_trading_days",7.0),
-                ] if selector_path else None,
+                # Every strategy enters through the ranked templates (the two-sided selector was
+                # removed on 17 Nov 2026); the keys stay so the page's contract is unchanged.
+                "engine_path":"RANKED_TEMPLATES",
+                "selector_trading_days":None,
                 "model_version":selection.model_version if selection else None,
                 "selection_provider":selection.provider if selection else settings.OPTION_CHAIN_PROVIDER,
                 "last_entry_check":entry_check,

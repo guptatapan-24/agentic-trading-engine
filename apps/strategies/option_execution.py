@@ -39,7 +39,7 @@ from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
 from .option_analytics import gate_runtime
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
-from .option_analytics.finflock_options import ExitGate, StructureSelector
+from .option_analytics.finflock_options import ExitGate
 from .option_analytics.runtime import rank_candidates
 from .option_templates import AUTO_CANDIDATES, AUTO_OPTION_STRATEGY_KEY, OPTION_TEMPLATES
 
@@ -642,11 +642,6 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     # the window.
     if not _entry_window_open(parameters, event_stamp):
         return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
-    if gate_runtime.selector_enabled(parameters, instance.definition.key, instance.timeframe):
-        return _selector_entry(
-            instance, version, event_stamp=event_stamp, market_bar_id=market_bar_id,
-            market_bar_version=market_bar_version, dhan_client=dhan_client, gateway=gateway,
-        )
     client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
     expiries = [
         expiry for expiry in client.expiries(instance.instrument, parameters)
@@ -821,95 +816,3 @@ def _lock_selection(instance, version, *, market_bar_id, market_bar_version, pro
     )
     _ensure_option_leases(instance, qualified_legs)
     return _context_from_snapshot(instance, snapshot)
-
-
-SELECTOR_DECISION_ORDER = [
-    "OPEN_POSITION", "ENTRY_WINDOW_0930_1500", "RPS_FLOOR", "IV_RV_PREMIUM", "BAND_FRESH",
-    "SPOT_INSIDE_BAND", "EXPIRY_2_TO_7_TRADING_DAYS", "TWO_SIDED_STRIKES", "ROUTING", "NET_CREDIT",
-]
-
-
-def _selector_entry(instance, version, *, event_stamp, market_bar_id, market_bar_version,
-                    dhan_client=None, gateway=None):
-    """The analyst's two-sided StructureSelector (finflock_options) for one bar.
-
-    Both sides are priced on every evaluation and the route is iron condor,
-    put spread, call spread or no trade. The expiry is chosen first (2-7
-    trading days) so only that expiry's chain is requested.
-    """
-    parameters = instance.parameters
-    event_date = event_stamp.astimezone(gate_runtime.IST).date()
-    client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
-    if provider != "IBKR":
-        return {
-            "status": "UNSUPPORTED_PROVIDER",
-            "reason": "The two-sided selector requires the IBKR chain (bid/ask and IV per contract)",
-        }
-    calendar = gate_runtime.nse_calendar()
-    config = gate_runtime.selector_config(parameters, lot_units=1)
-    expiry, days = gate_runtime.choose_expiry(
-        client.expiries(instance.instrument, parameters), event_stamp, config, calendar,
-    )
-    if expiry is None:
-        return {
-            "status": "NO_EXPIRY",
-            "reason": (f"No expiry with {config.min_trading_days_to_expiry:g}-"
-                       f"{config.max_trading_days_to_expiry:g} trading days left"),
-        }
-    already = _expiry_already_entered(instance, {expiry})
-    if already:
-        return already
-    chain = client.chain(
-        instance.instrument,
-        {**parameters, "option_strike_count": int(parameters.get("selector_strike_count", 41))},
-        expiry,
-    )
-    rows, spot = chain["rows"], chain["spot"]
-    definition = rows[0]["chain_definition"]
-    lot_units = int(D(str(rows[0].get("lot_size") or 1)) * D(str(definition["multiplier"])))
-    config = gate_runtime.selector_config(parameters, lot_units=lot_units)
-    observation, features = _observation_with_features(
-        instance, event_date, spot=spot, chain_rows=rows, observed_at=chain["observed_at"],
-    )
-    if observation is None or observation["rps_base"] is None:
-        return {"status": "MISSING_BOUNDARY", "reason": "RPS is unavailable from causal daily inputs"}
-    score = D(str(observation["rps_base"]))
-    threshold = D(str(parameters["rps_threshold"]))
-    measured = {"entry_score": str(score), "entry_threshold": str(threshold), "rps_observation": observation}
-    extras = gate_runtime.history_extras(
-        features, event_date, spot, observation["atr14_daily"],
-        bias_scale_atr=float(parameters.get("selector_bias_scale_atr", 1.25)),
-    )
-    inputs = gate_runtime.selector_inputs(
-        bar_end=event_stamp, spot=spot, observation=observation, extras=extras,
-        expiry=expiry, chain_rows=rows, quote_time=chain["observed_at"],
-    )
-    choice = gate_runtime.select_for_definition(
-        StructureSelector(config, calendar), inputs, instance.definition.key,
-    )
-    evidence = gate_runtime.choice_evidence(choice, inputs=inputs, extras=extras, config=config)
-    evidence["trading_days_to_expiry"] = round(days, 3)
-    evidence["expiry"] = evidence.get("expiry") or expiry.isoformat()  # also on no-trade bars, for the page
-    if choice.structure.value == "NO_TRADE":
-        return {
-            "status": "NO_ELIGIBLE_STRUCTURE",
-            "reason": f"Selector: {choice.reasons[-1]}",
-            **measured,
-            "selection_evidence": evidence,
-            "state_data": {"selection_evidence": evidence, "rps_observation": observation},
-        }
-    legs = gate_runtime.legs_from_choice(choice, rows, expiry)
-    if not legs:
-        return {
-            "status": "NO_LIQUID_STRUCTURE",
-            "reason": "A chosen strike is missing from the fetched chain",
-            **measured, "selection_evidence": evidence,
-        }
-    return _lock_selection(
-        instance, version, market_bar_id=market_bar_id, market_bar_version=market_bar_version,
-        provider=provider, observed_at=chain["observed_at"], observation=observation,
-        score=score, threshold=threshold, spot=spot, selected_key=choice.structure.value,
-        selected=legs, selected_definitions=[leg["chain_definition"] for leg in legs],
-        expiration=expiry, selection_evidence=evidence, gateway=gateway,
-        decision_order=SELECTOR_DECISION_ORDER,
-    )
