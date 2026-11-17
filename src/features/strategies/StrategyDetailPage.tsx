@@ -159,12 +159,42 @@ const ENTRY_GATES = [
   {label: 'One entry per expiry', parameters: 'one_entry_per_expiry'},
 ] as const
 
+/** The two-sided selector's gates (intraday Auto Selector, Iron Condor, Put and
+ * Call Credit Spread), in the order `_selector_entry` applies them. */
+const SELECTOR_GATES = [
+  {label: 'Entry window open', parameters: 'rps_market_open_time, rps_entry_delay_minutes'},
+  {label: 'IBKR option chain', parameters: ''},
+  {label: 'Expiry 2–7 trading days away', parameters: 'selector_min_trading_days, selector_max_trading_days'},
+  {label: 'One entry per expiry', parameters: 'one_entry_per_expiry'},
+  {label: 'RPS measurable from daily inputs', parameters: ''},
+  {label: 'Selector: RPS floor, IV/RV premium, band, strikes, routing, net credit', parameters: 'rps_threshold'},
+  {label: 'Chosen strikes in the chain', parameters: ''},
+] as const
+
 type OptionState = NonNullable<StrategyInstance['option_execution']>
 type EntryCheck = NonNullable<OptionState['last_entry_check']>
 
-/** Index of the gate that refused, `ENTRY_GATES.length` when all passed, or
- * null for a status this page does not know. */
-export function refusingGate(check: EntryCheck): number | null {
+export function entryGates(option?: Pick<OptionState, 'engine_path'> | null) {
+  return option?.engine_path === 'TWO_SIDED_SELECTOR' ? SELECTOR_GATES : ENTRY_GATES
+}
+
+/** Index of the gate that refused, the gate count when all passed, or null for
+ * a status this page does not know. */
+export function refusingGate(check: EntryCheck, option?: Pick<OptionState, 'engine_path'> | null): number | null {
+  if (option?.engine_path === 'TWO_SIDED_SELECTOR') {
+    switch (check.status) {
+      case 'ENTRY_WINDOW_CLOSED': return 0
+      case 'UNSUPPORTED_PROVIDER': return 1
+      case 'NO_EXPIRY': return 2
+      case 'EXPIRY_ALREADY_ENTERED': return 3
+      case 'MISSING_BOUNDARY': return 4
+      case 'NO_ELIGIBLE_STRUCTURE': return 5
+      case 'NO_LIQUID_STRUCTURE': return 6
+      case 'READY':
+      case 'WAITING_FOR_OPTION_QUOTES': return SELECTOR_GATES.length
+      default: return null
+    }
+  }
   const rankings = check.selection_evidence?.rankings || []
   switch (check.status) {
     case 'ENTRY_WINDOW_CLOSED': return 0
@@ -204,14 +234,18 @@ function ThresholdMetric({label, value, threshold, unmeasured}: {label: string; 
 
 /** Why the strategy is not trading right now, for the bar just evaluated. */
 export function OptionEntryDecision({check, option, parameters}: {check: EntryCheck; option: OptionState; parameters: Record<string, unknown>}) {
-  const refused = refusingGate(check)
-  const passedAll = refused === ENTRY_GATES.length
+  const gates = entryGates(option)
+  const selector = option.engine_path === 'TWO_SIDED_SELECTOR'
+  const refused = refusingGate(check, option)
+  const passedAll = refused === gates.length
   const rankings = check.selection_evidence?.rankings || []
   const ivSignal = rankings.find((row) => row.entry_signal?.iv_score != null)?.entry_signal
   const shared = sharedRefusalReasons(check)
-  const gate = refused !== null && !passedAll ? ENTRY_GATES[refused] : null
-  const reachedRps = refused === null || refused >= 2
+  const gate = refused !== null && !passedAll ? gates[refused] : null
+  const reachedRps = refused === null || refused >= (selector ? 4 : 2)
   const reachedIv = refused === null || refused >= 4
+  const [minDays, maxDays] = option.selector_trading_days || []
+  const selectorExpiry = check.selection_evidence?.expiry
   const headline = passedAll
     ? 'Every entry gate passed on the latest bar'
     : gate ? `No trade: refused at “${gate.label}”` : `No trade: ${check.status.replaceAll('_', ' ').toLowerCase()}`
@@ -226,7 +260,11 @@ export function OptionEntryDecision({check, option, parameters}: {check: EntryCh
     <p className="entry-decision-reason">{shared.length ? shared.join(' · ') : check.reason}</p>
     <div className="entry-threshold-grid">
       <ThresholdMetric label="RPS score" value={check.entry_score as string | null} threshold={(check.entry_threshold ?? option.entry_threshold) as string | null} unmeasured={reachedRps ? 'Not measurable from causal daily inputs' : 'Not reached: an earlier gate refused'} />
-      <ThresholdMetric label="IV score" value={(ivSignal?.iv_score ?? ivSignal?.score) as string | null} threshold={(check.iv_score_threshold ?? option.iv_score_threshold) as string | null} unmeasured={reachedIv ? 'No candidate reached the IV gate' : 'Not reached: an earlier gate refused'} />
+      {selector ? <div className="entry-threshold">
+        <span>Selector expiry</span>
+        <strong className="mono">{selectorExpiry || '—'}</strong>
+        <small>{selectorExpiry ? `${formatNumber(check.selection_evidence?.trading_days_to_expiry ?? null, 2)} trading days left` : 'No expiry priced on this bar'} · window {formatNumber(minDays ?? null, 0)}–{formatNumber(maxDays ?? null, 0)}</small>
+      </div> : <ThresholdMetric label="IV score" value={(ivSignal?.iv_score ?? ivSignal?.score) as string | null} threshold={(check.iv_score_threshold ?? option.iv_score_threshold) as string | null} unmeasured={reachedIv ? 'No candidate reached the IV gate' : 'Not reached: an earlier gate refused'} />}
       <div className="entry-threshold">
         <span>IV rank / percentile (252d)</span>
         <strong className="mono">{formatNumber((ivSignal?.iv_rank ?? check.iv_rank_252) as string | null, 2)} / {formatNumber((ivSignal?.iv_percentile ?? check.iv_percentile_252) as string | null, 2)}</strong>
@@ -239,7 +277,7 @@ export function OptionEntryDecision({check, option, parameters}: {check: EntryCh
       </div>
     </div>
     <ol className="entry-gates" aria-label="Entry gates in evaluation order">
-      {ENTRY_GATES.map((item, index) => {
+      {gates.map((item, index) => {
         const state = refused === null ? 'unknown' : index < refused ? 'passed' : index === refused ? 'refused' : 'skipped'
         return <li key={item.label} className={`entry-gate ${state}`}>
           <StatusBadge status={state === 'passed' ? 'PASSED' : state === 'refused' ? 'REFUSED' : state === 'skipped' ? 'NOT REACHED' : 'UNKNOWN'} tone={state === 'passed' ? 'positive' : state === 'refused' ? 'critical' : 'neutral'} />

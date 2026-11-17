@@ -489,6 +489,9 @@ export interface OptionSelectionEvidence {
   implied_volatility?: DecimalValue | null
   realized_volatility?: DecimalValue | null
   model?: string | null
+  /** Two-sided selector only: the expiry it priced on this bar, also on no-trade bars. */
+  expiry?: string | null
+  trading_days_to_expiry?: number | null
 }
 
 export interface OptionEntrySignal {
@@ -528,6 +531,10 @@ export interface OptionEntryCheck {
 }
 
 export interface OptionExecutionState {
+  /** Which entry logic runs: intraday Auto/IC/PCS/CCS use the two-sided selector. */
+  engine_path?: 'TWO_SIDED_SELECTOR' | 'RANKED_TEMPLATES'
+  /** Selector expiry window in trading days, [min, max]. */
+  selector_trading_days?: [DecimalValue, DecimalValue] | null
   model_version: string | null
   status: string
   readiness_reason?: string | null

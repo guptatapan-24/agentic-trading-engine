@@ -151,6 +151,42 @@ test('explains why nothing is trading: the refusing gate, both scores and their 
 })
 
 
+test('a two-sided selector strategy shows its own gates and the expiry it priced on a no-trade bar', () => {
+  const evidence = {
+    model: 'finflock-structure-selector-1.0.0', structure: 'NO_TRADE', expiry: '2026-11-24',
+    trading_days_to_expiry: 3.62, rankings: [{strategy_key: 'NO_TRADE', eligible: false, rejection_reason: 'IV/RV 1.10 below 1.25'}],
+  }
+  const strategy = {
+    attributed_quantity: 0,
+    parameters: {rps_threshold: 50, selector_min_trading_days: 2, selector_max_trading_days: 7, entry_min_dte: 1, entry_max_dte: 45},
+    option_execution: {
+      engine_path: 'TWO_SIDED_SELECTOR', selector_trading_days: [2, 7],
+      model_version: null, status: 'FLAT', selected_strategy: null,
+      entry_score: '62', entry_score_scale: '100', entry_score_weights: {}, entry_threshold: 50,
+      last_entry_check: {
+        status: 'NO_ELIGIBLE_STRUCTURE', reason: 'Selector: IV/RV 1.10 below 1.25',
+        evaluated_at: '2026-11-17T05:20:00Z', entry_score: '62', entry_threshold: '50', spot: 24010,
+        selection_evidence: evidence,
+      },
+      selection_evidence: evidence, atr_multiplier: '0.75', candidate_rankings: [], legs: [],
+    },
+  } as unknown as StrategyInstance
+
+  render(<MemoryRouter><OptionExecutionPanel strategy={strategy} /></MemoryRouter>)
+
+  const decision = screen.getByLabelText('Latest entry decision')
+  expect(decision).toHaveTextContent('refused at “Selector: RPS floor, IV/RV premium, band, strikes, routing, net credit”')
+  expect(decision).toHaveTextContent('Selector expiry')
+  expect(decision).toHaveTextContent('2026-11-24')
+  expect(decision).toHaveTextContent('3.62 trading days left')
+  expect(decision).not.toHaveTextContent('IV score')
+  const gates = screen.getByLabelText('Entry gates in evaluation order')
+  expect(gates).toHaveTextContent('Expiry 2–7 trading days away')
+  expect(gates).not.toHaveTextContent('DTE window')
+  expect(gates.querySelectorAll('.entry-gate.passed')).toHaveLength(5)
+})
+
+
 test('an earlier refusal marks the RPS and IV gates as not reached', () => {
   const strategy = {
     attributed_quantity: 0,

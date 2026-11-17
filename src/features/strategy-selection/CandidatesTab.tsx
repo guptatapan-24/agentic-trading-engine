@@ -68,7 +68,7 @@ function Row({c, maxAge, ticked, disableTick, onTick, onOpen}: {c: Candidate; ma
   return <tr onClick={onOpen}>
     <td onClick={(ev) => ev.stopPropagation()}><input type="checkbox" checked={ticked} disabled={disableTick} onChange={onTick} aria-label={`Compare ${c.candidate_id}`} /></td>
     <td><StateBadge state={c.display_state} /></td>
-    <td className="num">{c.rank ? `#${c.rank}` : dash}<small>engine {c.engine_rank ? `#${c.engine_rank}` : dash}</small></td>
+    <td className="num">{c.rank ? `#${c.rank}` : dash}<small>{e.verdict_applies === false ? 'engine: selector' : <>engine {c.engine_rank ? `#${c.engine_rank}` : dash}</>}</small></td>
     <td><strong>{c.structure.replaceAll('_', ' ')}</strong><small>{c.instance_name} · W{c.width}</small></td>
     <td>{c.method}<small>{c.template_key}</small></td>
     <td>{c.expiry}<small>{c.trading_dte ?? dash} trading days</small></td>
