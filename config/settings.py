@@ -761,7 +761,7 @@ INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENT
 # Read only over the engine, own queue and worker, never in the order path, not part of readiness.
 # Off by default: when off, nothing is scheduled and no option-chain snapshot is requested.
 # ---------------------------------------------------------------------------
-STRATEGY_SELECTION_ENABLED = os.getenv("STRATEGY_SELECTION_ENABLED", "false").lower() == "true"
+STRATEGY_SELECTION_ENABLED = os.getenv("STRATEGY_SELECTION_ENABLED", "true").lower() == "true"
 # Where the board's option chain comes from. STRATEGIES (default): the chains the strategies themselves
 # fetched (captured by the engine's chain client), so only strategies request market data from IBKR and the
 # board adds no gateway load. IBKR: the board requests its own snapshot (previous behaviour).
