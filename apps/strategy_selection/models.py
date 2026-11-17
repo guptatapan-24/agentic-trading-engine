@@ -82,3 +82,30 @@ class ShadowCandidate(models.Model):
         db_table = "ss_candidate"
         constraints = [models.UniqueConstraint(fields=["run", "candidate_id"], name="ss_candidate_run_uniq")]
         indexes = [models.Index(fields=["outcome_status", "expiry"], name="ss_candidate_outcome_idx")]
+
+
+class ChainCapture(models.Model):
+    """The latest option chain a strategy fetched, per gateway session, underlying and expiry.
+
+    Written by the engine's chain client (`IBKROptionChainClient.chain`) only while the board is on and its
+    chain source is STRATEGIES, inside its own savepoint so a failed write can never affect the strategy. The
+    board reads these rows instead of asking IBKR itself: only strategies request market data. One row per key
+    (latest wins), so the table stays small; rows past expiry are pruned.
+    """
+
+    gateway_session_id = models.CharField(max_length=64)  # soft reference (BrokerGatewaySession UUID)
+    instrument_id = models.BigIntegerField()  # soft reference to the underlying
+    expiry = models.DateField()
+    captured_at = models.DateTimeField()
+    observed_at = models.DateTimeField()
+    spot = models.DecimalField(max_digits=24, decimal_places=8)
+    strike_count = models.PositiveIntegerField(default=0)
+    rows = models.JSONField(default=list)  # snapshot.encode(engine chain rows), chain_definition trimmed
+    source_instance_id = models.BigIntegerField(null=True, blank=True)
+
+    class Meta:
+        db_table = "ss_chain_capture"
+        constraints = [models.UniqueConstraint(fields=["gateway_session_id", "instrument_id", "expiry"],
+                                               name="ss_chain_capture_key")]
+        indexes = [models.Index(fields=["gateway_session_id", "instrument_id", "-captured_at"],
+                                name="ss_chain_capture_recent_idx")]

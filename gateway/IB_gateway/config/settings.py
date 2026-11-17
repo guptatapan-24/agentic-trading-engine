@@ -88,12 +88,27 @@ GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS = max(
 GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS = max(
     1, int(os.getenv("GATEWAY_IBKR_REQUEST_TIMEOUT_OPTION_CHAIN_SECONDS", "30"))
 )
+# A pending OPTION_QUOTES command older than this is failed (retryable) unrun:
+# the Backend stops waiting after GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS
+# (45s). 0 disables the sweep.
+GATEWAY_DATA_COMMAND_MAX_AGE_SECONDS = max(0, float(os.getenv("GATEWAY_DATA_COMMAND_MAX_AGE_SECONDS", "50")))
+# A complete option/underlying quote row is reused for this many seconds by any
+# caller asking for the same contract (shared NIFTY chain across strategies).
+# The row keeps its real observed_at, so the Backend freshness rule still
+# decides. 0 disables reuse.
+GATEWAY_QUOTE_REUSE_SECONDS = max(0, float(os.getenv("GATEWAY_QUOTE_REUSE_SECONDS", "10")))
+# Contract identities (conid, multiplier, trading class) do not change within a
+# session; listed lookups are cached this long, unlisted ones for 10 minutes.
+GATEWAY_CONTRACT_DETAILS_CACHE_SECONDS = max(0, float(os.getenv("GATEWAY_CONTRACT_DETAILS_CACHE_SECONDS", "21600")))
 # Without this, DEBUG=False sends django.request tracebacks only to mail_admins,
 # so a failing endpoint left nothing but "500" in the container log.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "handlers": {"stderr": {"class": "logging.StreamHandler"}},
-    "loggers": {"django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False}},
+    "loggers": {
+        "django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False},
+        "gateway_service.timing": {"handlers": ["stderr"], "level": "INFO", "propagate": False},
+    },
     "root": {"handlers": ["stderr"], "level": "WARNING"},
 }

@@ -62,6 +62,11 @@ class InstanceView:
     monitoring_age_s: Optional[float] = None
     last_loss_exit_at: Optional[datetime] = None
     open_positions: list = field(default_factory=list)
+    # How the engine itself picks entries for this instance, and its own latest decision (read, never recomputed):
+    # TWO_SIDED_SELECTOR (analyst's finflock_options selector: intraday Auto / IC / put and call spreads) or
+    # RANKED_TEMPLATES (template legs ranked by TQS: daily timeframes and the other definitions).
+    engine_path: str = "RANKED_TEMPLATES"
+    engine_decision: dict = field(default_factory=dict)
 
 
 @dataclass

@@ -77,6 +77,7 @@ def _market(m: MarketInputs) -> dict:
             "lot_size": m.lot_size, "expiries": m.expiries, "atm_iv_by_expiry": {k.isoformat(): v for k, v in m.atm_iv_by_expiry.items()},
             "realised_vol": m.realised_vol, "rps": m.rps, "iv_score": m.iv_score,
             "chain_strikes": len({(q.expiry, q.strike) for q in m.chain}), "errors": m.errors,
+            "chain_source": m.extra.get("chain_source") or {"source": "IBKR", "captures": []},
             "engine_observation": {k: m.observation.get(k) for k in (
                 "rps_base", "component_scores", "atr14_daily", "atr_support", "atr_resistance", "oi_support",
                 "oi_resistance", "hv20", "expected_move", "iv_rank_252", "iv_rv_ratio", "feature_cutoff",
@@ -89,6 +90,8 @@ def _instance(i, m) -> dict:
             "engine_state": i.engine_state, "state": i.state, "execution_mode": i.execution_mode, "enabled": i.enabled,
             "lots": i.lots, "pending_order_ref": i.pending_order_ref, "monitoring_age_s": i.monitoring_age_s,
             "last_loss_exit_at": i.last_loss_exit_at,
+            "engine_path": getattr(i, "engine_path", "RANKED_TEMPLATES"),
+            "engine_decision": getattr(i, "engine_decision", {}) or {},
             "open_positions": [{"structure": p.structure, "expiry": p.expiry, "short_strikes": p.short_strikes}
                                for p in i.open_positions],
             "engine_gate": {"rps": m.observation.get("rps_base") if m.observation else None,

@@ -43,6 +43,10 @@ STATE_MAP = {"FLAT": "FLAT", "ENTRY_PENDING": "PENDING_ENTRY", "LONG": "OPEN", "
              "FLATTEN_REQUESTED": "PENDING_EXIT"}
 
 
+class _SkipOwnFetch(Exception):
+    """Internal: the board's own IBKR fetch is skipped (chain source STRATEGIES)."""
+
+
 def _f(value):
     try:
         return None if value is None else float(value)
@@ -116,13 +120,34 @@ def instance_view(instance, now) -> InstanceView:
             short_strikes=[leg.get("strike") for leg in legs if leg.get("side") == "SELL"]))
     last_run = StrategyRun.objects.filter(strategy_instance=instance).order_by("-started_at").values_list("started_at", flat=True).first()
     profile, thresholds = _profile(instance)
+    engine_path, engine_decision = _engine_decision(instance)
     return InstanceView(
         instance_id=instance.pk, name=instance.name, definition_key=instance.definition.key,
         structures=[structure for structure, _ in pairs], profile=profile, profile_thresholds=thresholds,
         engine_state=engine_state, state=state, execution_mode=instance.execution_mode, enabled=instance.enabled,
         lots=int(params.get("lots") or 1), parameters=params, pending_order_ref=pending_ref,
         monitoring_age_s=None if last_run is None else (now - last_run).total_seconds(),
-        last_loss_exit_at=_last_loss_exit(instance.pk), open_positions=positions)
+        last_loss_exit_at=_last_loss_exit(instance.pk), open_positions=positions,
+        engine_path=engine_path, engine_decision=engine_decision)
+
+
+def _engine_decision(instance):
+    """The engine's own latest entry decision for this instance, as it recorded it (state_data.last_entry_check).
+
+    For intraday Auto / Iron Condor / put and call spreads the engine decides with the analyst's two-sided
+    selector, which picks its own expiry and strikes; the board's per-candidate engine view does not model that
+    path, so the recorded decision is the authoritative engine answer and is shown as such.
+    """
+    try:
+        from apps.strategies.option_analytics import gate_runtime
+
+        path = ("TWO_SIDED_SELECTOR" if gate_runtime.selector_enabled(
+            instance.parameters or {}, instance.definition.key, instance.timeframe) else "RANKED_TEMPLATES")
+    except Exception:
+        path = "RANKED_TEMPLATES"
+    check = (instance.state_data or {}).get("last_entry_check") or {}
+    keep = ("status", "reason", "evaluated_at", "entry_score", "entry_threshold", "selection_evidence")
+    return path, {k: check.get(k) for k in keep if check.get(k) is not None}
 
 
 def _last_loss_exit(instance_id):
@@ -208,9 +233,42 @@ def market_inputs(lead, cfg, now=None) -> MarketInputs:
     m.nlv = _f(getattr(lead.portfolio.account, "net_liquidation", None)) or None
     m.events, m.events_asof = _events(today)
 
-    # Option chain: the engine's own provider and client, snapshot requests only.
     rows_by_expiry = {}
+    from .capture import chain_source, recent_chains
+
+    if chain_source() == "STRATEGIES":
+        # Only strategies talk to IBKR: reuse the chains they fetched (captured by the engine's chain client).
+        # No gateway request of any kind is made here, not even the expiry list.
+        captures = []
+        try:
+            captures = recent_chains(
+                session, lead.instrument_id, today=today, max_expiries=cfg.value("strikes.max_expiries"),
+                max_dte_days=max(cfg.value("dte.max_dte_cap") * 2, 3), now=now)
+        except Exception as exc:
+            m.errors.append(f"Strategy chain store unavailable: {exc}")
+        max_age = int(getattr(settings, "STRATEGY_SELECTION_CHAIN_MAX_AGE_SECONDS", 900))
+        m.extra["chain_source"] = {
+            "source": "STRATEGIES", "max_age_s": max_age,
+            "captures": [{"expiry": expiry, "captured_at": captured_at, "observed_at": observed_at,
+                          "age_s": round((now - captured_at).total_seconds()), "strikes": len({r.get("strike") for r in rows}),
+                          "source_instance_id": source_id}
+                         for expiry, rows, _spot, observed_at, captured_at, source_id in captures]}
+        if not captures:
+            m.errors.append(
+                f"Option chain unavailable: no strategy fetched a {lead.instrument.symbol} chain in the last "
+                f"{max_age // 60} minutes. The board does not query IBKR itself (STRATEGY_SELECTION_CHAIN_SOURCE="
+                "STRATEGIES); it evaluates when a strategy is scanning for an entry.")
+        latest = max(captures, key=lambda item: item[4]) if captures else None
+        for expiry, rows, _spot, _observed, _captured, _source in captures:
+            rows_by_expiry[expiry] = rows
+        if latest is not None:
+            m.spot, m.spot_ts = _f(latest[2]), latest[4].astimezone(zone)
+    else:
+        m.extra["chain_source"] = {"source": "IBKR", "captures": []}
+    # Option chain: the engine's own provider and client, snapshot requests only (source IBKR).
     try:
+        if chain_source() == "STRATEGIES":
+            raise _SkipOwnFetch
         client, provider = option_execution._chain_client(lead, dhan_client=None, gateway=None)
         if provider != "IBKR":
             m.errors.append(f"Chain provider {provider}: the engine's selector requires IBKR bid/ask, IV and Greeks")
@@ -229,6 +287,8 @@ def market_inputs(lead, cfg, now=None) -> MarketInputs:
                     for row in chain["rows"]]
                 if m.spot is None:
                     m.spot, m.spot_ts = _f(chain["spot"]), timezone.now().astimezone(zone)
+    except _SkipOwnFetch:
+        pass
     except Exception as exc:
         m.errors.append(f"Option chain unavailable: {exc}")
     m.engine_chain_rows = rows_by_expiry

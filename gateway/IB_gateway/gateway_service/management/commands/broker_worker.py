@@ -1,4 +1,4 @@
-import fcntl, logging, os, socket, time, uuid
+import fcntl, json, logging, os, socket, time, uuid
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import DatabaseError, close_old_connections
@@ -7,7 +7,9 @@ from broker.factory import create_adapter
 from gateway_service.models import GatewayCommand, GatewayEvent, GatewayHealthSnapshot, GatewaySession
 from gateway_service.services import (
     claim_next_command,
+    command_timing,
     compact_gateway_operational_records,
+    expire_abandoned_commands,
     fail_command,
     persist_event,
     process_command,
@@ -15,6 +17,7 @@ from gateway_service.services import (
 )
 
 logger = logging.getLogger(__name__)
+timing_logger = logging.getLogger("gateway_service.timing")
 
 class Command(BaseCommand):
     help = "Run the sole process allowed to own the TWS connection"
@@ -72,6 +75,7 @@ class Command(BaseCommand):
                 recover_expired_commands(adapter)
                 if time.monotonic()-last_compaction>=settings.GATEWAY_COMPACTION_SECONDS:
                     compact_gateway_operational_records();last_compaction=time.monotonic()
+                expire_abandoned_commands()
                 command=claim_next_command(owner)
                 if command:
                     try: process_command(command,adapter)
@@ -79,6 +83,11 @@ class Command(BaseCommand):
                         command=fail_command(command,exc)
                         persist_event(f"command:{command.pk}:failed","command.failed",{"command_id":command.pk,"command_type":command.command_type,
                             "payload":command.payload,"error":command.last_error,"retryable":command.retryable})
+                    try:
+                        command.refresh_from_db()
+                        timing_logger.info("gateway_command_timing %s", json.dumps(command_timing(command), separators=(",",":")))
+                    except Exception:  # timing is diagnostic only
+                        pass
                 else: adapter.wait(0.2)
                 publish_market_events()
                 publish_order_events()

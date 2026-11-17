@@ -229,6 +229,10 @@ STRATEGY_EVALUATION_RETRY_MAX_SECONDS = int(os.getenv("STRATEGY_EVALUATION_RETRY
 STRATEGY_EVALUATION_CLAIM_TIMEOUT_SECONDS = int(os.getenv("STRATEGY_EVALUATION_CLAIM_TIMEOUT_SECONDS", "300"))
 STRATEGY_EVALUATION_BATCH_SIZE = int(os.getenv("STRATEGY_EVALUATION_BATCH_SIZE", "50"))
 PORTFOLIO_TARGET_MAX_AGE_SECONDS = int(os.getenv("PORTFOLIO_TARGET_MAX_AGE_SECONDS", "900"))
+# One strategy's rejected input (stale target, missing leg price) holds back
+# only that strategy and the contracts it shares, instead of every strategy in
+# the portfolio. false restores the old all-or-nothing snapshot.
+PORTFOLIO_TARGET_STRATEGY_ISOLATION = os.getenv("PORTFOLIO_TARGET_STRATEGY_ISOLATION", "true").strip().lower() in {"1", "true", "yes", "on"}
 PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS = int(
     os.getenv("PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS", "2")
 )
@@ -647,6 +651,10 @@ OPTION_QUOTE_MAX_AGE_SECONDS = 30
 OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS = 900 + OPTION_QUOTE_MAX_AGE_SECONDS
 GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS = 45
 GATEWAY_COMMAND_TIMEOUT_OPTION_CHAIN_SECONDS = 45
+# The gateway accepts at most this many contracts per quote request (one
+# 21-strike chain, which also caps the IBKR market-data lines one request
+# holds). Larger requests, such as the selector's 41 strikes, are sent in chunks.
+GATEWAY_OPTION_QUOTES_MAX_CONTRACTS = 42
 
 
 # ---------------------------------------------------------------------------
@@ -754,6 +762,15 @@ INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENT
 # Off by default: when off, nothing is scheduled and no option-chain snapshot is requested.
 # ---------------------------------------------------------------------------
 STRATEGY_SELECTION_ENABLED = os.getenv("STRATEGY_SELECTION_ENABLED", "false").lower() == "true"
+# Where the board's option chain comes from. STRATEGIES (default): the chains the strategies themselves
+# fetched (captured by the engine's chain client), so only strategies request market data from IBKR and the
+# board adds no gateway load. IBKR: the board requests its own snapshot (previous behaviour).
+STRATEGY_SELECTION_CHAIN_SOURCE = os.getenv("STRATEGY_SELECTION_CHAIN_SOURCE", "STRATEGIES").strip().upper()
+if STRATEGY_SELECTION_CHAIN_SOURCE not in {"STRATEGIES", "IBKR"}:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured("STRATEGY_SELECTION_CHAIN_SOURCE must be STRATEGIES or IBKR")
+# A strategy chain older than this is not used by the board (source STRATEGIES).
+STRATEGY_SELECTION_CHAIN_MAX_AGE_SECONDS = int(os.getenv("STRATEGY_SELECTION_CHAIN_MAX_AGE_SECONDS", "900"))
 # Strikes per expiry in the board's chain snapshot (the engine uses option_strike_count, 21 by default).
 STRATEGY_SELECTION_CHAIN_STRIKES = int(os.getenv("STRATEGY_SELECTION_CHAIN_STRIKES", "21"))
 # Minimum seconds between two manual live evaluations of one portfolio.

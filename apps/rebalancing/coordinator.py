@@ -261,6 +261,70 @@ def _strategy_limit_error(instance, target, capital, price):
 
 
 @transaction.atomic
+def _isolate_rejections(rejected, *, allocations, latest, attributed, contributions, active_orders, reserved_intents):
+    """Freeze only what a rejection touches instead of the whole portfolio.
+
+    Every strategy in a portfolio shares one target snapshot, and any rejected
+    input used to reject the snapshot outright: one strategy's stale target or
+    one leg's missing price stopped every other strategy's orders, exits
+    included (seen 12 Nov 2026 with two strategies; with five the odds grow).
+
+    The frozen set is closed over shared contracts: a rejected strategy freezes
+    every contract it holds, targets or has an order on, and any strategy that
+    touches a frozen contract is frozen with it. A frozen contract is left out
+    of the plan entirely, so neither its own nor anyone else's quantity on it
+    trades this round, and a multi-leg structure is never half-traded. Returns
+    `(frozen_strategy_ids, frozen_instrument_ids)`, or `None` when nothing can
+    proceed (everything frozen, or a rejection that names neither a strategy
+    nor a contract) -- then the snapshot is rejected exactly as before.
+    """
+    touches = {}
+    def touch(strategy_id, instrument_id):
+        if strategy_id is not None and instrument_id is not None:
+            touches.setdefault(int(strategy_id), set()).add(int(instrument_id))
+    # A stake is something that can trade: a target, a held quantity, a
+    # working order or a reserved intent. A flat strategy's zero-quantity HOLD
+    # row on its underlying is not one -- counting it would link every NIFTY
+    # strategy through the index and freeze them all together.
+    for allocation in allocations:
+        instance = allocation.strategy_instance
+        touches.setdefault(instance.pk, set())
+        for target in latest.get(instance.pk, []):
+            touch(instance.pk, target.instrument_id)
+    for row in attributed:
+        touch(row.strategy_instance_id, row.instrument_id)
+    for row in contributions:
+        if _decimal(row.get("desired_attributed_quantity")) or _decimal(row.get("attributed_quantity")):
+            touch(row["strategy_instance_id"], row["instrument_id"])
+    for order in active_orders:
+        touch(getattr(order.intent, "strategy_instance_id", None), order.intent.instrument_id)
+    for intent in reserved_intents:
+        touch(getattr(intent, "strategy_instance_id", None), intent.instrument_id)
+
+    frozen_strategies, frozen_instruments = set(), set()
+    for item in rejected:
+        if item.get("strategy_instance_id") is not None:
+            frozen_strategies.add(int(item["strategy_instance_id"]))
+        elif item.get("instrument_id") is not None:
+            frozen_instruments.add(int(item["instrument_id"]))
+        else:
+            return None
+    changed = True
+    while changed:
+        changed = False
+        for strategy_id, instruments in touches.items():
+            if strategy_id in frozen_strategies:
+                if not instruments <= frozen_instruments:
+                    frozen_instruments |= instruments
+                    changed = True
+            elif instruments & frozen_instruments:
+                frozen_strategies.add(strategy_id)
+                changed = True
+    if set(touches) and set(touches) <= frozen_strategies:
+        return None
+    return frozen_strategies, frozen_instruments
+
+
 def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None):
     portfolio = (
         TradingPortfolio.objects.select_for_update(of=("self",))
@@ -529,6 +593,27 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                 if account_nav > 0 else D(0)
             )
 
+    isolation = None
+    if rejected and account_nav > 0 and getattr(settings, "PORTFOLIO_TARGET_STRATEGY_ISOLATION", True):
+        isolation = _isolate_rejections(
+            rejected, allocations=allocations, latest=latest, attributed=attributed,
+            contributions=contributions, active_orders=active_orders, reserved_intents=reserved_intents,
+        )
+    if isolation is not None:
+        frozen_strategies, frozen_instruments = isolation
+        contributions = [row for row in contributions if int(row["instrument_id"]) not in frozen_instruments]
+        for instrument_id in frozen_instruments:
+            contributions_by_instrument.pop(instrument_id, None)
+            net_targets.pop(instrument_id, None)
+            net_target_quantities.pop(instrument_id, None)
+            exact_quantity_instruments.discard(instrument_id)
+        rejected = [*rejected, {
+            "reason": "ISOLATED",
+            "detail": "Only these strategies and contracts were held back; the rest of the portfolio proceeds",
+            "strategy_instance_ids": sorted(frozen_strategies),
+            "instrument_ids": sorted(frozen_instruments),
+        }]
+
     signed_open = {}
     open_orders = []
     for order in active_orders:
@@ -612,7 +697,7 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
         .first()
     )
     generation = str(reconciliation.pk) if reconciliation else ""
-    status = "REJECTED" if rejected or account_nav <= 0 else "READY"
+    status = "REJECTED" if (rejected and isolation is None) or account_nav <= 0 else "READY"
     payload = {
         "portfolio_id": portfolio.pk,
         "logical_evaluation_time": logical_evaluation_time.isoformat(),
@@ -771,7 +856,11 @@ def coordinate_portfolio(portfolio_id):
     else:
         coordination.status = "IDLE"
         coordination.active_rebalance = None
-    coordination.last_error = ""
+    isolated = next((item for item in snapshot.rejected_targets if item.get("reason") == "ISOLATED"), None)
+    coordination.last_error = (
+        f"Held back strategies {isolated['strategy_instance_ids']} on contracts {isolated['instrument_ids']}; "
+        "the rest of the portfolio proceeded" if isolated else ""
+    )[:1000]
     coordination.save()
     return run
 

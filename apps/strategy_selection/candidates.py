@@ -346,6 +346,13 @@ def _evaluate(c: Candidate, m: MarketInputs, inst: InstanceView, cfg: Config, T,
         structure=c.structure, legs=c.legs, parameters=inst.parameters, lots=inst.lots, spot=m.spot,
         observation=m.observation, chain_rows=m.engine_chain_rows, observed_at=m.as_of, expiry=c.expiry,
         capital=m.nlv or 0.0) if priced is not None else {"available": False, "reason": "Candidate cannot be priced"}
+    if getattr(inst, "engine_path", "") == "TWO_SIDED_SELECTOR" and c.engine.get("available"):
+        # The numbers (TQS, profile, gates) are still the engine's code on these legs, but this instance's
+        # engine does not enter by ranking template legs: on intraday bars the two-sided selector picks its own
+        # expiry and strikes. A would-enter / would-refuse verdict here would describe a path it does not take.
+        c.engine = {**c.engine, "engine_would_accept": None, "verdict_applies": False,
+                    "verdict_note": "Not the path this instance trades: its engine uses the two-sided selector "
+                                    "(see the engine's own latest decision on the Overview)."}
     mt["tqs"] = c.engine.get("tqs") if c.engine.get("available") else None
     mt["tqs_coverage"] = c.engine.get("tqs_coverage") if c.engine.get("available") else None
     flags["tqs"] = "ENGINE (14-factor TQS)" if mt["tqs"] is not None else "UNAVAILABLE"

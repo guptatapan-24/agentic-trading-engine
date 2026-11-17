@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import DataError, IntegrityError, InterfaceError, OperationalError, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from apps.market_streams.models import (
@@ -12,7 +13,7 @@ from apps.market_streams.models import (
 )
 from apps.strategies.framework import StrategyNotReadyError, evaluate_instance
 from apps.strategies.input_identity import indicator_output_name
-from apps.strategies.models import StrategyInputBinding, StrategyInstance
+from apps.strategies.models import StrategyAttributedPosition, StrategyInputBinding, StrategyInstance
 from apps.strategies.plugins import get_plugin
 
 
@@ -178,10 +179,20 @@ def ensure_strategy_evaluation_job(
 @transaction.atomic
 def claim_next_strategy_evaluation_job(now=None):
     now = now or timezone.now()
+    # Among jobs that are due, a strategy holding a position goes first: its
+    # bar decides an exit, and with several strategies closing a bar together
+    # the exit check must not wait behind entry scans. Due order is unchanged
+    # within each group, and a job is never claimed before it is due.
+    holding = Exists(
+        StrategyAttributedPosition.objects.filter(
+            strategy_instance_id=OuterRef("strategy_instance_id"),
+        ).exclude(quantity=0)
+    )
     job = (
         StrategyEvaluationJob.objects.select_for_update(skip_locked=True)
         .filter(status__in=["PENDING", "RETRY"], next_attempt_at__lte=now)
-        .order_by("next_attempt_at", "created_at", "pk")
+        .annotate(holding_position=holding)
+        .order_by("-holding_position", "next_attempt_at", "created_at", "pk")
         .first()
     )
     if job is None:

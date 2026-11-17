@@ -169,4 +169,7 @@ def prune(now=None) -> dict:
     slimmed = SelectionRun.objects.filter(created_at__lt=now - timedelta(days=payload_days)).exclude(inputs={}) \
         .update(payload={}, inputs={})
     deleted, _ = SelectionRun.objects.filter(created_at__lt=now - timedelta(days=keep_days)).delete()
-    return {"slimmed": slimmed, "deleted": deleted}
+    from .capture import prune_captures
+
+    captures = prune_captures(now.date())
+    return {"slimmed": slimmed, "deleted": deleted, "chain_captures": captures}

@@ -4,7 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
 
 from .models import (
@@ -18,6 +18,25 @@ from .models import (
 
 
 ORDER_COMMANDS = {"PLACE_ORDER", "PLACE_OPTION_ORDER", "MODIFY_ORDER", "CANCEL_ORDER"}
+
+# The single broker worker runs one command at a time. With several strategies
+# a full option chain (up to ~30s) used to sit in front of an exit order simply
+# because it arrived first. Claim order is now: orders (and the kill switch)
+# first, then the quotes and contract data a live decision is waiting on, then
+# everything else (subscriptions, history, search, refresh). FIFO inside a
+# tier, so legs of one structure keep the order the Backend sent them in.
+URGENT_COMMANDS = ORDER_COMMANDS | {"KILL_SWITCH"}
+DECISION_DATA_COMMANDS = {"OPTION_QUOTES", "OPTION_CHAIN", "QUALIFY"}
+CLAIM_TIER = Case(
+    When(command_type__in=sorted(URGENT_COMMANDS), then=Value(0)),
+    When(command_type__in=sorted(DECISION_DATA_COMMANDS), then=Value(1)),
+    default=Value(2),
+    output_field=IntegerField(),
+)
+# Quote commands use a fresh idempotency key per request, so once the Backend
+# stops waiting (GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS, 45s) nobody
+# reads the answer. Running one anyway costs the only worker up to ~30s.
+ABANDONABLE_COMMANDS = {"OPTION_QUOTES"}
 
 
 def compact_gateway_operational_records(now=None):
@@ -128,15 +147,63 @@ def _claim_locked(command, claimed_by, now, lease_seconds):
 @transaction.atomic
 def claim_next_command(claimed_by, *, lease_seconds=30, now=None):
     now = now or timezone.now()
-    command = (
-        GatewayCommand.objects.select_for_update()
-        .filter(status="PENDING")
-        .order_by("id")
+    candidate = (
+        GatewayCommand.objects.filter(status="PENDING")
+        .annotate(claim_tier=CLAIM_TIER)
+        .order_by("claim_tier", "id")
+        .values_list("id", flat=True)
         .first()
     )
+    if candidate is None:
+        return None
+    command = GatewayCommand.objects.select_for_update().filter(pk=candidate, status="PENDING").first()
     if command is None:
         return None
     return _claim_locked(command, claimed_by, now, lease_seconds)
+
+
+def expire_abandoned_commands(*, now=None, max_age_seconds=None):
+    """Fail quote commands the Backend has already stopped waiting for.
+
+    Marked retryable, so a caller that is somehow still waiting can re-post the
+    same key (which refreshes `updated_at` and makes it eligible again).
+    """
+    from django.conf import settings
+    now = now or timezone.now()
+    max_age = float(max_age_seconds if max_age_seconds is not None
+                    else getattr(settings, "GATEWAY_DATA_COMMAND_MAX_AGE_SECONDS", 50))
+    if max_age <= 0:
+        return 0
+    stale = list(
+        GatewayCommand.objects.filter(
+            status="PENDING", command_type__in=sorted(ABANDONABLE_COMMANDS),
+            updated_at__lt=now - timedelta(seconds=max_age),
+        ).values_list("id", flat=True)
+    )
+    for command_id in stale:
+        with transaction.atomic():
+            command = GatewayCommand.objects.select_for_update().filter(pk=command_id, status="PENDING").first()
+            if command is None:
+                continue
+            command.status = "FAILED"
+            command.retryable = True
+            command.last_error = f"Expired unprocessed after {max_age:g}s: the caller had stopped waiting"
+            command.completed_at = now
+            command.save(update_fields=["status", "retryable", "last_error", "completed_at", "updated_at"])
+    return len(stale)
+
+
+def command_timing(command):
+    """Queue wait and run time for one finished command, in milliseconds."""
+    created, claimed, completed = command.created_at, command.claimed_at, command.completed_at
+    return {
+        "command_id": command.pk,
+        "command_type": command.command_type,
+        "status": command.status,
+        "queue_wait_ms": round((claimed - created).total_seconds() * 1000) if created and claimed else None,
+        "run_ms": round((completed - claimed).total_seconds() * 1000) if claimed and completed else None,
+        "contracts": len(command.payload.get("contracts") or []) if command.command_type == "OPTION_QUOTES" else None,
+    }
 
 
 @transaction.atomic

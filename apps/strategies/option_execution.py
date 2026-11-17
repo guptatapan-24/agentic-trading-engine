@@ -315,13 +315,17 @@ def prepare_exit_context(instance, bar, *, gateway=None):
 
     client = IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway)
     try:
-        spot = client.underlying_price(instance.instrument)
-        quotes = client.contract_quotes([{"conid": leg["conid"]} for leg in legs])
+        # One gateway request for the underlying and the held legs (was two).
+        spot, quotes, legs_error = client.underlying_and_leg_quotes(
+            instance.instrument, [{"conid": leg["conid"]} for leg in legs],
+        )
     except (IBKROptionDataUnavailable, GatewayError) as exc:
         # A quote outage must not fail the evaluation and put a strategy that is
         # holding a position into a retry loop. The soft exits only ever bank
         # profit, so not being able to evaluate them is a reason to hold.
         return {"status": "LOCKED_POSITION", "reason": f"Soft-exit quotes unavailable: {exc}"}
+    if legs_error:
+        return {"status": "LOCKED_POSITION", "reason": f"Soft-exit quotes unavailable: {legs_error}"}
     if spot is None or not all(str(leg["conid"]) in quotes for leg in legs):
         return {"status": "LOCKED_POSITION", "reason": "Fresh executable quotes for every held leg are required"}
 
@@ -429,8 +433,12 @@ def _exit_gate_context(instance, bar, *, gateway=None):
     if position is not None and settings.OPTION_CHAIN_PROVIDER == "IBKR":
         client = IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway)
         try:
-            spot = client.underlying_price(instance.instrument)
-            quotes = client.contract_quotes([{"conid": leg["conid"]} for leg in legs])
+            # One gateway request for the underlying and the held legs (was two).
+            spot, quotes, legs_error = client.underlying_and_leg_quotes(
+                instance.instrument, [{"conid": leg["conid"]} for leg in legs],
+            )
+            if legs_error:
+                quotes, quote_error = {}, legs_error
         except (IBKROptionDataUnavailable, GatewayError) as exc:
             # The gate treats missing quotes as stale: it defers, alerts, and
             # still takes the time exit and the emergency exit.
@@ -532,6 +540,27 @@ def _entry_in_progress(instance, legs):
     ).filter(Q(order__status__in=ACTIVE_ORDER_STATUSES) | unsent).exists()
 
 
+def _expiry_already_entered(instance, expiries):
+    """The plugin's one-entry-per-expiry refusal, applied before the chain fetch.
+
+    `OptionStrategyPlugin.evaluate` refuses a READY selection whose leg
+    expiries intersect `entered_expiries` (when `one_entry_per_expiry`, default
+    true). The expiries are known before any quote is requested, so the same
+    refusal can be made without fetching a chain that would be thrown away. A
+    strategy that has traded its expiry and closed used to fetch a full chain
+    on every bar for the rest of the expiry. Same decision (NO_ACTION, FLAT,
+    same reason); only the wasted IBKR request is gone.
+    """
+    raw = (instance.parameters or {}).get("one_entry_per_expiry", True)
+    enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    if not enabled:
+        return None
+    entered = {str(item) for item in ((instance.state_data or {}).get("entered_expiries") or [])}
+    if entered & {expiry.isoformat() for expiry in expiries}:
+        return {"status": "EXPIRY_ALREADY_ENTERED", "reason": "The strategy already entered this contract expiry"}
+    return None
+
+
 def prepare_option_context(instance, version, bar, indicators, *, dhan_client=None, gateway=None):
     """Prepare an auditable, executable option selection for one final bar."""
     held_ids = list(StrategyAttributedPosition.objects.filter(
@@ -589,6 +618,9 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         near_expiry, far_expiry = near_candidates[0], far_candidates[0]
     else:
         near_expiry = far_expiry = expiries[0]
+    already = _expiry_already_entered(instance, {near_expiry, far_expiry})
+    if already:
+        return already
     main_chain = client.chain(instance.instrument, parameters, near_expiry)
     chains = {"main": main_chain, "near": main_chain}
     chains["far"] = client.chain(instance.instrument, parameters, far_expiry) if far_expiry != near_expiry else main_chain
@@ -780,6 +812,9 @@ def _selector_entry(instance, version, *, event_stamp, market_bar_id, market_bar
             "reason": (f"No expiry with {config.min_trading_days_to_expiry:g}-"
                        f"{config.max_trading_days_to_expiry:g} trading days left"),
         }
+    already = _expiry_already_entered(instance, {expiry})
+    if already:
+        return already
     chain = client.chain(
         instance.instrument,
         {**parameters, "option_strike_count": int(parameters.get("selector_strike_count", 41))},

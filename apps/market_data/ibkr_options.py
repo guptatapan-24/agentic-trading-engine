@@ -57,8 +57,31 @@ class IBKROptionChainClient:
         self.definitions = option_chain(underlying_instrument=instrument, gateway=self.gateway)
         return sorted({date.fromisoformat(expiry) for row in self.definitions["chains"] for expiry in row["expirations"]})
 
+    def _gateway_quotes(self, contracts):
+        """One logical quote request, sent in gateway-sized chunks.
+
+        The gateway accepts at most 42 contracts per request (one 21-strike
+        chain), which also bounds how many IBKR market-data lines one request
+        holds. The two-sided selector asks for 41 strikes (82 contracts); sent
+        whole, the gateway refused it with HTTP 400, which the evaluation
+        treated as a configuration error and put the strategy into ERROR.
+        """
+        size = max(1, int(getattr(settings, "GATEWAY_OPTION_QUOTES_MAX_CONTRACTS", 42)))
+        rows, errors, mode = [], [], None
+        chunks = [contracts[start:start + size] for start in range(0, len(contracts), size)] or [contracts]
+        for chunk in chunks:
+            result = self.gateway.option_quotes(chunk)
+            if result.get("mode") != self.session.mode:
+                raise IBKROptionDataUnavailable("IBKR quote mode differs from the portfolio gateway session")
+            mode = result.get("mode")
+            rows.extend(result.get("rows") or [])
+            errors.extend(result.get("errors") or [])
+        return {"mode": mode, "rows": rows, "errors": errors}
+
     def _quotes(self, contracts):
-        result = self.gateway.option_quotes(contracts)
+        return self._filter_quote_rows(self._gateway_quotes(contracts))
+
+    def _filter_quote_rows(self, result):
         if result.get("mode") != self.session.mode:
             raise IBKROptionDataUnavailable("IBKR quote mode differs from the portfolio gateway session")
         now = timezone.now()
@@ -100,6 +123,39 @@ class IBKROptionChainClient:
         }])
         return decimal_value(rows[0].get("last"), positive=True) if rows else None
 
+    def underlying_and_leg_quotes(self, instrument, contracts):
+        """`underlying_price` and `contract_quotes` in one gateway request.
+
+        Same rows, same filters, same freshness rules as the two separate
+        calls; one queue slot and one IBKR wait instead of two. Returns
+        `(spot, quotes, legs_error)`. Raises only when nothing came back at all
+        and IBKR reported errors, exactly as the underlying call did first.
+        `legs_error` carries the message the separate leg call would have
+        raised (no leg rows while IBKR reported errors), so callers can keep
+        reporting it.
+        """
+        underlying_conid = str(instrument.broker_contract.conid)
+        result = self._gateway_quotes([
+            {"conid": instrument.broker_contract.conid, "asset_class": instrument.asset_class,
+             "exchange": instrument.exchange, "currency": instrument.currency},
+            *[{**contract, "asset_class": "OPT"} for contract in contracts],
+        ])
+        underlying_raw = [row for row in result["rows"] if str(row.get("conid")) == underlying_conid]
+        leg_raw = [row for row in result["rows"] if str(row.get("conid")) != underlying_conid]
+        if not result["rows"] and result["errors"]:
+            errors = "; ".join(f"{item.get('error_code')}: {item.get('error_message')}" for item in result["errors"])
+            raise IBKROptionDataUnavailable(f"IBKR option market data unavailable: {errors}")
+        underlying_rows = self._filter_quote_rows({**result, "rows": underlying_raw, "errors": []})
+        rejected = list(self.rejected_quotes)
+        spot = decimal_value(underlying_rows[0].get("last"), positive=True) if underlying_rows else None
+        leg_rows = self._filter_quote_rows({**result, "rows": leg_raw, "errors": []})
+        self.rejected_quotes = rejected + self.rejected_quotes
+        legs_error = None
+        if not leg_rows and result["errors"]:
+            errors = "; ".join(f"{item.get('error_code')}: {item.get('error_message')}" for item in result["errors"])
+            legs_error = f"IBKR option market data unavailable: {errors}"
+        return spot, self._leg_quotes(leg_rows), legs_error
+
     def contract_quotes(self, contracts):
         """Fresh quotes for already-qualified contracts, keyed by conid.
 
@@ -108,7 +164,10 @@ class IBKROptionChainClient:
         the mark a position is valued at, and the analogue of the candle close
         the source policy reads.
         """
-        rows = self._quotes([{**contract, "asset_class": "OPT"} for contract in contracts])
+        return self._leg_quotes(self._quotes([{**contract, "asset_class": "OPT"} for contract in contracts]))
+
+    @staticmethod
+    def _leg_quotes(rows):
         quotes = {}
         for row in rows:
             bid, ask = decimal_value(row.get("bid")), decimal_value(row.get("ask"), positive=True)
@@ -176,5 +235,10 @@ class IBKROptionChainClient:
             })
         if not rows:
             raise IBKROptionDataUnavailable("IBKR returned no fresh option bid/ask, OI and volume observations; check market-data permissions")
-        return {"rows": rows, "spot": spot, "expiration": expiration,
+        result = {"rows": rows, "spot": spot, "expiration": expiration,
             "observed_at": min(parse_datetime(row["observed_at"]) for row in rows), "provider": self.provider}
+        # Share the chain with the Strategy Selection board so the board never asks IBKR itself. A no-op
+        # unless the board is on; never raises, and writes inside its own savepoint.
+        from apps.strategy_selection.capture import record_chain
+        record_chain(self.session, instrument, expiration, result)
+        return result

@@ -97,6 +97,9 @@ def _quotes_client(cost_mid, *, spot=25209, fail=False, observed=None):
                                                 "close": D(str(mid)), "observed_at": observed}
             return rows
 
+        def underlying_and_leg_quotes(self, instrument, contracts):
+            return self.underlying_price(instrument), self.contract_quotes(contracts), None
+
     return Client
 
 
