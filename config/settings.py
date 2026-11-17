@@ -730,6 +730,7 @@ if INTELLIGENCE_ENABLED:
         "intelligence-prune-live": {"task": "apps.intelligence.tasks.prune_live_snapshots", "schedule": 86400.0},
         "intelligence-daily-learning": {"task": "apps.intelligence.tasks.daily_learning", "schedule": 86400.0},
         "intelligence-weekly-reviews": {"task": "apps.intelligence.tasks.weekly_reviews", "schedule": 86400.0},
+        "intelligence-retry-missing-reviews": {"task": "apps.intelligence.tasks.retry_missing_reviews", "schedule": 600.0},
     })
 
 # Phase 3: LLM post-trade reviews. Off until you decide; episodes (Phase 2) work without it.

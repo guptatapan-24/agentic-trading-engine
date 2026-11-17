@@ -280,7 +280,31 @@ def resolve_entry(instance, summary):
 # ------------------------------------------------------------------------------------------------
 # data-quality flags
 # ------------------------------------------------------------------------------------------------
-def quality_flags(instance, summary, snapshot, linked):
+def has_live_path(episode):
+    """Whether the live monitor recorded at least one mark for this episode."""
+    if episode is None or getattr(episode, "pk", None) is None:
+        return False
+    from apps.intelligence.models import EpisodeLiveSnapshot
+
+    return EpisodeLiveSnapshot.objects.filter(episode_id=episode.pk).exists()
+
+
+def upgrade_option_path_flag(episode):
+    """UNAVAILABLE -> APPROXIMATE once the first live mark exists. Never raises."""
+    try:
+        flags = list(episode.data_quality_flags or [])
+        if OPTION_PATH_UNAVAILABLE not in flags:
+            return False
+        flags = sorted((set(flags) - {OPTION_PATH_UNAVAILABLE}) | {OPTION_PATH_APPROXIMATE})
+        type(episode).objects.filter(pk=episode.pk).update(data_quality_flags=flags)
+        episode.data_quality_flags = flags
+        return True
+    except Exception:
+        logger.exception("intelligence: option path flag upgrade failed for episode %s", getattr(episode, "pk", None))
+        return False
+
+
+def quality_flags(instance, summary, snapshot, linked, episode=None):
     from apps.reconciliation.models import ReconciliationBreak
     from apps.risk.models import RiskCheckResult
     from apps.oms.models import OrderIntent
@@ -311,7 +335,10 @@ def quality_flags(instance, summary, snapshot, linked):
             flags.add(MISSING_REMOTE_FEATURES)
         if not getattr(settings, "OPTION_PRETRADE_RISK_ENABLED", True):
             flags.add(OPTION_RISK_BYPASS)
-        flags.add(OPTION_PATH_UNAVAILABLE)  # no live snapshots until Phase 4
+        # The option price path is only what the live monitor sampled (leg marks every ~20 s while open).
+        # With samples it is approximate; with none (opened and closed between samples, or monitor off)
+        # it is unavailable.
+        flags.add(OPTION_PATH_APPROXIMATE if has_live_path(episode) else OPTION_PATH_UNAVAILABLE)
         if not linked:
             flags.add(OPTION_SNAPSHOT_UNLINKED)
     return flags
@@ -360,7 +387,10 @@ def _persist(instance, summary, ctx, exit_info, entry_info, flags, metrics, metr
     defaults["run_config_snapshot_id"] = run_config.pk if run_config is not None else None
     with transaction.atomic():
         episode = TradeEpisode.objects.filter(idempotency_key=key).first()
-        merged_flags = sorted(set(flags) | set((episode.data_quality_flags if episode else []) or []))
+        merged = set(flags) | set((episode.data_quality_flags if episode else []) or [])
+        if OPTION_PATH_APPROXIMATE in merged:  # a recorded path supersedes the earlier "unavailable"
+            merged.discard(OPTION_PATH_UNAVAILABLE)
+        merged_flags = sorted(merged)
         defaults["data_quality_flags"] = merged_flags
         if episode is None:
             episode = TradeEpisode.objects.create(idempotency_key=key, **defaults)
@@ -450,7 +480,7 @@ def build_or_update_episodes(instance_id, *, force=False, dry_run=False):
             continue
         exit_info = resolve_exit(instance, summary) if closed else ("", "", None)
         entry_info = resolve_entry(instance, summary)
-        flags = quality_flags(instance, summary, entry_info[1], entry_info[2])
+        flags = quality_flags(instance, summary, entry_info[1], entry_info[2], episode=existing)
         try:
             computed = metrics_module.compute_metrics(instance, summary, ctx, entry_info, exit_info, flags)
         except Exception:

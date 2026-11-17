@@ -19,7 +19,21 @@ DEFAULTS = {
     "resize_ratio_floor": 0.99,
     "param_change_hours": 24.0,      # a settings change this recently before entry is worth a mention
     "news_burst_zscore": 2.0,        # news volume this many standard deviations above its 30-day norm
+    "iv_rv_min_for_credit": 1.0,     # a premium seller wants contract IV at or above realised vol
+    "loose_breach_ceiling": 0.5,     # breach ceilings above this let in structures likely to settle at a loss
 }
+
+# The selection engine's own POP floors per family (option_analytics.selection.POP_FLOORS).
+POP_FLOORS = {"IRON_BUTTERFLY": 0.10, "IRON_CONDOR": 0.45, "CREDIT_SPREAD": 0.55, "CALENDAR": 0.35}
+
+
+def _family(strategy):
+    name = str(strategy or "").upper()
+    for key, family in (("BUTTERFLY", "IRON_BUTTERFLY"), ("CONDOR", "IRON_CONDOR"), ("CALENDAR", "CALENDAR"),
+                        ("SPREAD", "CREDIT_SPREAD")):
+        if key in name:
+            return family
+    return None
 
 IV_FACTORS = {"C1_IVRANK", "C2_VRP", "C3_TERM"}
 
@@ -235,9 +249,76 @@ def analyze(facts):
             "No outside context (news, calendars) was stored for this trade's period, so no statement about the world around it "
             "can be made.", ["context.available"]))
 
+    if is_option:
+        out.extend(_settings_vs_market(facts, t))
+
     if "MANUAL_INTERVENTION" in flags or facts.get("metrics.exit.reason") in {"MANUAL", "BROKER_IMPORT"}:
         out.append(Finding(
             "MANUAL_INTERVENTION_PRESENT", "MANUAL_INTERVENTION", "MEDIUM",
             "A manual or imported order touched this position, so the outcome is not purely the strategy's.",
             [k for k in ("metrics.exit.reason", flag_key.get("MANUAL_INTERVENTION")) if k and k in facts], is_defect=True))
+    return out
+
+
+def _settings_vs_market(facts, t):
+    """Did the configured values suit the market this trade was entered into?
+
+    Each finding names the setting that let the trade in and the market reading it met, so the review can say
+    "these values may not work in this market". One trade cannot prove a setting wrong (R5): these are
+    PARAMETER_MISFIT / REGIME_MISMATCH observations to test over many trades, not defects.
+    """
+    out = []
+    band = facts.get("metrics.opt.decision_band")
+    multiplier = _num(facts, "metrics.opt.size_multiplier")
+    if band == "NO_TRADE" or (multiplier is not None and multiplier == 0):
+        tqs = _num(facts, "metrics.opt.tqs")
+        threshold = _num(facts, "params.rps_tqs_threshold")
+        out.append(Finding(
+            "ENTERED_AGAINST_SELECTOR_BAND", "PARAMETER_MISFIT", "HIGH",
+            "The selection engine rated this setup NO_TRADE"
+            + (f" (TQS {tqs:g} against a threshold of {threshold:g})" if tqs is not None and threshold is not None else "")
+            + " with a size multiplier of 0, yet it was entered: the TQS threshold and the POP/RPS/EV gates only "
+            "grade a candidate, they do not block it. With these settings the engine trades setups its own score rejects.",
+            [k for k in ("metrics.opt.decision_band", "metrics.opt.size_multiplier", "metrics.opt.tqs",
+                         "params.rps_tqs_threshold") if k in facts]))
+
+    net_ev = _num(facts, "metrics.opt.net_ev")
+    floor = _num(facts, "params.rps_tqs_min_net_pnl")
+    if net_ev is not None and net_ev < 0:
+        out.append(Finding(
+            "NEGATIVE_EV_ENTRY", "PARAMETER_MISFIT", "HIGH",
+            f"The model expected this trade to lose money on average (net expected P&L {net_ev:g})"
+            + (f"; it passed because the net-EV floor is set to {floor:g}" if floor is not None and floor < 0 else "")
+            + ". A setting that admits negative-EV entries may not work in this market.",
+            [k for k in ("metrics.opt.net_ev", "params.rps_tqs_min_net_pnl") if k in facts]))
+
+    iv_rv = _num(facts, "metrics.opt.iv_rv")
+    if iv_rv is not None and facts.get("episode.direction") == "NET_CREDIT" and iv_rv < t["iv_rv_min_for_credit"]:
+        out.append(Finding(
+            "NO_VOLATILITY_PREMIUM", "REGIME_MISMATCH", "MEDIUM",
+            f"Options were sold while implied volatility was below realised volatility (IV/RV {iv_rv:.2f}, "
+            f"below {t['iv_rv_min_for_credit']:g}): the premium collected was small for the movement the market "
+            "was showing. The entry settings do not check for this.",
+            [k for k in ("metrics.opt.iv_rv", "metrics.opt.iv_at_entry", "metrics.opt.realized_vol_at_entry",
+                         "episode.direction") if k in facts]))
+
+    pop = _num(facts, "metrics.opt.pop")
+    family = _family(facts.get("metrics.opt.selected_strategy"))
+    if pop is not None and family in POP_FLOORS and pop < POP_FLOORS[family]:
+        out.append(Finding(
+            "POP_BELOW_FAMILY_FLOOR", "PARAMETER_MISFIT", "MEDIUM",
+            f"The probability of profit at entry was {pop:.0%}, below the {POP_FLOORS[family]:.0%} the engine expects "
+            f"for a {family.replace('_', ' ').lower()}; the POP check is advisory, so the settings let it through.",
+            [k for k in ("metrics.opt.pop", "metrics.opt.selected_strategy") if k in facts]))
+
+    ceilings = [(k, _num(facts, k)) for k in ("params.rps_max_upper_breach_probability",
+                                              "params.rps_max_lower_breach_probability")]
+    loose = [(k, v) for k, v in ceilings if v is not None and v > t["loose_breach_ceiling"]]
+    if loose:
+        out.append(Finding(
+            "LOOSE_BREACH_CEILING", "PARAMETER_MISFIT", "MEDIUM",
+            "The breach ceiling was set above " f"{t['loose_breach_ceiling']:g} ("
+            + ", ".join(f"{k.split('params.rps_max_')[1].split('_breach')[0]} {v:g}" for k, v in loose)
+            + "), which admits structures more likely than not to finish beyond their short strikes.",
+            [k for k, _ in loose] + [k for k in ("metrics.opt.breach_up", "metrics.opt.breach_down") if k in facts]))
     return out

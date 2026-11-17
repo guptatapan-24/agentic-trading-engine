@@ -217,7 +217,7 @@ def test_operator_metrics_and_risk_profile_are_added_for_closed_trades_only(monk
                    "operator.manual_orders_during_hold": 0, "operator.profile_changed_during_hold": False, "selection.risk_profile": "AGGRESSIVE"}
     still_open = {}
     metrics_module._operator(inst, {"closed": False}, still_open)
-    assert still_open == {} and metrics_module.METRICS_VERSION == "3"
+    assert still_open == {} and metrics_module.METRICS_VERSION == "4"
 
 
 # ============================================================================== performance slices and shrinkage

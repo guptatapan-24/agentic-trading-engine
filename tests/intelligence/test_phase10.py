@@ -342,7 +342,7 @@ def test_context_is_point_in_time_relevant_deduplicated_and_summarised_in_metric
     assert m["ctx.central_bank_in_hold"] is True and m["ctx.macro_release_in_hold"] is False and m["ctx.earnings_within_dte"] is True
     assert m["ctx.news_count_24h_before_entry"] == 1 and m["ctx.days_to_central_bank_at_entry"] == 0.1
     assert "ctx.news_burst_zscore" not in m  # no history yet: absent, never guessed
-    assert episode.metrics_row.metrics_version == "3"
+    assert episode.metrics_row.metrics_version == "4"
 
 
 def test_an_item_published_after_entry_is_never_known_at_entry_even_if_stored_early():

@@ -57,6 +57,7 @@ All `opt.*` values come from the entry `OptionSelectionSnapshot` (the selected r
 | opt.pop, opt.net_ev, opt.max_profit, opt.max_loss | Predicted at entry. |
 | opt.breach_up, opt.breach_down | Predicted breach probabilities. |
 | opt.iv_score, opt.iv_rank, opt.iv_percentile, margin.iv_score | IV inputs and margin to `rps_iv_score_threshold`. |
+| opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv | Contract IV and realised volatility at entry, and their ratio (the volatility premium a credit structure sells). Added in metrics version 4 (17 Nov 2026). |
 | opt.decision_band, opt.size_multiplier | TRADE_FULL / TRADE_HALF / WATCH and its size multiplier (the engine computes but does not enforce them). |
 | opt.realized_fraction_of_max_profit / max_loss | net_pnl / max_profit (resp. |max_loss|), closed episodes. |
 | opt.credit_capture | gross_pnl / entry credit. |

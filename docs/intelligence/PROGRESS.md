@@ -442,3 +442,33 @@ The 8-case golden set on `deepseek-v4-flash`: all schema-valid, none fatal, grou
 
 ### 6. Next
 Phase 12 (CopilotKit chat). It needs the one-day spike first (AG-UI from Django) and your answers on the chat's data handling. Before then, let the context poller and the session records run for a few weeks so the chat has real history to be aware of.
+
+## Session 13: live check on 17 Nov 2026 ("no insights" report), diagnosis only
+
+Checked against the live API and the code; nothing changed yet.
+
+### 1. State found
+- Layer healthy: enabled, provider qch, circuit CLOSED, budget 0.22 of 2 USD, all four context sources OK, live monitor running (2,313 snapshots).
+- 6 episodes: 1-4 closed and reviewed (grades C, D, D, F), 6 open (Iron Condor, opened 17 Nov 09:56 UTC).
+- Episode 5 (Iron Condor, closed 17 Nov 07:27 UTC by FLATTEN, net +777.83 INR) has a frozen evidence snapshot but **no review**; health shows `reviews_pending: 1`, last model review 04:03 UTC.
+
+### 2. Issues and causes
+1. **Lost review, no recovery (bug).** `services/reviews.py schedule_review` enqueues `run_trade_review` once, on commit of the close. Celery acks on receipt (no `acks_late`), and the backend was redeployed at 07:32 UTC (v37), five minutes after the close, while a model review takes a minute or more. The task was lost and no sweep re-enqueues it: `reviews_pending` is only a gauge. Every redeploy near a close can drop a review the same way.
+2. **Open-trade drawer shows "Gross P&L 0" (UI gap).** `EpisodesPage.tsx` shows `gross_pnl`, which is realised P&L from fills (0 while open). The live mark exists (`episodes/<id>/live/`: mark P&L -229.63 INR, 25% of max loss, distances to shorts and breakevens) but the drawer does not show it, so an open trade looks empty.
+3. **OPTION_PATH_UNAVAILABLE on every option episode (stale flag).** `services/episodes.py` adds it unconditionally ("no live snapshots until Phase 4"). Phase 4 live snapshots now exist (78 on episode 1), so the correct flag is OPTION_PATH_APPROXIMATE when snapshots exist, UNAVAILABLE only when none do.
+4. **Not a layer bug, a real insight:** reviews 3, 5 and 6 grade D/F because trades entered while the selector's decision band was NO_TRADE (size_multiplier 0) with GATE_POP / GATE_RPS / GATE_EV_MATERIAL failing. That is engine design (graded gates and the TQS band do not block entries; see strategy_entry_exit_conditions_2026-11-17.json, O1). The layer is reporting it correctly; it is for the analyst.
+
+### 3. Proposed fixes
+- F1: beat task `retry_missing_reviews` (queue `intelligence`, every 10 min): closed/expired episodes with a snapshot, no non-fallback review, closed more than 10 min ago, last attempt older than 30 min -> enqueue `run_trade_review` (already idempotent per episode/evidence/prompt/model). Bounded per run. Then episode 5 gets its review on the next pass.
+- F2: open-trade drawer shows the latest live mark (mark P&L, % of max loss/profit, freshness, observed time) next to realised P&L, labelled "Realised" vs "Live mark".
+- F3: OPTION_PATH_APPROXIMATE vs OPTION_PATH_UNAVAILABLE chosen from whether live snapshots exist, set at close.
+- Engine files touched: none (F1 is a beat entry in config/settings.py, allowed by R13(a)).
+
+### 4. Built (same session, after OK)
+- F1 built: `tasks.retry_missing_reviews`, beat every 600 s. Re-queues closed/expired episodes with a frozen snapshot and no review row at all (a fallback review counts, so an LLM outage never loops), closed more than 10 min ago, no TRADE_REVIEW run log in the last 30 min, at most 3 per pass.
+- F3 built: OPTION_PATH_APPROXIMATE when the live monitor recorded at least one mark (set on the first snapshot by `live.monitor_episode`, and on rebuilds); UNAVAILABLE only when none exist; a recorded path replaces an earlier UNAVAILABLE on merge.
+- New (user request): settings-vs-market analyzer rules, option episodes only, all PARAMETER_MISFIT/REGIME_MISMATCH and never defects (R5): ENTERED_AGAINST_SELECTOR_BAND (band NO_TRADE or size multiplier 0 but entered), NEGATIVE_EV_ENTRY (net EV < 0, names a negative `rps_tqs_min_net_pnl`), NO_VOLATILITY_PREMIUM (credit structure with IV/RV below `iv_rv_min_for_credit`, default 1.0), POP_BELOW_FAMILY_FLOOR, LOOSE_BREACH_CEILING (breach ceiling above `loose_breach_ceiling`, default 0.5). They reach the model as established facts and form the fallback review on their own. No prompt change (a new prompt version needs an eval win first).
+- Metrics version 4: opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv (METRICS.md updated). Frozen evidence of closed episodes is unchanged.
+- F2 (open-trade drawer showing the live mark) not built yet: frontend, waiting.
+- Tests: tests/intelligence/test_session13.py (9). Intelligence suite 365 passed; full backend 1494 passed, same 21 unrelated failures as before.
+- Engine files touched: config/settings.py (beat entry only, R13(a)).

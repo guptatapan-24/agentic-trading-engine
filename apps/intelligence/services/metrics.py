@@ -11,7 +11,7 @@ from decimal import Decimal
 logger = logging.getLogger(__name__)
 D = Decimal
 ZERO = Decimal(0)
-METRICS_VERSION = "3"
+METRICS_VERSION = "4"  # 4: opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv
 
 ZONES = {"XNSE": "Asia/Kolkata", "XNYS": "America/New_York"}
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "1d": 86400}
@@ -296,6 +296,11 @@ def _option(instance, summary, ctx, entry_info, exit_info, out):
     out["opt.iv_score"] = _num(_first(signal, "iv_score"))
     out["opt.iv_rank"] = _num(_first(signal, "iv_rank"))
     out["opt.iv_percentile"] = _num(_first(signal, "iv_percentile"))
+    # Volatility premium at entry: what the options charged (contract IV) against what the index has
+    # actually been moving (realised vol). Below 1.0 a premium seller is paid less than the risk it takes.
+    out["opt.iv_at_entry"] = _num(_first(signal, "current_iv"))
+    out["opt.realized_vol_at_entry"] = _num(_first(signal, "realized_volatility"))
+    out["opt.iv_rv"] = _num(_first(signal, "iv_rv_ratio"))
     iv_threshold = params.get("rps_iv_score_threshold")
     if out.get("opt.iv_score") is not None and iv_threshold is not None:
         out["margin.iv_score"] = out["opt.iv_score"] - float(iv_threshold)

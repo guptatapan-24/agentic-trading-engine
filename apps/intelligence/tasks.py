@@ -355,6 +355,49 @@ def daily_learning():
         return {"error": True}
 
 
+RETRY_REVIEW_AFTER_SECONDS = 600       # a closed trade waits this long for its first review attempt
+RETRY_REVIEW_COOLDOWN_SECONDS = 1800   # and this long after any attempt before another one
+RETRY_REVIEW_BATCH = 3
+
+
+@shared_task(name="apps.intelligence.tasks.retry_missing_reviews")
+def retry_missing_reviews():
+    """Re-queue reviews that were lost.
+
+    A review is queued once, when the trade closes. Workers ack tasks on receipt, so a redeploy or restart
+    while a review is queued or running drops it for good (17 Nov 2026: episode 5 closed at 07:27 UTC, deploy
+    at 07:32). This sweep finds closed trades with a frozen snapshot and no review row at all (a fallback
+    review counts as reviewed, so an LLM outage never loops), and no review attempt in the cooldown, and
+    queues them again. `review_episode` is idempotent, so a duplicate enqueue costs nothing.
+    """
+    if not conf.reviews_enabled():
+        return {"skipped": "reviews disabled"}
+    queued = []
+    try:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import LlmRunLog, TradeEpisode, TradeReview
+
+        now = timezone.now()
+        reviewed = TradeReview.objects.filter(scope="TRADE", episode__isnull=False).values("episode_id")
+        recent_attempts = LlmRunLog.objects.filter(
+            scope="TRADE_REVIEW", created_at__gte=now - timedelta(seconds=RETRY_REVIEW_COOLDOWN_SECONDS),
+        ).values("episode_id")
+        candidates = (TradeEpisode.objects
+                      .filter(status__in=["CLOSED", "EXPIRED"], evidence_snapshot__isnull=False,
+                              closed_at__lte=now - timedelta(seconds=RETRY_REVIEW_AFTER_SECONDS))
+                      .exclude(pk__in=reviewed).exclude(pk__in=recent_attempts)
+                      .order_by("closed_at").values_list("pk", flat=True)[:RETRY_REVIEW_BATCH])
+        for episode_id in candidates:
+            run_trade_review.apply_async((episode_id,), retry=False, ignore_result=True)
+            queued.append(episode_id)
+    except Exception:
+        logger.exception("intelligence: retry_missing_reviews failed")
+    return {"queued": queued}
+
+
 @shared_task(name="apps.intelligence.tasks.run_weekly_review")
 def run_weekly_review(strategy_key):
     """Aggregated review of one strategy. Fails open to a deterministic summary; never raises."""

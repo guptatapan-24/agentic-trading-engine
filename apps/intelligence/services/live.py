@@ -341,6 +341,10 @@ def monitor_episode(episode, now=None):
         return None
     snapshot.material = bool(changed or new_alerts)
     snapshot.save()
+    if episode.asset_family == "OPTION":
+        from apps.intelligence.services.episodes import upgrade_option_path_flag
+
+        upgrade_option_path_flag(episode)
     return snapshot
 
 
