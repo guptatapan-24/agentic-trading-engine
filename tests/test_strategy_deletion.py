@@ -510,3 +510,21 @@ def test_strategy_deletion_is_atomic_on_unexpected_failure(
     assert not AuditEvent.objects.filter(
         event_type="strategy.deletion.succeeded", aggregate_id=str(instance_id)
     ).exists()
+
+
+@pytest.mark.parametrize("status", ["RISK_REJECTED", "FAILED"])
+def test_an_intent_that_ended_without_an_order_does_not_block_deletion(portfolio, instrument, status):
+    """17 Nov: run 239's sizing-rejected SELL kept a FLAT strategy undeletable after the run had ended."""
+    from apps.strategies.deletion import _blockers
+
+    instance = make_instance(portfolio, instrument, name=f"Ended {status}")
+    version = instance.versions.get()
+    OrderIntent.objects.create(portfolio=portfolio, strategy_instance=instance, strategy_version=version,
+                               instrument=instrument, side="SELL", quantity=1, eligible=True,
+                               operation_status=status, idempotency_key=f"ended-{status}")
+    assert "ACTIVE_EXECUTIONS" not in {item["code"] for item in _blockers(instance, [version.pk])}
+
+    OrderIntent.objects.create(portfolio=portfolio, strategy_instance=instance, strategy_version=version,
+                               instrument=instrument, side="SELL", quantity=1, eligible=True,
+                               idempotency_key=f"still-pending-{status}")
+    assert "ACTIVE_EXECUTIONS" in {item["code"] for item in _blockers(instance, [version.pk])}

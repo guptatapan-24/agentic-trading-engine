@@ -51,6 +51,10 @@ ACTIVE_ORDER_STATES = {
 }
 
 
+# Same "will never be sent" set as option_execution's unsent-leg check.
+FINISHED_UNSENT_INTENT_STATUSES = {"RISK_REJECTED", "FAILED", "COMPLETED", "USER_CANCELLED", "BROKER_REJECTED"}
+
+
 class StrategyDeletionError(Exception):
     def __init__(self, code, message, *, status=400, details=None):
         super().__init__(message)
@@ -154,8 +158,12 @@ def _blockers(instance, version_ids):
         .values("id", "internal_id", "status")
         .distinct()[:20]
     )
+    # An intent that ended without an order (refused by risk/sizing, failed, cancelled) will never be sent.
+    # Counting it blocked deletion forever: on 17 Nov run 239's sizing-rejected SELL kept a FLAT strategy
+    # undeletable after the run itself had ended.
     pending_intents = list(
         OrderIntent.objects.filter(intent_match, eligible=True, order__isnull=True)
+        .exclude(operation_status__in=FINISHED_UNSENT_INTENT_STATUSES)
         .order_by("pk")
         .values("id", "source", "mode")
         .distinct()[:20]
