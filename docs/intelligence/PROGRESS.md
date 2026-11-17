@@ -469,6 +469,6 @@ Checked against the live API and the code; nothing changed yet.
 - F3 built: OPTION_PATH_APPROXIMATE when the live monitor recorded at least one mark (set on the first snapshot by `live.monitor_episode`, and on rebuilds); UNAVAILABLE only when none exist; a recorded path replaces an earlier UNAVAILABLE on merge.
 - New (user request): settings-vs-market analyzer rules, option episodes only, all PARAMETER_MISFIT/REGIME_MISMATCH and never defects (R5): ENTERED_AGAINST_SELECTOR_BAND (band NO_TRADE or size multiplier 0 but entered), NEGATIVE_EV_ENTRY (net EV < 0, names a negative `rps_tqs_min_net_pnl`), NO_VOLATILITY_PREMIUM (credit structure with IV/RV below `iv_rv_min_for_credit`, default 1.0), POP_BELOW_FAMILY_FLOOR, LOOSE_BREACH_CEILING (breach ceiling above `loose_breach_ceiling`, default 0.5). They reach the model as established facts and form the fallback review on their own. No prompt change (a new prompt version needs an eval win first).
 - Metrics version 4: opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv (METRICS.md updated). Frozen evidence of closed episodes is unchanged.
-- F2 (open-trade drawer showing the live mark) not built yet: frontend, waiting.
+- F2 built: frontend 35e9fd5 (Ai-frontend), EpisodesPage drawer shows the live mark for open trades; test added.
 - Tests: tests/intelligence/test_session13.py (9). Intelligence suite 365 passed; full backend 1494 passed, same 21 unrelated failures as before.
 - Engine files touched: config/settings.py (beat entry only, R13(a)).
