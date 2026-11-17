@@ -5,11 +5,12 @@ import {intelligenceQueries} from './queries'
 import {Link} from 'react-router-dom'
 import {IntelligenceTabs} from './IntelligenceTabs'
 import {ReviewPanel} from './ReviewPanel'
-import type {IntelligenceEpisode} from './types'
+import type {IntelligenceEpisode, LiveSnapshot} from './types'
 
 const FLAG_HELP: Record<string, string> = {
   PAPER_DELAYED_DATA: 'Paper trading on delayed market data: bar timestamps lag the fills.',
-  OPTION_PATH_UNAVAILABLE: 'The option price path between entry and exit was not recorded.',
+  OPTION_PATH_UNAVAILABLE: 'No live prices were recorded for this trade, so its option price path is unknown.',
+  OPTION_PATH_APPROXIMATE: 'The option price path comes from live marks sampled about every 20 seconds while the trade was open, so it is approximate.',
   MISSING_REMOTE_FEATURES: 'The remote feature database was off, so some scores use neutral values.',
   OPTION_RISK_BYPASS: 'Option pre-trade risk checks were disabled for this trade.',
   MANUAL_INTERVENTION: 'A manual or imported order touched the same contract.',
@@ -29,7 +30,27 @@ function duration(seconds: number | null) {
   return `${(seconds / 86400).toFixed(1)} d`
 }
 
-const tone = (value: string | number) => Number(value) > 0 ? 'positive-text' : Number(value) < 0 ? 'negative-text' : ''
+const tone = (value: string | number | null | undefined) => Number(value) > 0 ? 'positive-text' : Number(value) < 0 ? 'negative-text' : ''
+
+/** The live mark of an open trade: realised P&L is 0 until legs close, so this is what the trade is worth now. */
+function OpenTradeLive({episodeId, currency}: {episodeId: number; currency: string}) {
+  const live = useQuery(intelligenceQueries.live(episodeId))
+  if (live.isLoading) return <Skeleton lines={3} />
+  if (live.isError) return <ErrorState error={live.error} compact />
+  const latest: LiveSnapshot | null | undefined = live.data?.latest
+  const shorts = latest?.distances?.short_strikes ?? []
+  return <TerminalPanel id="intelligence-episode-live" title="Live mark (open trade)">
+    {!latest
+      ? <EmptyState title="No live mark yet" description="The live monitor records a mark once fresh prices for every leg are available." />
+      : <dl className="detail-list">
+        <div><dt>Live mark P&amp;L</dt><dd className={`mono ${tone(latest.mark_pnl)}`}>{latest.mark_pnl !== null ? `${formatNumber(latest.mark_pnl, 2)} ${currency}` : '—'}</dd></div>
+        <div><dt>Of max loss / max profit</dt><dd className="mono">{latest.pct_of_max_loss !== null ? `${formatNumber(latest.pct_of_max_loss, 1)}%` : '—'} / {latest.pct_of_max_profit !== null ? `${formatNumber(latest.pct_of_max_profit, 1)}%` : '—'}</dd></div>
+        {shorts.map((leg) => <div key={leg.symbol}><dt>Distance to short {leg.right} {leg.strike}</dt><dd className="mono">{formatNumber(leg.distance_pct, 2)}%</dd></div>)}
+        <div><dt>Prices</dt><dd><StatusBadge status={latest.quote_freshness} /> as of {formatDateTime(latest.observed_at)}</dd></div>
+      </dl>}
+    <p><Link className="button-secondary" to="/intelligence/live">Open live trades</Link></p>
+  </TerminalPanel>
+}
 
 export function EpisodesPage() {
   const [status, setStatus] = useState('')
@@ -88,13 +109,14 @@ export function EpisodesPage() {
       {detail.data && <>
         <dl className="detail-list">
           <div><dt>Status</dt><dd><StatusBadge status={detail.data.status} /></dd></div>
-          <div><dt>Gross P&amp;L</dt><dd className="mono">{formatNumber(detail.data.gross_pnl, 2)} {detail.data.currency}</dd></div>
+          <div><dt>{detail.data.status === 'OPEN' ? 'Realised gross P&L (closed legs)' : 'Gross P&L'}</dt><dd className="mono">{formatNumber(detail.data.gross_pnl, 2)} {detail.data.currency}</dd></div>
           <div><dt>Commissions</dt><dd className="mono">{formatNumber(detail.data.commissions, 2)} {detail.data.currency}</dd></div>
-          <div><dt>Net P&amp;L</dt><dd className={`mono ${tone(detail.data.net_pnl)}`}>{formatNumber(detail.data.net_pnl, 2)} {detail.data.currency}</dd></div>
+          <div><dt>{detail.data.status === 'OPEN' ? 'Realised net P&L (closed legs)' : 'Net P&L'}</dt><dd className={`mono ${tone(detail.data.net_pnl)}`}>{formatNumber(detail.data.net_pnl, 2)} {detail.data.currency}</dd></div>
           <div><dt>P&amp;L basis</dt><dd>{detail.data.pnl_basis === 'FILLS' ? 'Fills' : 'Estimated at expiry'}</dd></div>
           <div><dt>Exit</dt><dd>{detail.data.exit_reason ? `${detail.data.exit_reason.replaceAll('_', ' ')}${detail.data.exit_subtype ? ` · ${detail.data.exit_subtype}` : ''}` : '—'}</dd></div>
           <div><dt>Evidence frozen</dt><dd className="mono">{detail.data.evidence_hash ? detail.data.evidence_hash.slice(0, 12) : 'not yet (trade open)'}</dd></div>
         </dl>
+        {detail.data.status === 'OPEN' && <OpenTradeLive episodeId={detail.data.id} currency={detail.data.currency} />}
         <p><Link className="button-secondary" to={`/intelligence/episodes/${detail.data.id}/report`}>Open the full report</Link></p>
         {detail.data.data_quality_flags.length > 0 && <TerminalPanel id="intelligence-episode-flags" title="Data-quality flags"><ul>{detail.data.data_quality_flags.map((flag) => <li key={flag}><StatusBadge status={flag} tone="warning" /> <span>{FLAG_HELP[flag] ?? ''}</span></li>)}</ul></TerminalPanel>}
         <TerminalPanel id="intelligence-episode-legs" title="Legs">

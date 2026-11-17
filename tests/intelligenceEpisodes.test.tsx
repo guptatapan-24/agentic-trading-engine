@@ -59,3 +59,31 @@ test('a non-staff user gets a clear message instead of a crash', async () => {
   renderPage()
   await waitFor(() => expect(screen.getByText('Staff sign-in required')).toBeInTheDocument())
 })
+
+test('an open trade shows its live mark, not just realised P&L of 0', async () => {
+  const open = episode({id: 6, instance_name: 'Iron Condor Test', instrument: 'NIFTY50', asset_family: 'OPTION', currency: 'INR',
+    direction: 'NET_CREDIT', status: 'OPEN', closed_at: null, gross_pnl: '0', commissions: '135.38', net_pnl: '-135.38',
+    hold_seconds: null, exit_reason: '', data_quality_flags: ['OPTION_PATH_APPROXIMATE']})
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const path = new URL(input, 'http://localhost').pathname
+    if (/episodes\/6\/live\/?$/.test(path)) {
+      return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: {episode: open, is_open: true, alerts: [], notes: [], series: [],
+        latest: {id: 2313, observed_at: '2026-11-17T10:13:57Z', quote_freshness: 'FRESH', marks: {}, mark_pnl: '-229.63', pnl_bps: '-69.57',
+          pct_of_max_loss: '-25.03', pct_of_max_profit: '-9.84', mae_bps_so_far: '73.5', mfe_bps_so_far: '0', material: false,
+          distances: {short_strikes: [{symbol: 'NIFTY26NOV25500CE', strike: 25500, right: 'C', distance_pct: 0.4435}]}}}}))
+    }
+    if (/episodes\/6\/?$/.test(path)) {
+      return new Response(JSON.stringify({ok: true, error: null, meta: {}, data: {...open, metrics: {}, metrics_version: '4', evidence_hash: '', legs: []}}))
+    }
+    return new Response(JSON.stringify({ok: true, data: [open], error: null, meta: {total: 1}}))
+  }))
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByText('Iron Condor Test'))
+  const dialog = await screen.findByRole('dialog')
+  expect(await within(dialog).findByText('Live mark (open trade)')).toBeInTheDocument()
+  expect(within(dialog).getByText(/-229\.63 INR/)).toBeInTheDocument()
+  expect(within(dialog).getByText('Realised gross P&L (closed legs)')).toBeInTheDocument()
+  expect(within(dialog).getByText('Distance to short C 25500')).toBeInTheDocument()
+  expect(within(dialog).getByText(/sampled about every 20 seconds/)).toBeInTheDocument()
+})
