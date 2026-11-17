@@ -67,7 +67,14 @@ OPTION_TEMPLATES = {
             {"role": "short_put", "side": "SELL", "right": "P", "selector": "delta", "expiry_group": "main"},
             {"role": "long_put", "side": "BUY", "right": "P", "selector": "width_below", "expiry_group": "main"},
         ],
-        "parameter_defaults": {"entry_min_dte": 20, "entry_max_dte": 45, "hold_days": 10},
+        # 17 Nov 2026 (senior's decision): weekly expiry, so the -0.20 delta put and
+        # its hedge sit inside the 21-strike window (at 20-45 DTE they did not and
+        # no leg was ever found), and the team lead's entry thresholds.
+        "parameter_defaults": {
+            "entry_min_dte": 3, "entry_max_dte": 10, "hold_days": 10,
+            "rps_threshold": 35, "rps_iv_score_threshold": 27, "rps_tqs_threshold": 28,
+            "rps_max_upper_breach_probability": 0.4, "rps_max_lower_breach_probability": 0.4,
+        },
     },
     "LONG_ATM_STRADDLE": {
         "name": "Long ATM Straddle",

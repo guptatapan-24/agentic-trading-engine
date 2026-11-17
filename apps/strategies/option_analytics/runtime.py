@@ -25,7 +25,14 @@ from .selection import (
 # defined-risk credit structure and `strategy_family` has no family for it, so
 # the approved selector cannot grade it; it is reported unsupported, never
 # silently scored against a credit structure's gates.
-APPROVED_STRATEGIES = ("PUT_CREDIT_SPREAD", "CALL_CREDIT_SPREAD", "IRON_CONDOR", "IRON_BUTTERFLY")
+APPROVED_STRATEGIES = (
+    "PUT_CREDIT_SPREAD", "CALL_CREDIT_SPREAD", "IRON_CONDOR", "IRON_BUTTERFLY",
+    # A put credit spread whose short strike is picked by delta: same family,
+    # POP floor, put-side breach and exits as PUT_CREDIT_SPREAD (17 Nov 2026).
+    "DELTA_PUT_CREDIT_SPREAD",
+)
+# Structures routed as another structure by the market-state rules.
+ROUTED_AS = {"DELTA_PUT_CREDIT_SPREAD": "PUT_CREDIT_SPREAD"}
 
 
 def selection_market(observation, signal, capital):
@@ -382,7 +389,7 @@ def rank_candidates(instance, candidates, *, spot, observation, chains, observed
     approved = []
     lookup = {}
     for evaluation in eligible:
-        if evaluation["strategy_key"] not in routed:
+        if ROUTED_AS.get(evaluation["strategy_key"], evaluation["strategy_key"]) not in routed:
             evaluation["eligible"] = False
             evaluation["rejection_reason"] = "strategy was not routed by the approved market-state rules"
             continue

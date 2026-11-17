@@ -77,6 +77,10 @@ def _daily_history(instrument, observed_at):
     return list(reversed(bars))
 
 
+# Largest gap between the target delta and the short put actually chosen.
+DELTA_TOLERANCE = D("0.05")
+
+
 def _eligible(row, parameters):
     """Whether a quote is executable enough to be entered."""
     return (
@@ -143,7 +147,13 @@ def select_template_legs(strategy_key, chains, parameters, *, spot):
         ]
         if not puts:
             return []
-        short = min(puts, key=lambda row: abs(row["delta"] - D(str(parameters["target_delta"]))))
+        target_delta = D(str(parameters["target_delta"]))
+        short = min(puts, key=lambda row: abs(row["delta"] - target_delta))
+        # The nearest fetched put can be far from the target when the target
+        # strike lies outside the fetched window; shorting it would silently
+        # trade a different risk. No structure rather than the wrong one.
+        if abs(short["delta"] - target_delta) > DELTA_TOLERANCE:
+            return []
         target = short["strike"] - D(str(parameters["strike_width"]))
         below = [row for row in puts if row["strike"] < short["strike"]]
         long_put = min(below, key=lambda row: abs(row["strike"] - target)) if below else None
