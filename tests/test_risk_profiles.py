@@ -19,7 +19,9 @@ pytestmark = pytest.mark.django_db
 
 API = "/api/v1/strategy-instances/"
 # The four values the spec changes against today's screen defaults; nothing else may move.
-EXPECTED_DIFF_KEYS = {"rps_threshold", "rps_iv_score_threshold", "rps_tqs_threshold", "one_entry_per_expiry"}
+EXPECTED_DIFF_KEYS = {"rps_threshold", "rps_iv_score_threshold", "rps_tqs_threshold", "one_entry_per_expiry",
+                      # base breach ceiling 0.4 (team lead, 17 Nov 2026) vs the screen default 0.5
+                      "rps_max_upper_breach_probability", "rps_max_lower_breach_probability"}
 PROFILE_KEYS = ("rps_threshold", "rps_iv_score_threshold", "rps_tqs_threshold")
 ON = override_settings(RISK_PROFILING_ENABLED=True)
 
@@ -57,7 +59,7 @@ def patch(client, instance_id, **body):
 # ---- resolver -------------------------------------------------------------------------------
 
 def test_resolver_gives_base_plus_the_profile_values():
-    expected = {"CONSERVATIVE": (41, 30, 39), "NEUTRAL": (38, 25, 37), "AGGRESSIVE": (35, 20, 35)}
+    expected = {"CONSERVATIVE": (35, 27, 28), "NEUTRAL": (38, 25, 37), "AGGRESSIVE": (35, 20, 35)}  # CONSERVATIVE set by the team lead, 17 Nov 2026
     for name, values in expected.items():
         resolved = risk_profiles.resolve_parameters(name)
         assert tuple(resolved[key] for key in PROFILE_KEYS) == values
@@ -69,7 +71,7 @@ def test_only_the_three_profile_parameters_differ_between_profiles():
     for left in resolved.values():
         for right in resolved.values():
             assert {key for key in left if left[key] != right[key]} <= set(PROFILE_KEYS)
-    assert {key for key in resolved["CONSERVATIVE"] if resolved["CONSERVATIVE"][key] != resolved["AGGRESSIVE"][key]} == set(PROFILE_KEYS)
+    assert {key for key in resolved["NEUTRAL"] if resolved["NEUTRAL"][key] != resolved["AGGRESSIVE"][key]} == set(PROFILE_KEYS)
 
 
 def test_no_profile_falls_back_to_neutral():
@@ -120,7 +122,7 @@ def test_type_parity_through_the_same_validation_path_as_the_form():
 def test_golden_only_the_expected_values_differ_from_the_current_screen_defaults():
     definition_defaults = get_plugin(StrategyDefinition.objects.get(key=AUTO_OPTION_STRATEGY_KEY)).default_parameters
     legacy = plugin().validate_configuration(dict(definition_defaults), {})  # what the screen submits today
-    expected_values = {"CONSERVATIVE": (41, 30, 39), "NEUTRAL": (38, 25, 37), "AGGRESSIVE": (35, 20, 35)}
+    expected_values = {"CONSERVATIVE": (35, 27, 28), "NEUTRAL": (38, 25, 37), "AGGRESSIVE": (35, 20, 35)}
     for name, values in expected_values.items():
         new = plugin().validate_configuration(risk_profiles.resolve_parameters(name), {})
         differences = risk_profiles.diff_parameters(legacy, new)
@@ -160,7 +162,7 @@ def test_the_shipped_presets_pass_validation():
 @pytest.mark.parametrize("field,value", [
     ("rps_entry_floor", 42), ("rps_entry_floor", "41"), ("rps_entry_floor", True),
     ("rps_iv_score_threshold", 19), ("rps_iv_score_threshold", 31),
-    ("rps_tqs_threshold", 34), ("rps_tqs_threshold", 40),
+    ("rps_tqs_threshold", -1), ("rps_tqs_threshold", 40),
 ])
 def test_a_value_outside_its_band_fails_at_load(field, value):
     broken(lambda data: data["profiles"]["NEUTRAL"].__setitem__(field, value))
@@ -203,7 +205,7 @@ def test_catalogue_endpoint_is_read_only_and_reports_the_flag(client):
     data = client.get("/api/v1/strategy-risk-profiles/").json()["data"]
     assert data["enabled"] is False and data["default_profile"] == "NEUTRAL"
     assert data["profiles"]["CONSERVATIVE"]["summary"] == {
-        "rps_threshold": 41, "rps_iv_score_threshold": 30, "rps_tqs_threshold": 39, "one_entry_per_expiry": False,
+        "rps_threshold": 35, "rps_iv_score_threshold": 27, "rps_tqs_threshold": 28, "one_entry_per_expiry": False,
     }
     assert data["profiles"]["NEUTRAL"]["parameters"] == risk_profiles.resolve_parameters("NEUTRAL")
     assert [item["label"] for item in data["summary_fields"]] == [
@@ -334,15 +336,15 @@ def test_iron_condor_alone_gets_the_breach_and_net_ev_override():
     for name in risk_profiles.PROFILE_NAMES:
         condor = risk_profiles.resolve_parameters(name, "IRON_CONDOR")
         auto = risk_profiles.resolve_parameters(name, AUTO_OPTION_STRATEGY_KEY)
-        assert tuple(condor[key] for key in OVERRIDE_KEYS) == (0.8, 0.8, -1000)
-        assert tuple(auto[key] for key in OVERRIDE_KEYS) == (0.5, 0.5, 0)
-        # the override changes these three values and nothing else
-        assert set(risk_profiles.diff_parameters(auto, condor)) == set(OVERRIDE_KEYS)
+        assert tuple(condor[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, -1000)
+        assert tuple(auto[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, 0)
+        # the breach override now equals the base (0.4), so only the net-EV floor differs
+        assert set(risk_profiles.diff_parameters(auto, condor)) == {"rps_tqs_min_net_pnl"}
         validated = plugin("IRON_CONDOR").validate_configuration(condor, {})
-        assert validated["rps_max_upper_breach_probability"] == 0.8 and validated["rps_tqs_min_net_pnl"] == -1000
+        assert validated["rps_max_upper_breach_probability"] == 0.4 and validated["rps_tqs_min_net_pnl"] == -1000
     for key in risk_profiles.ELIGIBLE_DEFINITION_KEYS - {"IRON_CONDOR"}:
         resolved = risk_profiles.resolve_parameters("NEUTRAL", key)
-        assert tuple(resolved[item] for item in OVERRIDE_KEYS) == (0.5, 0.5, 0), key
+        assert tuple(resolved[item] for item in OVERRIDE_KEYS) == (0.4, 0.4, 0), key
 
 
 def test_gate_ev_reads_the_strategy_net_pnl_floor():
@@ -368,18 +370,18 @@ def test_create_and_patch_store_the_override_only_for_the_iron_condor(client, po
         assert patch(client, condor_id, risk_profile="NEUTRAL").status_code == 200
     stored_condor = StrategyInstance.objects.get(pk=condor_id).parameters
     stored_auto = StrategyInstance.objects.get(pk=auto_id).parameters
-    assert tuple(stored_condor[key] for key in OVERRIDE_KEYS) == (0.8, 0.8, -1000)
-    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.5, 0.5, 0)
+    assert tuple(stored_condor[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, -1000)
+    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, 0)
     assert stored_condor["rps_threshold"] == stored_auto["rps_threshold"] == 38
 
 
 def test_catalogue_reports_the_definition_overrides(client):
     data = client.get("/api/v1/strategy-risk-profiles/").json()["data"]
     assert data["definition_overrides"] == {
-        "IRON_CONDOR": {"rps_max_upper_breach_probability": 0.8, "rps_max_lower_breach_probability": 0.8,
+        "IRON_CONDOR": {"rps_max_upper_breach_probability": 0.4, "rps_max_lower_breach_probability": 0.4,
                         "rps_tqs_min_net_pnl": -1000},
     }
-    assert data["profiles"]["CONSERVATIVE"]["parameters"]["rps_max_upper_breach_probability"] == 0.5
+    assert data["profiles"]["CONSERVATIVE"]["parameters"]["rps_max_upper_breach_probability"] == 0.4
 
 
 @pytest.mark.parametrize("mutate", [

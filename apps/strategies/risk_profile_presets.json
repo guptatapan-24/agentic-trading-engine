@@ -20,8 +20,8 @@
     "target_delta": -0.2,
     "strike_width": 100,
     "rps_iv_breach_enabled": true,
-    "rps_max_upper_breach_probability": 0.5,
-    "rps_max_lower_breach_probability": 0.5,
+    "rps_max_upper_breach_probability": 0.4,
+    "rps_max_lower_breach_probability": 0.4,
     "rps_max_two_sided_breach_probability": null,
     "rps_breach_simulation_paths": 10000,
     "rps_pop_risk_free_rate": 0.068,
@@ -56,9 +56,9 @@
   },
   "profiles": {
     "CONSERVATIVE": {
-      "rps_entry_floor": 41,
-      "rps_iv_score_threshold": 30,
-      "rps_tqs_threshold": 39
+      "rps_entry_floor": 35,
+      "rps_iv_score_threshold": 27,
+      "rps_tqs_threshold": 28
     },
     "NEUTRAL": {
       "rps_entry_floor": 38,
@@ -73,8 +73,8 @@
   },
   "definition_overrides": {
     "IRON_CONDOR": {
-      "rps_max_upper_breach_probability": 0.8,
-      "rps_max_lower_breach_probability": 0.8,
+      "rps_max_upper_breach_probability": 0.4,
+      "rps_max_lower_breach_probability": 0.4,
       "rps_tqs_min_net_pnl": -1000
     }
   }

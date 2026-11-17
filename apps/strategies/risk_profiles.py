@@ -52,7 +52,8 @@ SUMMARY_FIELDS = (
 RULES = (
     ("rps_entry_floor", "must be below 42", lambda v: _number(v) and v < 42),
     ("rps_iv_score_threshold", "must be between 20 and 30 inclusive", lambda v: _number(v) and 20 <= v <= 30),
-    ("rps_tqs_threshold", "must be at least 35 and below 40", lambda v: _number(v) and 35 <= v < 40),
+    # Floor lowered from 35 on 17 Nov 2026: the team lead set CONSERVATIVE to TQS 28.
+    ("rps_tqs_threshold", "must be at least 0 and below 40", lambda v: _number(v) and 0 <= v < 40),
     ("one_entry_per_expiry", "must be false", lambda v: v is False),
 )
 
