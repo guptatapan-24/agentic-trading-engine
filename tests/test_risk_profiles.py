@@ -326,7 +326,7 @@ def test_shadow_mode_reports_the_difference_and_changes_nothing(client, portfoli
     line = next(record.getMessage() for record in caplog.records if "risk_profile_shadow" in record.getMessage())
     logged = json.loads(line.split("differences=", 1)[1])
     # the auto selector carries the paper-test breach override (two-sided ceiling included)
-    assert set(logged) == EXPECTED_DIFF_KEYS | {"rps_max_two_sided_breach_probability"}
+    assert set(logged) == EXPECTED_DIFF_KEYS | {"rps_max_two_sided_breach_probability", "rps_tqs_min_net_pnl"}
     assert logged["rps_threshold"] == [60, 38]
 
 
@@ -336,9 +336,10 @@ def test_shadow_mode_reports_the_difference_and_changes_nothing(client, portfoli
 
 BREACH_KEYS = ("rps_max_upper_breach_probability", "rps_max_lower_breach_probability")
 OVERRIDE_KEYS = (*BREACH_KEYS, "rps_tqs_min_net_pnl")
-PAPER_TEST = {"CALL_CREDIT_SPREAD": (0.9, 0.9, 0), "PUT_CREDIT_SPREAD": (0.9, 0.9, 0),
-              "IRON_CONDOR": (0.9, 0.9, -1000), "IRON_BUTTERFLY": (0.9, 0.9, 0),
-              AUTO_OPTION_STRATEGY_KEY: (0.9, 0.9, 0)}
+# Same day, second step: net-EV floor -1000 for all five (selling premium was negative-EV at IV < RV).
+PAPER_TEST = {"CALL_CREDIT_SPREAD": (0.9, 0.9, -1000), "PUT_CREDIT_SPREAD": (0.9, 0.9, -1000),
+              "IRON_CONDOR": (0.9, 0.9, -1000), "IRON_BUTTERFLY": (0.9, 0.9, -1000),
+              AUTO_OPTION_STRATEGY_KEY: (0.9, 0.9, -1000)}
 TWO_SIDED = {"IRON_CONDOR", "IRON_BUTTERFLY", AUTO_OPTION_STRATEGY_KEY}
 
 
@@ -371,8 +372,9 @@ def test_gate_ev_reads_the_strategy_net_pnl_floor():
 
     condor = SelectionConfig.from_parameters(risk_profiles.resolve_parameters("CONSERVATIVE", "IRON_CONDOR"))
     auto = SelectionConfig.from_parameters(risk_profiles.resolve_parameters("CONSERVATIVE", AUTO_OPTION_STRATEGY_KEY))
-    assert condor.min_net_ev == -1000
-    assert auto.min_net_ev == MIN_NET_EV == 0.0
+    assert condor.min_net_ev == auto.min_net_ev == -1000
+    straddle = SelectionConfig.from_parameters(risk_profiles.resolve_parameters("CONSERVATIVE", "LONG_ATM_STRADDLE"))
+    assert straddle.min_net_ev == MIN_NET_EV == 0.0
     assert SelectionConfig.from_parameters({}).min_net_ev == MIN_NET_EV
     # an explicit rps_selection_min_net_ev still wins
     assert SelectionConfig.from_parameters({"rps_tqs_min_net_pnl": -1000, "rps_selection_min_net_ev": 5}).min_net_ev == 5
@@ -389,7 +391,7 @@ def test_create_and_patch_store_each_definition_override(client, portfolio, unde
     stored_condor = StrategyInstance.objects.get(pk=condor_id).parameters
     stored_auto = StrategyInstance.objects.get(pk=auto_id).parameters
     assert tuple(stored_condor[key] for key in OVERRIDE_KEYS) == (0.9, 0.9, -1000)
-    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.9, 0.9, 0)
+    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.9, 0.9, -1000)
     assert stored_condor["rps_threshold"] == stored_auto["rps_threshold"] == 38
 
 
@@ -398,7 +400,7 @@ def test_catalogue_reports_the_definition_overrides(client):
     assert set(data["definition_overrides"]) == set(PAPER_TEST)
     assert data["definition_overrides"]["IRON_CONDOR"]["rps_tqs_min_net_pnl"] == -1000
     assert data["definition_overrides"]["CALL_CREDIT_SPREAD"] == {
-        "rps_max_upper_breach_probability": 0.9, "rps_max_lower_breach_probability": 0.9}
+        "rps_max_upper_breach_probability": 0.9, "rps_max_lower_breach_probability": 0.9, "rps_tqs_min_net_pnl": -1000}
     # the profiles themselves still show the base ceiling
     assert data["profiles"]["CONSERVATIVE"]["parameters"]["rps_max_upper_breach_probability"] == 0.4
 
