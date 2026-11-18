@@ -635,7 +635,51 @@ def sync_events(client, gateway_session=None, connection_generation=None):
         return _sync_events(client,gateway_session,connection_generation)
 
 
+# Snapshot events carry the gateway's full current state (accounts, summary, open/completed orders,
+# executions, positions), so a later snapshot of the same kind supersedes an earlier one. A backlog of
+# them (18 Nov 2026: ~250,000 queued behind a new session's subscription confirmation) is collapsed to
+# the latest of each kind per page; nothing else is ever skipped.
+COLLAPSIBLE_SNAPSHOTS = frozenset({
+    "snapshot.accounts", "snapshot.account_summary", "snapshot.open_orders", "snapshot.completed_orders",
+    "snapshot.executions", "snapshot.positions_all", "snapshot.positions",
+})
+GATEWAY_EVENT_PAGE_SIZE = 500          # the gateway's events/ endpoint returns at most this many
+SYNC_PAGE_TIME_BUDGET_SECONDS = 4.0    # keep paging a full backlog for at most this long per run
+SYNC_MAX_PAGES = 40
+
+
+def superseded_snapshot_ids(events):
+    """Ids of snapshot events that a later snapshot of the same kind (and account) in this page replaces."""
+    latest = {}
+    for event in events:
+        event_type = str(event.get("event_type") or "")
+        if event_type not in COLLAPSIBLE_SNAPSHOTS:
+            continue
+        account = str((event.get("payload") or {}).get("account") or "") if event_type == "snapshot.positions" else ""
+        latest[(event_type, account)] = event["id"]
+    keep = set(latest.values())
+    return {
+        event["id"] for event in events
+        if str(event.get("event_type") or "") in COLLAPSIBLE_SNAPSHOTS and event["id"] not in keep
+    }
+
+
 def _sync_events(client, gateway_session, connection_generation):
+    import time
+
+    started = time.monotonic()
+    total = 0
+    pages = 0
+    while True:
+        consumed = _sync_event_page(client, gateway_session, connection_generation)
+        total += consumed
+        pages += 1
+        if (consumed < GATEWAY_EVENT_PAGE_SIZE or pages >= SYNC_MAX_PAGES
+                or time.monotonic() - started >= SYNC_PAGE_TIME_BUDGET_SECONDS):
+            return total
+
+
+def _sync_event_page(client, gateway_session, connection_generation):
     cursor,_=BrokerSyncCursor.objects.get_or_create(session=gateway_session,name="gateway-events")
     generation=str(connection_generation or "").strip()
     if generation and cursor.connection_generation!=generation:
@@ -665,9 +709,12 @@ def _sync_events(client, gateway_session, connection_generation):
             cursor.last_sequence=0
             cursor.last_synced_at=None
             cursor.save(update_fields=["last_sequence","last_synced_at"])
+    superseded=superseded_snapshot_ids(events)
     for event in events:
         if event["id"] <= cursor.last_sequence:
             continue
+        if event["id"] in superseded:
+            continue  # a later snapshot of the same kind in this page carries the newer full state
         event_type=str(event.get("event_type") or "")
         order_event=event_type.startswith("order.") or event_type.startswith("execution.") or event_type in {
             "command.place_order.completed","command.modify_order.completed",
@@ -701,5 +748,17 @@ def _sync_events(client, gateway_session, connection_generation):
                 cursor.last_synced_at=timezone.now()
                 cursor.last_error=""
                 cursor.save(update_fields=["last_sequence","last_synced_at","last_error"])
-    if events: client.ack_events(cursor.last_sequence)
+    if events:
+        # Skipped snapshots still advance the cursor: the page was fully consumed.
+        page_end=max(event["id"] for event in events)
+        with transaction.atomic():
+            cursor=BrokerSyncCursor.objects.select_for_update().get(pk=cursor.pk)
+            if page_end > cursor.last_sequence:
+                cursor.last_sequence=page_end
+                cursor.last_synced_at=timezone.now()
+                cursor.save(update_fields=["last_sequence","last_synced_at"])
+        client.ack_events(cursor.last_sequence)
+        if superseded:
+            logger.info("gateway_sync stage=snapshots_collapsed session_id=%s skipped=%s page_end=%s",
+                        gateway_session.pk if gateway_session else "",len(superseded),page_end)
     return len(events)

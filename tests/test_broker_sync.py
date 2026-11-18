@@ -307,3 +307,43 @@ def test_sync_lock_is_released_without_lua_so_back_to_back_syncs_both_run(monkey
     gateway._events.append(event(2,"accounts",[{"account_id":"DU-L"}]))
     assert sync_events(gateway,session)==1
     assert BrokerSyncCursor.objects.get(session=session).last_sequence==2
+
+
+# ---- 18 Nov 2026: a new session queued ~250,000 snapshots ahead of its subscription confirmation ----------
+class PagedGateway(FakeGateway):
+    """The real endpoint: at most 500 events per call."""
+    def events(self, after=0):
+        return super().events(after)[:500]
+
+
+def test_superseded_snapshots_are_skipped_but_order_and_market_events_never_are(monkeypatch):
+    import apps.broker_gateway.sync as sync
+
+    processed = []
+    monkeypatch.setattr(sync, "process_snapshot", lambda event, session=None: processed.append(event["id"]))
+    events = [
+        event(1, "open_orders", []), event(2, "executions", []), position_event(3, "DU-A", []),
+        {"id": 4, "event_type": "broker.order", "payload": {}},
+        event(5, "open_orders", []), position_event(6, "DU-B", []),
+        {"id": 7, "event_type": "market.raw", "payload": {}},
+        event(8, "open_orders", []), event(9, "executions", []), position_event(10, "DU-A", []),
+    ]
+    gateway = FakeGateway(events)
+    assert sync_events(gateway) == 10
+    # latest open_orders (8), executions (9), positions per account (DU-B 6, DU-A 10); order 4 and market 7 always
+    assert processed == [4, 6, 7, 8, 9, 10]
+    assert BrokerSyncCursor.objects.get(name="gateway-events").last_sequence == 10 and gateway.acked == 10
+
+
+def test_a_snapshot_backlog_is_cleared_in_one_run_and_the_newest_state_applied(monkeypatch):
+    import apps.broker_gateway.sync as sync
+
+    processed = []
+    monkeypatch.setattr(sync, "process_snapshot", lambda event, session=None: processed.append(event["id"]))
+    backlog = [event(i, "open_orders", []) for i in range(1, 1201)]
+    backlog.append({"id": 1201, "event_type": "market.raw", "payload": {}})
+    gateway = PagedGateway(backlog)
+    assert sync_events(gateway) == 1201
+    assert BrokerSyncCursor.objects.get(name="gateway-events").last_sequence == 1201
+    assert processed == [500, 1000, 1200, 1201]  # one snapshot per page, then the market event
+    assert gateway.requested_after == [0, 500, 1000]  # page 3 is short: done
