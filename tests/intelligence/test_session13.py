@@ -129,3 +129,15 @@ def test_no_retry_when_reviewed_too_recent_or_recently_attempted(monkeypatch):
     TradeReview.objects.create(scope="TRADE", episode=episode, instance_id=episode.instance_id, verdict="fallback",
                                is_fallback=True)
     assert tasks.retry_missing_reviews() == {"queued": []} and queued == []  # a fallback review counts
+
+
+# ---- 18 Nov: a deleted strategy's snapshot must not break the advisory ------------------------------------------
+@pytest.mark.django_db
+def test_advisory_comparisons_survive_a_snapshot_whose_version_was_deleted():
+    from apps.intelligence.models import RunConfigSnapshot
+    from apps.intelligence.services.advisory import _comparisons
+
+    RunConfigSnapshot.objects.create(strategy_key="IRON_CONDOR", instance_id=14, instance_name="Iron Condor Test",
+                                     strategy_version=1, strategy_version_ref_id=999999, idempotency_key="deleted-14")
+    rows = _comparisons("IRON_CONDOR", {"rps_threshold": 35})
+    assert len(rows) == 1 and rows[0]["changed"]["rps_threshold"] == {"then": None, "now": 35}

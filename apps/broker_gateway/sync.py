@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import timezone as dt_timezone
+from datetime import timedelta, timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -646,6 +646,18 @@ COLLAPSIBLE_SNAPSHOTS = frozenset({
 GATEWAY_EVENT_PAGE_SIZE = 500          # the gateway's events/ endpoint returns at most this many
 SYNC_PAGE_TIME_BUDGET_SECONDS = 4.0    # keep paging a full backlog for at most this long per run
 SYNC_MAX_PAGES = 40
+# Market ticks older than this are not replayed from a backlog: a live bar can no
+# longer use them, and replaying each one (a locked subscription row plus an
+# outbox write) is what kept the 18 Nov backlog from ever shrinking.
+STALE_MARKET_EVENT_SECONDS = 120
+
+
+def _is_stale_market_tick(event, cutoff):
+    if str(event.get("event_type") or "") != "market.raw":
+        return False
+    created = event.get("created_at")
+    created = created if hasattr(created, "tzinfo") else parse_datetime(str(created or ""))
+    return bool(created and created.tzinfo is not None and created < cutoff)
 
 
 def superseded_snapshot_ids(events):
@@ -710,11 +722,18 @@ def _sync_event_page(client, gateway_session, connection_generation):
             cursor.last_synced_at=None
             cursor.save(update_fields=["last_sequence","last_synced_at"])
     superseded=superseded_snapshot_ids(events)
+    stale_cutoff=timezone.now()-timedelta(seconds=STALE_MARKET_EVENT_SECONDS)
+    stale_ticks=0
+    processed_types={}
+    last_done=cursor.last_sequence
     for event in events:
         if event["id"] <= cursor.last_sequence:
             continue
         if event["id"] in superseded:
             continue  # a later snapshot of the same kind in this page carries the newer full state
+        if _is_stale_market_tick(event, stale_cutoff):
+            stale_ticks+=1
+            continue  # a backlog tick: too old for a live bar, and the sender is past it
         event_type=str(event.get("event_type") or "")
         order_event=event_type.startswith("order.") or event_type.startswith("execution.") or event_type in {
             "command.place_order.completed","command.modify_order.completed",
@@ -729,6 +748,10 @@ def _sync_event_page(client, gateway_session, connection_generation):
         try:
             process_snapshot(event,gateway_session)
         except Exception as exc:
+            # Keep every event before this one as done, as the per-event cursor
+            # write did, so a retry starts at the failing event.
+            BrokerSyncCursor.objects.filter(pk=cursor.pk,last_sequence__lt=last_done).update(
+                last_sequence=last_done,last_synced_at=timezone.now())
             BrokerSyncCursor.objects.filter(pk=cursor.pk).update(last_error=str(exc)[:1000])
             if order_event:
                 logger.exception(
@@ -741,13 +764,8 @@ def _sync_event_page(client, gateway_session, connection_generation):
                 "order_execution stage=broker_event_applied session_id=%s event_id=%s event_type=%s",
                 gateway_session.pk if gateway_session else "", event.get("id"), event_type,
             )
-        with transaction.atomic():
-            cursor=BrokerSyncCursor.objects.select_for_update().get(pk=cursor.pk)
-            if event["id"] > cursor.last_sequence:
-                cursor.last_sequence=event["id"]
-                cursor.last_synced_at=timezone.now()
-                cursor.last_error=""
-                cursor.save(update_fields=["last_sequence","last_synced_at","last_error"])
+        last_done=max(last_done,event["id"])
+        processed_types[event_type]=processed_types.get(event_type,0)+1
     if events:
         # Skipped snapshots still advance the cursor: the page was fully consumed.
         page_end=max(event["id"] for event in events)
@@ -756,9 +774,11 @@ def _sync_event_page(client, gateway_session, connection_generation):
             if page_end > cursor.last_sequence:
                 cursor.last_sequence=page_end
                 cursor.last_synced_at=timezone.now()
-                cursor.save(update_fields=["last_sequence","last_synced_at"])
+                cursor.last_error=""
+                cursor.save(update_fields=["last_sequence","last_synced_at","last_error"])
         client.ack_events(cursor.last_sequence)
-        if superseded:
-            logger.info("gateway_sync stage=snapshots_collapsed session_id=%s skipped=%s page_end=%s",
-                        gateway_session.pk if gateway_session else "",len(superseded),page_end)
+        if superseded or stale_ticks:
+            logger.info("gateway_sync stage=snapshots_collapsed session_id=%s skipped=%s stale_market_skipped=%s "
+                        "processed=%s page_end=%s",gateway_session.pk if gateway_session else "",len(superseded),
+                        stale_ticks,processed_types,page_end)
     return len(events)

@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -102,7 +103,10 @@ def _comparisons(strategy_key, parameters, exclude_instance=None):
     for snap in snapshots[:12]:
         if exclude_instance is not None and snap.instance_id == exclude_instance:
             continue
-        version = snap.strategy_version_ref
+        try:
+            version = snap.strategy_version_ref
+        except ObjectDoesNotExist:  # soft reference (R12): the strategy was deleted, its versions with it
+            version = None
         old = ((version.configuration_snapshot or {}).get("parameters") or {}) if version is not None else {}
         diff = {k: {"then": old.get(k), "now": parameters.get(k)} for k in sorted(set(old) | set(parameters))
                 if old.get(k) != parameters.get(k)}

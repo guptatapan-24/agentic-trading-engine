@@ -347,3 +347,41 @@ def test_a_snapshot_backlog_is_cleared_in_one_run_and_the_newest_state_applied(m
     assert BrokerSyncCursor.objects.get(name="gateway-events").last_sequence == 1201
     assert processed == [500, 1000, 1200, 1201]  # one snapshot per page, then the market event
     assert gateway.requested_after == [0, 500, 1000]  # page 3 is short: done
+
+
+def _at(seconds_ago):
+    from datetime import timedelta as _td
+    from django.utils import timezone as _tz
+    return (_tz.now() - _td(seconds=seconds_ago)).isoformat()
+
+
+def test_backlog_market_ticks_are_skipped_but_fresh_ones_are_published(monkeypatch):
+    # 18 Nov: ~220 old ticks per page were replayed one by one, so the backlog never shrank.
+    import apps.broker_gateway.sync as sync
+
+    processed = []
+    monkeypatch.setattr(sync, "process_snapshot", lambda event, session=None: processed.append(event["id"]))
+    events = [
+        {"id": 1, "event_type": "market.raw", "payload": {}, "created_at": _at(3600)},
+        {"id": 2, "event_type": "broker.order", "payload": {}, "created_at": _at(3600)},  # never skipped
+        {"id": 3, "event_type": "market.raw", "payload": {}, "created_at": _at(5)},
+        {"id": 4, "event_type": "market.raw", "payload": {}},  # no timestamp: kept
+    ]
+    gateway = FakeGateway(events)
+    assert sync_events(gateway) == 4
+    assert processed == [2, 3, 4]
+    assert BrokerSyncCursor.objects.get(name="gateway-events").last_sequence == 4 and gateway.acked == 4
+
+
+def test_a_failing_event_keeps_the_events_before_it_done(monkeypatch):
+    import apps.broker_gateway.sync as sync
+
+    def process(event, session=None):
+        if event["id"] == 3:
+            raise RuntimeError("boom")
+    monkeypatch.setattr(sync, "process_snapshot", process)
+    events = [{"id": i, "event_type": "broker.order", "payload": {}} for i in range(1, 6)]
+    with pytest.raises(RuntimeError):
+        sync_events(FakeGateway(events))
+    cursor = BrokerSyncCursor.objects.get(name="gateway-events")
+    assert cursor.last_sequence == 2 and "boom" in cursor.last_error
