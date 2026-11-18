@@ -54,11 +54,30 @@ def _setting(name, default):
     return getattr(settings, name, default)
 
 
+STUCK_STATES = {"RESTARTING", "FAILING", "CREATED", "INITIALIZING"}
+
+
 def stale_jobs(diagnostics, *, now, stale_seconds):
-    """Required RUNNING jobs whose newest checkpoint is older than the limit."""
+    """Required jobs that are not doing their work:
+
+    * RUNNING with no completed checkpoint for longer than the limit, or
+    * stuck in a restart loop (RESTARTING etc.) for longer than the limit
+      since submission, with no RUNNING copy of the same job. On 18 Nov the
+      market pipeline restart-looped on an OOM for minutes while this check,
+      which used to look at RUNNING jobs only, reported HEALTHY.
+    """
+    jobs = diagnostics.get("jobs") or []
+    running_names = {job.get("name") for job in jobs if job.get("state") == "RUNNING"}
     stale = []
-    for job in diagnostics.get("jobs") or []:
-        if not job.get("required") or job.get("state") != "RUNNING":
+    for job in jobs:
+        if not job.get("required"):
+            continue
+        if job.get("state") in STUCK_STATES and job.get("name") not in running_names:
+            started = parse_datetime(str(job.get("start_time") or ""))
+            if started is not None and (now - started).total_seconds() > stale_seconds:
+                stale.append({**job, "stale_for_seconds": round((now - started).total_seconds(), 1)})
+            continue
+        if job.get("state") != "RUNNING":
             continue
         age = job.get("checkpoint_age_seconds")
         if age is None:

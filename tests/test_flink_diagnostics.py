@@ -82,6 +82,12 @@ def test_sanitize_flink_rest_url_removes_credentials_path_and_query():
         ("java.lang.ClassNotFoundException: example.Missing", "CLASS_NOT_FOUND"),
         ("Checkpoint 3 failed because the coordinator declined it", "CHECKPOINT_FAILURE"),
         ("NoResourceAvailableException: no slots", "RESOURCE_ALLOCATION_FAILURE"),
+        (
+            "One or more fetchers have encountered exception\n"
+            "Caused by: java.lang.OutOfMemoryError: Direct buffer memory.",
+            "TASKMANAGER_DIRECT_MEMORY_EXHAUSTED",
+        ),
+        ("java.lang.OutOfMemoryError: Java heap space", "TASKMANAGER_OUT_OF_MEMORY"),
         ("An unrecognized Flink exception", "UNKNOWN_FLINK_FAILURE"),
     ],
 )

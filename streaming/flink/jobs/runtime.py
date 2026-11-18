@@ -64,6 +64,14 @@ def checkpoint_settings(environ=None):
         "tolerable_failures": int(environ.get("FLINK_TOLERABLE_CHECKPOINT_FAILURES", "3")),
         "checkpoint_dir": str(environ.get("FLINK_CHECKPOINT_DIR", "") or "").strip() or None,
         "configuration": {
+            # Records handed to the Python worker per bundle. Flink's default
+            # (100000) lets a catch-up burst -- every restart replays the
+            # registry topics from the earliest offset -- pile up in the Beam
+            # gRPC buffers, which live in the TaskManager's small direct-memory
+            # pool. On 18 Nov that ran out ("OutOfMemoryError: Direct buffer
+            # memory") and the job restart-looped. Small bundles cap that.
+            "python.fn-execution.bundle.size": environ.get("FLINK_PYTHON_BUNDLE_SIZE", "1000"),
+            "python.fn-execution.bundle.time": environ.get("FLINK_PYTHON_BUNDLE_TIME_MS", "1000"),
             "restart-strategy.type": "exponential-delay",
             "restart-strategy.exponential-delay.initial-backoff": environ.get(
                 "FLINK_RESTART_INITIAL_BACKOFF", "10s"),
@@ -110,11 +118,30 @@ def environment(job_name):
     return env
 
 
+def kafka_fetch_properties(environ=None):
+    """Upper bounds on one Kafka fetch, per source.
+
+    The job has eight Kafka sources, each with its own fetcher thread. The JDK
+    keeps a per-thread direct buffer as large as the biggest socket read, and
+    the client default allows a 50MB fetch, so a backlog makes every fetcher
+    pin tens of MB of the TaskManager's direct memory. These caps keep a fetch
+    at most ~1MB; steady-state traffic is far below that.
+    """
+    environ = os.environ if environ is None else environ
+    return {
+        "fetch.max.bytes": str(environ.get("FLINK_KAFKA_FETCH_MAX_BYTES", "1048576")),
+        "max.partition.fetch.bytes": str(environ.get("FLINK_KAFKA_MAX_PARTITION_FETCH_BYTES", "262144")),
+    }
+
+
 def source(env, topic, group, starting_offsets=None):
     policy = starting_offset_policy(group, starting_offsets, os.environ)
-    return env.from_source(KafkaSource.builder().set_bootstrap_servers(
+    builder = KafkaSource.builder().set_bootstrap_servers(
         os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")).set_topics(topic).set_group_id(group).set_starting_offsets(
-        _offset_initializer(policy)).set_value_only_deserializer(SimpleStringSchema()).build(),
+        _offset_initializer(policy)).set_value_only_deserializer(SimpleStringSchema())
+    for key, value in kafka_fetch_properties().items():
+        builder = builder.set_property(key, value)
+    return env.from_source(builder.build(),
         __import__("pyflink.common", fromlist=["WatermarkStrategy"]).WatermarkStrategy.no_watermarks(), group + "-source").uid(group + "-source-v1")
 
 

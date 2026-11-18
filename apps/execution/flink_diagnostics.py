@@ -512,6 +512,17 @@ def _taskmanagers(payload: Mapping[str, Any]) -> list[dict[str, Any]] | None:
 
 _CAUSE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
+        # Checked first: an OOM surfaces wrapped in whatever operator hit the
+        # limit (Kafka fetcher, Python timer, network stack), so the other
+        # patterns would misname it.
+        "TASKMANAGER_DIRECT_MEMORY_EXHAUSTED",
+        (r"outofmemoryerror: direct buffer memory",),
+    ),
+    (
+        "TASKMANAGER_OUT_OF_MEMORY",
+        (r"outofmemoryerror",),
+    ),
+    (
         "NO_TASKMANAGERS",
         (
             r"no task\s*managers? (?:are )?(?:available|registered|connected)",

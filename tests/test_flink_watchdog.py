@@ -40,6 +40,19 @@ def test_fresh_and_warming_jobs_are_not_stale():
     assert stale_jobs(diagnostics(now, age=None, start_offset=900), now=now, stale_seconds=600)
 
 
+def test_restart_loop_is_stale_after_the_limit_unless_a_running_copy_exists():
+    now = timezone.now()
+    # Restarting for 2 minutes since submission: give it time.
+    assert stale_jobs(diagnostics(now, state="RESTARTING", start_offset=120), now=now, stale_seconds=600) == []
+    looping = diagnostics(now, state="RESTARTING", start_offset=900)
+    assert [job["name"] for job in stale_jobs(looping, now=now, stale_seconds=600)] == ["market-pipeline-v1"]
+    # Old cancelled copies are ignored; a RUNNING copy of the same job means no restart loop.
+    looping["jobs"].append({**looping["jobs"][0], "job_id": "old", "state": "CANCELED"})
+    assert len(stale_jobs(looping, now=now, stale_seconds=600)) == 1
+    looping["jobs"].append({**looping["jobs"][0], "job_id": "new", "state": "RUNNING", "checkpoint_age_seconds": 20})
+    assert stale_jobs(looping, now=now, stale_seconds=600) == []
+
+
 def test_stale_job_records_evidence_and_starts_one_repair_per_cooldown(capsys):
     now = timezone.now()
     started = []
@@ -168,5 +181,11 @@ def test_checkpoint_settings_default_to_memory_and_tolerate_failures(monkeypatch
     assert settings["tolerable_failures"] == 3
     assert settings["configuration"]["restart-strategy.type"] == "exponential-delay"
     assert settings["configuration"]["restart-strategy.exponential-delay.max-backoff"] == "5min"
+    # Small Python bundles: the 100000-record default exhausted direct memory on 18 Nov.
+    assert settings["configuration"]["python.fn-execution.bundle.size"] == "1000"
+    assert runtime.checkpoint_settings({"FLINK_PYTHON_BUNDLE_SIZE": "500"})["configuration"][
+        "python.fn-execution.bundle.size"] == "500"
+    assert runtime.kafka_fetch_properties({}) == {
+        "fetch.max.bytes": "1048576", "max.partition.fetch.bytes": "262144"}
     durable = runtime.checkpoint_settings({"FLINK_CHECKPOINT_DIR": "/flink-checkpoints"})
     assert durable["checkpoint_dir"] == "file:///flink-checkpoints"
