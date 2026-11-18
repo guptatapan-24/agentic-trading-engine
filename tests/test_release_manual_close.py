@@ -85,3 +85,54 @@ def test_refuses_an_enabled_strategy_and_a_run_without_the_broker_confirmation()
     with pytest.raises(CommandError, match="enabled"):
         _run("--instance-id", str(instance.pk), "--confirm-broker-flat")
     assert StrategyAttributedPosition.objects.filter(strategy_instance=instance).exclude(quantity=0).count() == 4
+
+
+# ---- the one-time deploy step (no terminal on the hosted backend) ---------------------------------------------
+def _migration(monkeypatch, instance, legs):
+    import importlib
+
+    module = importlib.import_module("apps.strategies.migrations.0016_release_manual_close_iron_condor_test")
+    monkeypatch.setattr(module, "INSTANCE_ID", instance.pk)
+    monkeypatch.setattr(module, "NAME", instance.name)
+    monkeypatch.setattr(module, "EXPECTED_LEGS", {leg.symbol: int(qty) for leg, qty in legs})
+    return module
+
+
+def _held_legs(instance):
+    return [(row.instrument, row.quantity) for row in
+            StrategyAttributedPosition.objects.filter(strategy_instance=instance).exclude(quantity=0).select_related("instrument")]
+
+
+def test_the_deploy_step_releases_only_the_exact_18_nov_case(monkeypatch):
+    from django.apps import apps as django_apps
+
+    _, instance, _ = _flatten_requested_and_disabled()
+    legs = _held_legs(instance)
+    module = _migration(monkeypatch, instance, legs)
+
+    monkeypatch.setattr(module, "EXPECTED_LEGS", {**module.EXPECTED_LEGS, "OTHER": 1})  # legs differ: no-op
+    module.release(django_apps, None)
+    assert len(_held_legs(instance)) == 4
+
+    module = _migration(monkeypatch, instance, legs)
+    StrategyInstance.objects.filter(pk=instance.pk).update(enabled=True)  # enabled: no-op
+    module.release(django_apps, None)
+    assert len(_held_legs(instance)) == 4
+
+    StrategyInstance.objects.filter(pk=instance.pk).update(enabled=False)
+    module.release(django_apps, None)  # exact match: released, nothing sent
+    assert _held_legs(instance) == []
+    instance.refresh_from_db()
+    assert instance.state == "DISABLED" and "18 Nov" in instance.state_data["manual_close"]["note"]
+    module.release(django_apps, None)  # a second run is harmless
+    assert AuditEvent.objects.filter(event_type="strategy.manual_close.released").count() == 1
+
+
+def test_the_deploy_step_is_a_no_op_on_a_database_without_that_strategy():
+    import importlib
+
+    from django.apps import apps as django_apps
+
+    module = importlib.import_module("apps.strategies.migrations.0016_release_manual_close_iron_condor_test")
+    module.release(django_apps, None)  # id 14 / name not present: nothing happens, nothing raises
+    assert not AuditEvent.objects.filter(event_type="strategy.manual_close.released").exists()
