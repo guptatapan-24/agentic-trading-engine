@@ -567,10 +567,9 @@ class DecisionEntrySignal:
         if not breach_available:
             breach_ok = False
         elif upper_breach is not None and lower_breach is not None:
-            breach_ok = either_breach <= min(
-                self.config.max_upper_breach_probability,
-                self.config.max_lower_breach_probability,
-            )
+            # The same ceiling the entry decision below uses (approved_entry_allowed), so the reason shown
+            # in the ledger never disagrees with the decision when a two-sided ceiling is configured.
+            breach_ok = either_breach <= self.config.two_sided_ceiling
         elif upper_breach is not None:
             breach_ok = upper_breach <= self.config.max_upper_breach_probability
         elif lower_breach is not None:

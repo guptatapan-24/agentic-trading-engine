@@ -73,9 +73,28 @@
   },
   "definition_overrides": {
     "IRON_CONDOR": {
-      "rps_max_upper_breach_probability": 0.4,
-      "rps_max_lower_breach_probability": 0.4,
-      "rps_tqs_min_net_pnl": -1000
+      "rps_max_upper_breach_probability": 0.9,
+      "rps_max_lower_breach_probability": 0.9,
+      "rps_tqs_min_net_pnl": -1000,
+      "rps_max_two_sided_breach_probability": 0.9
+    },
+    "IRON_BUTTERFLY": {
+      "rps_max_upper_breach_probability": 0.9,
+      "rps_max_lower_breach_probability": 0.9,
+      "rps_max_two_sided_breach_probability": 0.9
+    },
+    "CALL_CREDIT_SPREAD": {
+      "rps_max_upper_breach_probability": 0.9,
+      "rps_max_lower_breach_probability": 0.9
+    },
+    "PUT_CREDIT_SPREAD": {
+      "rps_max_upper_breach_probability": 0.9,
+      "rps_max_lower_breach_probability": 0.9
+    },
+    "RPS_OPTIONS_AUTO_SELECTOR": {
+      "rps_max_upper_breach_probability": 0.9,
+      "rps_max_lower_breach_probability": 0.9,
+      "rps_max_two_sided_breach_probability": 0.9
     }
   }
 }

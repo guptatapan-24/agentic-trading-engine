@@ -232,7 +232,8 @@ def test_flag_on_create_resolves_on_the_server(client, portfolio, underlying):
             created = post(client, portfolio, underlying, f"PROFILED_{index}", risk_profile=name)
             assert created.status_code == 201, created.json()
             stored = StrategyInstance.objects.get(pk=created.json()["data"]["id"])
-            assert stored.parameters == plugin().validate_configuration(risk_profiles.resolve_parameters(name), {})
+            assert stored.parameters == plugin().validate_configuration(
+                risk_profiles.resolve_parameters(name, AUTO_OPTION_STRATEGY_KEY), {})
             assert stored.target_configuration["risk_profile"] == name
             assert stored.target_configuration["capital_share"] == 1  # the rest of the save path is untouched
 
@@ -284,7 +285,8 @@ def test_patch_on_a_profiled_strategy(client, portfolio, underlying):
     stored = StrategyInstance.objects.get(pk=item_id)
     assert stored.target_configuration["risk_profile"] == "CONSERVATIVE"
     assert stored.target_configuration["capital_share"] == 0.5
-    assert stored.parameters == plugin().validate_configuration(risk_profiles.resolve_parameters("CONSERVATIVE"), {})
+    assert stored.parameters == plugin().validate_configuration(
+        risk_profiles.resolve_parameters("CONSERVATIVE", AUTO_OPTION_STRATEGY_KEY), {})
     assert stored.version == 3  # create, then the two material saves; the rename created none
 
 
@@ -323,28 +325,45 @@ def test_shadow_mode_reports_the_difference_and_changes_nothing(client, portfoli
     assert stored.parameters["rps_threshold"] == 60 and stored.parameters["one_entry_per_expiry"] is True
     line = next(record.getMessage() for record in caplog.records if "risk_profile_shadow" in record.getMessage())
     logged = json.loads(line.split("differences=", 1)[1])
-    assert set(logged) == EXPECTED_DIFF_KEYS and logged["rps_threshold"] == [60, 38]
+    # the auto selector carries the paper-test breach override (two-sided ceiling included)
+    assert set(logged) == EXPECTED_DIFF_KEYS | {"rps_max_two_sided_breach_probability"}
+    assert logged["rps_threshold"] == [60, 38]
 
 
-# ---- per-definition overrides (IRON_CONDOR breach ceiling only) --------------------------------
+# ---- per-definition overrides ---------------------------------------------------------------------
+# 18 Nov 2026, paper test agreed with the senior: breach ceiling 0.9 for the five profiled option strategies
+# (single-sided and two-sided), everything else unchanged. The Iron Condor keeps its net-EV floor of -1000.
 
 BREACH_KEYS = ("rps_max_upper_breach_probability", "rps_max_lower_breach_probability")
 OVERRIDE_KEYS = (*BREACH_KEYS, "rps_tqs_min_net_pnl")
+PAPER_TEST = {"CALL_CREDIT_SPREAD": (0.9, 0.9, 0), "PUT_CREDIT_SPREAD": (0.9, 0.9, 0),
+              "IRON_CONDOR": (0.9, 0.9, -1000), "IRON_BUTTERFLY": (0.9, 0.9, 0),
+              AUTO_OPTION_STRATEGY_KEY: (0.9, 0.9, 0)}
+TWO_SIDED = {"IRON_CONDOR", "IRON_BUTTERFLY", AUTO_OPTION_STRATEGY_KEY}
 
 
-def test_iron_condor_alone_gets_the_breach_and_net_ev_override():
+def test_each_definition_gets_its_own_override_and_the_profiles_are_untouched():
     for name in risk_profiles.PROFILE_NAMES:
-        condor = risk_profiles.resolve_parameters(name, "IRON_CONDOR")
-        auto = risk_profiles.resolve_parameters(name, AUTO_OPTION_STRATEGY_KEY)
-        assert tuple(condor[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, -1000)
-        assert tuple(auto[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, 0)
-        # the breach override now equals the base (0.4), so only the net-EV floor differs
-        assert set(risk_profiles.diff_parameters(auto, condor)) == {"rps_tqs_min_net_pnl"}
-        validated = plugin("IRON_CONDOR").validate_configuration(condor, {})
-        assert validated["rps_max_upper_breach_probability"] == 0.4 and validated["rps_tqs_min_net_pnl"] == -1000
-    for key in risk_profiles.ELIGIBLE_DEFINITION_KEYS - {"IRON_CONDOR"}:
-        resolved = risk_profiles.resolve_parameters("NEUTRAL", key)
-        assert tuple(resolved[item] for item in OVERRIDE_KEYS) == (0.4, 0.4, 0), key
+        base = risk_profiles.resolve_parameters(name)
+        assert tuple(base[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, 0)
+        for key in risk_profiles.ELIGIBLE_DEFINITION_KEYS:
+            resolved = risk_profiles.resolve_parameters(name, key)
+            assert tuple(resolved[item] for item in OVERRIDE_KEYS) == PAPER_TEST.get(key, (0.4, 0.4, 0)), key
+            assert resolved["rps_max_two_sided_breach_probability"] == (0.9 if key in TWO_SIDED else None), key
+            # the three profile values never change per definition
+            assert all(resolved[item] == base[item] for item in ("rps_threshold", "rps_iv_score_threshold",
+                                                                 "rps_tqs_threshold")), key
+        validated = plugin("IRON_CONDOR").validate_configuration(risk_profiles.resolve_parameters(name, "IRON_CONDOR"), {})
+        assert validated["rps_max_upper_breach_probability"] == 0.9 and validated["rps_tqs_min_net_pnl"] == -1000
+
+
+def test_the_two_sided_ceiling_reaches_the_entry_signal():
+    from apps.strategies.option_analytics.entry_signal import EntrySignalConfig
+
+    condor = EntrySignalConfig.from_parameters(risk_profiles.resolve_parameters("CONSERVATIVE", "IRON_CONDOR"))
+    assert condor.two_sided_ceiling == 0.9
+    unprofiled = EntrySignalConfig.from_parameters(risk_profiles.resolve_parameters("CONSERVATIVE", "LONG_ATM_STRADDLE"))
+    assert unprofiled.two_sided_ceiling == 0.4
 
 
 def test_gate_ev_reads_the_strategy_net_pnl_floor():
@@ -357,10 +376,9 @@ def test_gate_ev_reads_the_strategy_net_pnl_floor():
     assert SelectionConfig.from_parameters({}).min_net_ev == MIN_NET_EV
     # an explicit rps_selection_min_net_ev still wins
     assert SelectionConfig.from_parameters({"rps_tqs_min_net_pnl": -1000, "rps_selection_min_net_ev": 5}).min_net_ev == 5
-    assert risk_profiles.resolve_parameters("NEUTRAL") == risk_profiles.resolve_parameters("NEUTRAL", AUTO_OPTION_STRATEGY_KEY)
 
 
-def test_create_and_patch_store_the_override_only_for_the_iron_condor(client, portfolio, underlying):
+def test_create_and_patch_store_each_definition_override(client, portfolio, underlying):
     with ON:
         condor = post(client, portfolio, underlying, "CONDOR", key="IRON_CONDOR", risk_profile="CONSERVATIVE")
         auto = post(client, portfolio, underlying, "AUTO", risk_profile="CONSERVATIVE")
@@ -370,17 +388,18 @@ def test_create_and_patch_store_the_override_only_for_the_iron_condor(client, po
         assert patch(client, condor_id, risk_profile="NEUTRAL").status_code == 200
     stored_condor = StrategyInstance.objects.get(pk=condor_id).parameters
     stored_auto = StrategyInstance.objects.get(pk=auto_id).parameters
-    assert tuple(stored_condor[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, -1000)
-    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.4, 0.4, 0)
+    assert tuple(stored_condor[key] for key in OVERRIDE_KEYS) == (0.9, 0.9, -1000)
+    assert tuple(stored_auto[key] for key in OVERRIDE_KEYS) == (0.9, 0.9, 0)
     assert stored_condor["rps_threshold"] == stored_auto["rps_threshold"] == 38
 
 
 def test_catalogue_reports_the_definition_overrides(client):
     data = client.get("/api/v1/strategy-risk-profiles/").json()["data"]
-    assert data["definition_overrides"] == {
-        "IRON_CONDOR": {"rps_max_upper_breach_probability": 0.4, "rps_max_lower_breach_probability": 0.4,
-                        "rps_tqs_min_net_pnl": -1000},
-    }
+    assert set(data["definition_overrides"]) == set(PAPER_TEST)
+    assert data["definition_overrides"]["IRON_CONDOR"]["rps_tqs_min_net_pnl"] == -1000
+    assert data["definition_overrides"]["CALL_CREDIT_SPREAD"] == {
+        "rps_max_upper_breach_probability": 0.9, "rps_max_lower_breach_probability": 0.9}
+    # the profiles themselves still show the base ceiling
     assert data["profiles"]["CONSERVATIVE"]["parameters"]["rps_max_upper_breach_probability"] == 0.4
 
 
