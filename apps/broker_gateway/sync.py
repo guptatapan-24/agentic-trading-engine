@@ -427,42 +427,68 @@ def record_gateway_command_failure(payload, gateway_session=None):
         target_override=target)
 
 def sync_executions(rows, gateway_session=None):
+    """Apply each execution of a full executions snapshot on its own.
+
+    The snapshot is resent every refresh, so a row that fails here is retried with the next one and stays
+    visible as an EXECUTION reconciliation break (which blocks trading on the account). It must not stop the
+    other rows or the event cursor: on 18 Nov 2026 one such row put the whole session in ERROR."""
+    failed=[]
     for row in rows:
-        execution_id=f"{_session_prefix(gateway_session)}:{row.get('execution_id')}" if gateway_session is not None else row.get("execution_id")
-        if not row.get("execution_id"): continue
-        existing=Fill.objects.select_related("order").filter(execution_id=execution_id).first()
-        if existing:
-            order=existing.order
-        else:
-            _,portfolio=ensure_account(row.get("account"),gateway_session); instrument=ensure_instrument(row)
-            query=_order_query(gateway_session)
-            order=None
-            if row.get("permanent_id"): order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
-            if not order and row.get("broker_order_id"): order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
-            if not order:
-                synthetic={**row,"internal_id":"","quantity":row.get("quantity"),"order_type":"MKT","time_in_force":"DAY","status":"Submitted"}
-                order=_external_order(synthetic,instrument,portfolio,gateway_session)
-        _complete_broker_import_intent(order)
-        if order.status in {"CREATED","RISK_APPROVED","QUEUED","BROKER_BLOCKED","SUBMITTED","UNKNOWN"}:
-            OrderStatusHistory.objects.get_or_create(event_key=f"broker-execution-ready:{order.internal_id}",defaults={"order":order,"from_status":order.status,"to_status":"ACKNOWLEDGED","source":"broker_sync","reason":"Execution received from IBKR"})
-            order.status="ACKNOWLEDGED"; order.quantity=max(order.quantity,order.filled_quantity+dec(row.get("quantity"))); order.save(update_fields=["status","quantity","updated_at"])
-        reported_at=parse_datetime(row.get("executed_at") or "")
-        if reported_at is not None and timezone.is_naive(reported_at):
-            # The Gateway reports UTC; the process zone must not be applied.
-            reported_at=timezone.make_aware(reported_at,dt_timezone.utc)
-        if existing and reported_at is not None and existing.executed_at!=reported_at:
-            # The broker's execution time is authoritative. Fills recorded while
-            # the Gateway mislocalised zone-less times are corrected when it
-            # reports them again.
-            Fill.objects.filter(pk=existing.pk).update(executed_at=reported_at)
-            existing.executed_at=reported_at
-        executed_at=reported_at or (existing.executed_at if existing else timezone.now())
-        apply_execution(order,{**row,"execution_id":execution_id,
-            "quantity":str(dec(row.get("quantity"),existing.quantity if existing else "0")),
-            "price":str(dec(row.get("price"),existing.price if existing else "0")),
-            "commission":str(dec(row.get("commission"),existing.commission if existing else "0")),
-            "currency":row.get("currency") or (existing.currency if existing else "USD"),
-            "executed_at":executed_at})
+        try:
+            with transaction.atomic():
+                _sync_execution_row(row,gateway_session)
+        except Exception as exc:  # noqa: BLE001 -- isolated per row, see docstring
+            failed.append(str(row.get("execution_id")))
+            logger.exception(
+                "order_execution stage=execution_row_failed session_id=%s execution_id=%s error=%s",
+                gateway_session.pk if gateway_session else "",row.get("execution_id"),str(exc)[:300],
+            )
+    return failed
+
+
+def _sync_execution_row(row, gateway_session=None):
+    execution_id=f"{_session_prefix(gateway_session)}:{row.get('execution_id')}" if gateway_session is not None else row.get("execution_id")
+    if not row.get("execution_id"): return
+    existing=Fill.objects.select_related("order").filter(execution_id=execution_id).first()
+    if existing:
+        order=existing.order
+    else:
+        _,portfolio=ensure_account(row.get("account"),gateway_session); instrument=ensure_instrument(row)
+        query=_order_query(gateway_session)
+        order=None
+        if row.get("permanent_id"): order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
+        if not order and row.get("broker_order_id"): order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
+        if not order:
+            synthetic={**row,"internal_id":"","quantity":row.get("quantity"),"order_type":"MKT","time_in_force":"DAY","status":"Submitted"}
+            order=_external_order(synthetic,instrument,portfolio,gateway_session)
+    _complete_broker_import_intent(order)
+    if order.status in {"CREATED","RISK_APPROVED","QUEUED","BROKER_BLOCKED","SUBMITTED","UNKNOWN"}:
+        OrderStatusHistory.objects.get_or_create(event_key=f"broker-execution-ready:{order.internal_id}",defaults={"order":order,"from_status":order.status,"to_status":"ACKNOWLEDGED","source":"broker_sync","reason":"Execution received from IBKR"})
+        order.status="ACKNOWLEDGED"; order.quantity=max(order.quantity,order.filled_quantity+dec(row.get("quantity"))); order.save(update_fields=["status","quantity","updated_at"])
+    reported_at=parse_datetime(row.get("executed_at") or "")
+    if reported_at is not None and timezone.is_naive(reported_at):
+        # The Gateway reports UTC; the process zone must not be applied.
+        reported_at=timezone.make_aware(reported_at,dt_timezone.utc)
+    if existing and reported_at is not None and existing.executed_at!=reported_at:
+        # The broker's execution time is authoritative. Fills recorded while
+        # the Gateway mislocalised zone-less times are corrected when it
+        # reports them again.
+        Fill.objects.filter(pk=existing.pk).update(executed_at=reported_at)
+        existing.executed_at=reported_at
+    executed_at=reported_at or (existing.executed_at if existing else timezone.now())
+    incoming=dec(row.get("quantity"),"0")
+    if (not existing and order.intent.origin==OrderIntent.Origin.BROKER_IMPORT
+            and Decimal(order.filled_quantity)+incoming>Decimal(order.quantity)):
+        # An order placed outside Finflock is only known from its executions: its size is what IBKR
+        # reports, so a second partial execution grows it instead of looking like an overfill.
+        order.quantity=Decimal(order.filled_quantity)+incoming
+        order.save(update_fields=["quantity","updated_at"])
+    apply_execution(order,{**row,"execution_id":execution_id,
+        "quantity":str(dec(row.get("quantity"),existing.quantity if existing else "0")),
+        "price":str(dec(row.get("price"),existing.price if existing else "0")),
+        "commission":str(dec(row.get("commission"),existing.commission if existing else "0")),
+        "currency":row.get("currency") or (existing.currency if existing else "USD"),
+        "executed_at":executed_at})
 
 def process_snapshot(event, gateway_session=None):
     event_type=event.get("event_type","");payload=event.get("payload",{})

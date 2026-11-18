@@ -68,6 +68,10 @@ def transition(order, new_status, source, event_key, reason="", *, broker_status
         "reason_code":reason_code,"reason":reason,"details":details or {},"occurred_at":occurred_at or timezone.now(),
         "operator_requested":operator_requested})
     if not created: return order
+    if new_status == order.status:
+        # Same status again (e.g. a second IBKR execution of an order that is already FILLED): the history row
+        # records the event, the status needs no change. Raising here froze broker sync on 18 Nov 2026.
+        return order
     if new_status not in ALLOWED.get(order.status, set()): raise ValueError(f"Invalid order transition {order.status} -> {new_status}")
     order.status = new_status; order.save(update_fields=["status", "updated_at"])
     return order

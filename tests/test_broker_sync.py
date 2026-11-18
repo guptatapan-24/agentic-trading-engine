@@ -385,3 +385,65 @@ def test_a_failing_event_keeps_the_events_before_it_done(monkeypatch):
         sync_events(FakeGateway(events))
     cursor = BrokerSyncCursor.objects.get(name="gateway-events")
     assert cursor.last_sequence == 2 and "boom" in cursor.last_error
+
+
+# ---- 18 Nov 2026: a manual close in Client Portal, reported by IBKR as two executions of one order ----------
+def _session(name):
+    return BrokerGatewaySession.objects.create(
+        display_name="IBKR",username_hint="test",mode="paper",status=BrokerGatewaySession.Status.CONNECTED,
+        child_container_name=name,encrypted_gateway_token="test",encrypted_novnc_password="test",
+        commands_enabled=True,last_gateway_state={"connected":True,"reconciled":True,"mode":"paper"},
+    )
+
+
+NIFTY_PUT={"account":"DU123","conid":700125300,"symbol":"NIFTY","local_symbol":"NIFTY26NOV25300PE","asset_class":"OPT",
+           "exchange":"NSE","currency":"INR","right":"P","strike":"25300","expiry":"20261124","multiplier":"1"}
+
+
+def test_a_manual_order_filled_in_two_executions_is_recorded_whole_and_does_not_stop_sync():
+    from apps.broker_gateway.sync import sync_executions
+
+    session=_session("broker-sync-split-fill")
+    first={**NIFTY_PUT,"execution_id":"E-A","broker_order_id":"11","permanent_id":"5001","side":"BOT",
+           "quantity":"40","price":"20","commission":"10","executed_at":"2026-11-18T04:30:00+00:00"}
+    second={**first,"execution_id":"E-B","quantity":"25","price":"21"}
+    assert sync_executions([first],gateway_session=session)==[]
+    order=Order.objects.get(broker_permanent_id="5001")
+    assert order.status=="FILLED" and order.quantity==40
+    # The second execution of the same order used to raise "Invalid order transition FILLED -> FILLED".
+    assert sync_executions([first,second],gateway_session=session)==[]
+    order.refresh_from_db()
+    assert order.status=="FILLED" and order.quantity==65 and order.filled_quantity==65
+    assert Fill.objects.filter(order=order).count()==2
+
+
+def test_one_bad_execution_row_does_not_block_the_others(monkeypatch):
+    import apps.broker_gateway.sync as sync
+
+    session=_session("broker-sync-bad-row")
+    good={**NIFTY_PUT,"execution_id":"E-OK","broker_order_id":"12","permanent_id":"5002","side":"SLD",
+          "quantity":"65","price":"18","commission":"10","executed_at":"2026-11-18T04:31:00+00:00"}
+    bad={**good,"execution_id":"E-BAD","permanent_id":"5003","broker_order_id":"13"}
+    real=sync._sync_execution_row
+
+    def flaky(row, gateway_session=None):
+        if row["execution_id"]=="E-BAD":
+            raise ValueError("Conflicting broker execution payload for an existing execution ID")
+        return real(row,gateway_session)
+    monkeypatch.setattr(sync,"_sync_execution_row",flaky)
+    assert sync.sync_executions([bad,good],gateway_session=session)==["E-BAD"]
+    assert Fill.objects.filter(execution_id=f"{session.pk}:E-OK").exists()
+
+
+def test_a_same_status_transition_is_a_no_op_but_a_wrong_one_still_raises():
+    from apps.oms.services import transition
+
+    session=_session("broker-sync-same-status")
+    from apps.broker_gateway.sync import sync_executions
+    sync_executions([{**NIFTY_PUT,"execution_id":"E-S","broker_order_id":"14","permanent_id":"5004","side":"BOT",
+                      "quantity":"65","price":"20","commission":"0","executed_at":"2026-11-18T04:32:00+00:00"}],
+                    gateway_session=session)
+    order=Order.objects.get(broker_permanent_id="5004")
+    assert transition(order,"FILLED","test","again-1").status=="FILLED"
+    with pytest.raises(ValueError,match="Invalid order transition FILLED -> SUBMITTED"):
+        transition(order,"SUBMITTED","test","wrong-1")
