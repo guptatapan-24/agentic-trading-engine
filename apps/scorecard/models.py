@@ -1,0 +1,191 @@
+"""Strategy Scorecard storage (sc_* tables) and the shared NSE trading calendar (spec section 9).
+
+An "instance" is identified by a stable key: `legacy:<StrategyInstance id>` for the terminal's strategy instances and
+`engine:<strategy id>` for the 14 Strategy Engine strategies. No foreign keys into engine tables.
+"""
+from django.db import models
+
+
+class NseTradingDay(models.Model):
+    """Shared NSE calendar (spec 4.1). Sources: IBKR trading hours, the NSE holiday list stored by the terminal's
+    calendar feed (Finnhub, exchange NS), NSE_TRADING_HOLIDAYS, and manual admin edits."""
+    date = models.DateField(unique=True)
+    is_trading_day = models.BooleanField()
+    session_open = models.TimeField(null=True, blank=True)
+    session_close = models.TimeField(null=True, blank=True)
+    kind = models.CharField(max_length=12, default="NORMAL")       # NORMAL / HOLIDAY / WEEKEND / SPECIAL
+    name = models.CharField(max_length=160, blank=True)
+    source = models.CharField(max_length=60)
+    conflict = models.CharField(max_length=300, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        db_table = "nse_trading_calendar"
+
+
+class ScCapitalHistory(models.Model):
+    instance_key = models.CharField(max_length=60, db_index=True)
+    effective_from = models.DateField()
+    capital = models.DecimalField(max_digits=24, decimal_places=4)
+    currency = models.CharField(max_length=8, blank=True)
+    source = models.CharField(max_length=40)                       # CONFIGURED / ALLOCATED_CAPITAL / ENGINE_BUDGET
+    set_by = models.CharField(max_length=120, blank=True)
+    set_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "sc_capital_history"
+        constraints = [models.UniqueConstraint(fields=["instance_key", "effective_from"], name="sc_capital_unique_day")]
+
+
+class ScPnlSnapshot(models.Model):
+    instance_key = models.CharField(max_length=60)
+    mode = models.CharField(max_length=8)
+    ts = models.DateTimeField()
+    session_date = models.DateField()
+    currency = models.CharField(max_length=8, blank=True)
+    running_pnl = models.FloatField()
+    realised_gross = models.FloatField()
+    realised_net = models.FloatField()
+    unrealised = models.FloatField()
+    commissions_cum = models.FloatField()
+    fills_cum = models.IntegerField()
+    open_positions = models.IntegerField()
+    mark_source = models.CharField(max_length=24)                  # BID_ASK / ENGINE_MARK / SETTLEMENT / NONE
+    mark_quality = models.CharField(max_length=12)                 # FRESH / STALE / NO_POSITION
+    quote_age_max_s = models.FloatField(null=True)
+    is_close = models.BooleanField(default=False)
+    detail = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = "sc_pnl_snapshots"
+        indexes = [models.Index(fields=["instance_key", "mode", "ts"], name="sc_snap_instance_ts_idx"),
+                   models.Index(fields=["session_date", "is_close"], name="sc_snap_close_idx")]
+
+
+class ScSettlement(models.Model):
+    """Expiry of an option leg that was still held: settled at intrinsic value from the underlying's close (3.1)."""
+    instance_key = models.CharField(max_length=60)
+    instrument_id = models.BigIntegerField()
+    symbol = models.CharField(max_length=80)
+    expiry = models.DateField()
+    quantity = models.FloatField()
+    settlement_price = models.FloatField()
+    underlying_close = models.FloatField()
+    source = models.CharField(max_length=60)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "sc_settlements"
+        constraints = [models.UniqueConstraint(fields=["instance_key", "instrument_id", "expiry"], name="sc_settlement_unique")]
+
+
+class ScRun(models.Model):
+    run_id = models.CharField(max_length=40, unique=True)
+    as_of = models.DateField(db_index=True)
+    trigger = models.CharField(max_length=20)
+    settings = models.JSONField(default=dict)
+    status = models.CharField(max_length=16)                       # RUNNING / COMPLETED / FAILED / SUPERSEDED
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True)
+    error = models.TextField(blank=True)
+    actor = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        db_table = "sc_runs"
+
+
+class ScResult(models.Model):
+    run = models.ForeignKey(ScRun, on_delete=models.CASCADE, related_name="results")
+    instance_key = models.CharField(max_length=60)
+    name = models.CharField(max_length=160)
+    kind = models.CharField(max_length=60)
+    mode = models.CharField(max_length=8)
+    currency = models.CharField(max_length=8, blank=True)
+    data_tier = models.IntegerField(null=True)
+    trade_source = models.CharField(max_length=60, blank=True)
+    capital = models.FloatField(null=True)
+    period = models.JSONField(default=dict)
+    trades = models.JSONField(default=dict)
+    drawdown_dates = models.JSONField(default=dict)
+    measures = models.JSONField(default=dict)
+    data_quality = models.JSONField(default=dict)
+    notes = models.JSONField(default=list)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "sc_results"
+        indexes = [models.Index(fields=["instance_key", "mode"], name="sc_result_instance_idx")]
+
+
+class ScTrade(models.Model):
+    run = models.ForeignKey(ScRun, on_delete=models.CASCADE, related_name="trades")
+    instance_key = models.CharField(max_length=60)
+    mode = models.CharField(max_length=8)
+    position_id = models.CharField(max_length=60, blank=True)
+    entry_time = models.DateTimeField(null=True)
+    exit_time = models.DateTimeField(null=True)
+    structure = models.CharField(max_length=120, blank=True)
+    legs = models.JSONField(default=list)
+    status = models.CharField(max_length=10)
+    pnl_gross = models.FloatField(null=True)
+    fees = models.FloatField(null=True)
+    pnl_net = models.FloatField(null=True)
+    days_held = models.FloatField(null=True)
+    credit = models.FloatField(null=True)
+    exit_reason = models.CharField(max_length=300, blank=True)
+    unrealised_at_last_mark = models.FloatField(null=True)
+    source = models.CharField(max_length=40)
+    note = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        db_table = "sc_trades"
+
+
+class ScDailyEquity(models.Model):
+    run = models.ForeignKey(ScRun, on_delete=models.CASCADE, related_name="equity")
+    instance_key = models.CharField(max_length=60)
+    mode = models.CharField(max_length=8)
+    date = models.DateField()
+    pnl = models.FloatField()
+    capital = models.FloatField(null=True)
+    equity = models.FloatField(null=True)
+    nav = models.FloatField(null=True)
+    daily_return = models.FloatField(null=True)
+    carried_forward = models.BooleanField(default=False)
+    mark_source = models.CharField(max_length=24, blank=True)
+
+    class Meta:
+        db_table = "sc_daily_equity"
+
+
+class ScSetting(models.Model):
+    key = models.CharField(max_length=60, unique=True)
+    value = models.JSONField()
+    updated_by = models.CharField(max_length=120, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sc_settings"
+
+
+class ScSettingAudit(models.Model):
+    key = models.CharField(max_length=60)
+    old_value = models.JSONField(null=True)
+    new_value = models.JSONField(null=True)
+    actor = models.CharField(max_length=120, blank=True)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "sc_settings_audit"
+
+
+class ScIdempotentRequest(models.Model):
+    key = models.CharField(max_length=200, unique=True)
+    request_hash = models.CharField(max_length=64)
+    status_code = models.IntegerField(default=0)
+    response = models.JSONField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "sc_idempotent_requests"

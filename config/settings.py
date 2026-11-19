@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "apps.research",
     "apps.intelligence",
     "apps.strategy_engine",
+    "apps.scorecard",
 ]
 
 MIDDLEWARE = [
@@ -580,6 +581,9 @@ INTELLIGENCE_TASK_ROUTES = {
 STRATEGY_ENGINE_TASK_ROUTES = {
     "apps.strategy_engine.tasks.*": {"queue": "strategy_engine"},
 }
+SCORECARD_TASK_ROUTES = {
+    "apps.scorecard.tasks.*": {"queue": "scorecard"},
+}
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
     **STRATEGY_EVALUATION_TASK_ROUTES,
@@ -587,6 +591,7 @@ CELERY_TASK_ROUTES = {
     **EXECUTION_TASK_ROUTES,
     **INTELLIGENCE_TASK_ROUTES,
     **STRATEGY_ENGINE_TASK_ROUTES,
+    **SCORECARD_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -786,4 +791,16 @@ if STRATEGY_ENGINE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "strategy-engine-cycle": {"task": "apps.strategy_engine.tasks.scheduled_cycle", "schedule": 300.0},
         "strategy-engine-monitor": {"task": "apps.strategy_engine.tasks.monitor", "schedule": 60.0},
+    })
+
+
+# ---------------------------------------------------------------------------
+# Strategy Scorecard (docs/scorecard). Records every strategy's P&L in session and scores it after the NSE close.
+# Own queue and single worker; never part of execution readiness.
+# ---------------------------------------------------------------------------
+SCORECARD_ENABLED = os.getenv("SCORECARD_ENABLED", "true").lower() == "true"
+if SCORECARD_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "scorecard-tick": {"task": "apps.scorecard.tasks.tick", "schedule": 300.0},
+        "scorecard-calendar-sync": {"task": "apps.scorecard.tasks.calendar_sync", "schedule": 21600.0},
     })
