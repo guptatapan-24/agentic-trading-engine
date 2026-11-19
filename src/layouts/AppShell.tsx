@@ -13,7 +13,7 @@ const navigation = [
     {to: '/strategies', label: 'Strategies', icon: Bot},
     {to: '/portfolio-builder', label: 'Portfolio Builder', icon: Target},
     {to: '/portfolio', label: 'Portfolio', icon: BookOpen},
-    {to: '/strategy-selection', label: 'Strategy Selection', icon: Filter, badge: 'NEW'},
+    {to: '/strategy-engine', label: 'Strategy Engine', icon: Filter, badge: 'NEW'},
   ]},
   {label: 'Operations', items: [
     {to: '/activity', label: 'Orders & Activity', icon: Activity},
