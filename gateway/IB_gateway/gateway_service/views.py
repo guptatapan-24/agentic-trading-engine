@@ -124,7 +124,7 @@ def order_state(request, internal_id):
     if invalid:return invalid
     commands=[]
     for command in GatewayCommand.objects.filter(
-            command_type__in=["PLACE_ORDER","MODIFY_ORDER","CANCEL_ORDER"]).order_by("id"):
+            command_type__in=["PLACE_ORDER","PLACE_OPTION_ORDER","PLACE_COMBO_ORDER","MODIFY_ORDER","CANCEL_ORDER"]).order_by("id"):
         if str((command.payload or {}).get("internal_id") or "") != str(internal_id):
             continue
         commands.append({"command_id":command.pk,"command_type":command.command_type,
@@ -191,13 +191,15 @@ def historical_data(request):
     invalid=_method(request,"POST")
     if invalid:return invalid
     payload=_payload(request)
-    allowed={"conid","symbol","exchange","currency","bar_size","duration","what_to_show","use_rth","end_time"}
+    allowed={"conid","symbol","exchange","currency","bar_size","duration","what_to_show","use_rth","end_time","asset_class"}
     unknown=set(payload)-allowed
     if unknown:raise ValueError(f"Unsupported historical-data fields: {', '.join(sorted(unknown))}")
-    required=("conid","symbol","exchange","currency","bar_size","duration","what_to_show","use_rth")
+    contfut=str(payload.get("asset_class") or "").upper()=="CONTFUT"
+    required=("symbol","exchange","currency","bar_size","duration","what_to_show","use_rth")+(() if contfut else ("conid",))
     missing=[key for key in required if payload.get(key) in (None,"")]
     if missing:raise ValueError(f"Missing fields: {', '.join(missing)}")
-    if int(payload["conid"]) <= 0:raise ValueError("conid must be positive")
+    if contfut:payload["conid"]=0
+    elif int(payload["conid"]) <= 0:raise ValueError("conid must be positive")
     bar_sizes={"1 min":"1 min","1m":"1 min","5 mins":"5 mins","5m":"5 mins","15 mins":"15 mins","15m":"15 mins","1 hour":"1 hour","1h":"1 hour","1 day":"1 day","1d":"1 day"}
     bar_size=bar_sizes.get(str(payload["bar_size"]).lower())
     if not bar_size:raise ValueError("bar_size must be 1 min, 5 mins, 15 mins, 1 hour, or 1 day")
@@ -208,7 +210,7 @@ def historical_data(request):
     if bar_size=="1 day" and approximate_days>3660:raise ValueError("daily duration cannot exceed ten years")
     if bar_size!="1 day" and approximate_days>90:raise ValueError("intraday duration cannot exceed ninety days")
     what=str(payload["what_to_show"]).upper()
-    if what not in {"TRADES","ADJUSTED_LAST"}:raise ValueError("what_to_show must be TRADES or ADJUSTED_LAST")
+    if what not in {"TRADES","ADJUSTED_LAST","OPTION_IMPLIED_VOLATILITY"}:raise ValueError("what_to_show must be TRADES, ADJUSTED_LAST or OPTION_IMPLIED_VOLATILITY")
     if not isinstance(payload["use_rth"],bool):raise ValueError("use_rth must be a boolean")
     if payload.get("end_time"):
         datetime.fromisoformat(str(payload["end_time"]).replace("Z","+00:00"))
@@ -315,6 +317,52 @@ def option_orders(request):
     normalized={**payload,"asset_class":"OPT","side":str(payload["side"]).upper(),"order_type":order_type,
         "time_in_force":str(payload.get("time_in_force") or "DAY").upper(),"quantity":str(quantity)}
     return _queued(request,"PLACE_OPTION_ORDER",normalized)
+def _combo_payload(payload):
+    allowed={"internal_id","account","symbol","exchange","currency","legs","quantity","order_type","limit_price",
+        "action","time_in_force","conid","side"}
+    unknown=set(payload)-allowed
+    if unknown:raise ValueError(f"Unsupported combo-order fields: {', '.join(sorted(unknown))}")
+    legs=payload.get("legs")
+    if not isinstance(legs,list) or not 2<=len(legs)<=4:raise ValueError("legs must contain 2 to 4 legs")
+    for leg in legs:
+        if not isinstance(leg,dict) or int(leg.get("conid") or 0)<=0:raise ValueError("Each leg needs a positive conid")
+        if str(leg.get("side") or "").upper() not in {"BUY","SELL"}:raise ValueError("Each leg side must be BUY or SELL")
+        if int(leg.get("ratio") or 1)<=0:raise ValueError("Leg ratio must be positive")
+    quantity=Decimal(str(payload.get("quantity")))
+    if not quantity.is_finite() or quantity<=0 or quantity!=quantity.to_integral_value():raise ValueError("quantity must be a positive whole number")
+    order_type=str(payload.get("order_type") or "LMT").upper()
+    if order_type not in {"LMT","MKT"}:raise ValueError("Combo order_type must be LMT or MKT")
+    if order_type=="LMT":
+        price=Decimal(str(payload.get("limit_price")))
+        if not price.is_finite():raise ValueError("LMT combo requires a finite limit_price (negative = credit)")
+    elif payload.get("limit_price") not in (None,""):raise ValueError("MKT does not accept limit_price")
+    if not str(payload.get("symbol") or "").strip():raise ValueError("symbol (underlying) is required")
+    return {**payload,"order_type":order_type,"action":str(payload.get("action") or "BUY").upper(),
+        "time_in_force":str(payload.get("time_in_force") or "DAY").upper(),"quantity":str(quantity),
+        "legs":[{"conid":int(leg["conid"]),"side":str(leg["side"]).upper(),"ratio":int(leg.get("ratio") or 1)} for leg in legs]}
+@csrf_exempt
+@protected
+def combo_orders(request):
+    invalid=_method(request,"POST")
+    if invalid:return invalid
+    payload=_payload(request)
+    missing=[field for field in ("internal_id","account","legs","quantity") if payload.get(field) in (None,"")]
+    if missing:raise ValueError(f"Missing fields: {', '.join(missing)}")
+    return _queued(request,"PLACE_COMBO_ORDER",_combo_payload(payload))
+@csrf_exempt
+@protected
+def what_if(request):
+    """Margin preview through IBKR whatIfOrder for a combo (legs) or one exact contract (conid, side). Places nothing."""
+    invalid=_method(request,"POST")
+    if invalid:return invalid
+    payload=_payload(request)
+    if payload.get("legs"):
+        normalized=_combo_payload({**payload,"internal_id":payload.get("internal_id") or "what-if"})
+    else:
+        if int(payload.get("conid") or 0)<=0:raise ValueError("conid or legs is required")
+        if str(payload.get("side") or "").upper() not in {"BUY","SELL"}:raise ValueError("side must be BUY or SELL")
+        normalized={**payload,"side":str(payload["side"]).upper(),"order_type":str(payload.get("order_type") or "LMT").upper()}
+    return _queued(request,"WHAT_IF_ORDER",normalized)
 @csrf_exempt
 @protected
 def cancel(request,internal_id):
@@ -377,8 +425,10 @@ def option_quotes(request):
     for contract in contracts:
         if not isinstance(contract, dict):
             raise ValueError("Each contract must be an object")
-        if contract.get("asset_class") not in {"OPT", "IND", "STK"}:
-            raise ValueError("Only option, index and stock quotes are supported")
+        if contract.get("asset_class") not in {"OPT", "IND", "STK", "FUT"}:
+            raise ValueError("Only option, index, future and stock quotes are supported")
+        if contract.get("asset_class") == "FUT" and not contract.get("conid"):
+            raise ValueError("A future quote requires its exact conid")
         if not contract.get("conid") and not all(contract.get(key) for key in ("symbol", "expiration", "strike", "right", "multiplier", "trading_class", "exchange", "currency")):
             raise ValueError("An exact conid or complete option identity is required")
     return _queued(request, "OPTION_QUOTES", {"mode": mode, "contracts": contracts})

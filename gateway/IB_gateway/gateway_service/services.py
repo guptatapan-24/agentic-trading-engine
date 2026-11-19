@@ -17,7 +17,7 @@ from .models import (
 )
 
 
-ORDER_COMMANDS = {"PLACE_ORDER", "PLACE_OPTION_ORDER", "MODIFY_ORDER", "CANCEL_ORDER"}
+ORDER_COMMANDS = {"PLACE_ORDER", "PLACE_OPTION_ORDER", "PLACE_COMBO_ORDER", "MODIFY_ORDER", "CANCEL_ORDER"}
 
 # The single broker worker runs one command at a time. With several strategies
 # a full option chain (up to ~30s) used to sit in front of an exit order simply
@@ -26,7 +26,7 @@ ORDER_COMMANDS = {"PLACE_ORDER", "PLACE_OPTION_ORDER", "MODIFY_ORDER", "CANCEL_O
 # everything else (subscriptions, history, search, refresh). FIFO inside a
 # tier, so legs of one structure keep the order the Backend sent them in.
 URGENT_COMMANDS = ORDER_COMMANDS | {"KILL_SWITCH"}
-DECISION_DATA_COMMANDS = {"OPTION_QUOTES", "OPTION_CHAIN", "QUALIFY"}
+DECISION_DATA_COMMANDS = {"OPTION_QUOTES", "OPTION_CHAIN", "QUALIFY", "WHAT_IF_ORDER"}
 CLAIM_TIER = Case(
     When(command_type__in=sorted(URGENT_COMMANDS), then=Value(0)),
     When(command_type__in=sorted(DECISION_DATA_COMMANDS), then=Value(1)),
@@ -333,7 +333,7 @@ def recover_expired_commands(adapter, *, now=None):
             continue
         result = None
         reference = GatewayOrderReference.objects.filter(internal_id=command.payload.get("internal_id")).first()
-        if command.command_type in {"PLACE_ORDER","PLACE_OPTION_ORDER"} and reference and (reference.broker_order_id or reference.permanent_id):
+        if command.command_type in {"PLACE_ORDER","PLACE_OPTION_ORDER","PLACE_COMBO_ORDER"} and reference and (reference.broker_order_id or reference.permanent_id):
             result = {
                 **command.payload,
                 "broker_order_id": reference.broker_order_id,
@@ -342,7 +342,7 @@ def recover_expired_commands(adapter, *, now=None):
             }
         else:
             broker_order = _find_broker_order(adapter, command.payload.get("internal_id"))
-            if command.command_type in {"PLACE_ORDER","PLACE_OPTION_ORDER"} and broker_order:
+            if command.command_type in {"PLACE_ORDER","PLACE_OPTION_ORDER","PLACE_COMBO_ORDER"} and broker_order:
                 result = broker_order
             elif command.command_type == "MODIFY_ORDER" and broker_order and _same_requested_values(command, broker_order):
                 result = broker_order
@@ -401,6 +401,14 @@ def process_command(command, adapter):
         result = adapter.place_order(command.payload)
     elif command.command_type == "PLACE_OPTION_ORDER":
         result = adapter.place_option_order(command.payload)
+    elif command.command_type == "PLACE_COMBO_ORDER":
+        if not hasattr(adapter, "place_combo_order"):
+            raise ValueError("This broker adapter does not support combo orders")
+        result = adapter.place_combo_order(command.payload)
+    elif command.command_type == "WHAT_IF_ORDER":
+        if not hasattr(adapter, "what_if_order"):
+            raise ValueError("This broker adapter does not support what-if orders")
+        result = adapter.what_if_order(command.payload)
     elif command.command_type == "MODIFY_ORDER":
         result = adapter.modify_order(command.payload)
     elif command.command_type == "CANCEL_ORDER":

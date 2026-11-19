@@ -46,6 +46,9 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
             return Contract(conId=int(payload["conid"]), exchange=payload.get("exchange", ""), currency=payload.get("currency", ""))
         asset = payload.get("asset_class", "STK")
         if asset == "CASH": return Forex(payload["symbol"], exchange=payload.get("exchange", "IDEALPRO"))
+        if asset == "CONTFUT":
+            from ib_async import ContFuture
+            return ContFuture(payload["symbol"], payload.get("exchange", ""), currency=payload.get("currency", "USD"))
         if asset == "FUT": return Future(payload["symbol"], payload.get("expiry", ""), exchange=payload["exchange"], currency=payload.get("currency", "USD"))
         if asset == "IND": return Index(payload["symbol"], payload.get("exchange", "SMART"), payload.get("currency", "USD"))
         if asset == "OPT":
@@ -70,7 +73,8 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
             "underlying_conid":getattr(details,"underConId",None) if details else None,
             "min_tick":number(getattr(details,"minTick",None), positive=True),
             "min_size":number(getattr(details,"minSize",None), positive=True),
-            "size_increment":number(getattr(details,"sizeIncrement",None), positive=True)}
+            "size_increment":number(getattr(details,"sizeIncrement",None), positive=True),
+            "trading_hours":getattr(details,"tradingHours","") or "","time_zone":getattr(details,"timeZoneId","") or ""}
     @staticmethod
     def _search_rank(contract, query):
         symbol = str(getattr(contract, "symbol", "") or "").upper()
@@ -147,7 +151,7 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
         qualified=self.ib.qualifyContracts(self._contract(payload))
         if not qualified:raise RuntimeError("Selected exact IBKR contract could not be qualified for historical data")
         contract=qualified[0]
-        if int(contract.conId) != int(payload["conid"]):
+        if str(payload.get("asset_class") or "").upper()!="CONTFUT" and int(contract.conId) != int(payload["conid"]):
             raise RuntimeError("IBKR returned a different contract identity")
         rows=self.ib.reqHistoricalData(
             contract,
@@ -365,6 +369,46 @@ class IBAsyncBrokerAdapter(OptionQuotesMixin, BrokerAdapter):
             raise RuntimeError("IBKR qualified option identity does not match the operator-selected contract")
         self.contracts[str(payload["conid"])]=contract
         return self.place_order(payload)
+    def _combo(self, payload):
+        """One BAG contract and order for a multi-leg structure (Strategy Engine). Leg actions and ratios are explicit;
+        a negative LMT price on a BUY combo is a credit received (IBKR convention)."""
+        from ib_async import ComboLeg, Contract, LimitOrder, MarketOrder
+        legs=[ComboLeg(conId=int(leg["conid"]),ratio=int(leg.get("ratio") or 1),action=str(leg["side"]).upper(),
+            exchange=payload.get("exchange","")) for leg in payload["legs"]]
+        contract=Contract(symbol=payload["symbol"],secType="BAG",currency=payload.get("currency",""),
+            exchange=payload.get("exchange",""),comboLegs=legs)
+        qty=float(payload["quantity"]);action=str(payload.get("action") or "BUY").upper()
+        order=(MarketOrder(action,qty,tif=payload.get("time_in_force","DAY")) if payload.get("order_type")=="MKT"
+            else LimitOrder(action,qty,float(payload["limit_price"]),tif=payload.get("time_in_force","DAY")))
+        return contract,order
+    def place_combo_order(self,payload):
+        contract,order=self._combo(payload)
+        order.orderRef=payload["internal_id"]
+        if payload.get("account"):order.account=payload["account"]
+        trade=self.ib.placeOrder(contract,order);self.trades[payload["internal_id"]]=trade
+        return {"internal_id":payload["internal_id"],"broker_order_id":str(trade.order.orderId),
+            "permanent_id":str(trade.order.permId or ""),"status":trade.orderStatus.status}
+    def what_if_order(self,payload):
+        """IBKR what-if margin for a combo or a single exact contract. Nothing is placed."""
+        from ib_async import Contract
+        if payload.get("legs"):
+            contract,order=self._combo(payload)
+        else:
+            contract=Contract(conId=int(payload["conid"]),exchange=payload.get("exchange",""),currency=payload.get("currency",""))
+            self.ib.qualifyContracts(contract)
+            order=self._order(payload)
+        if payload.get("account"):order.account=payload["account"]
+        state=self.ib.whatIfOrder(contract,order)
+        def num(x):
+            try:
+                v=float(x)
+            except (TypeError,ValueError):
+                return None
+            return None if not math.isfinite(v) or abs(v)>1e300 else v
+        return {"init_margin_change":num(getattr(state,"initMarginChange",None)),
+            "maint_margin_change":num(getattr(state,"maintMarginChange",None)),
+            "equity_with_loan_after":num(getattr(state,"equityWithLoanAfter",None)),
+            "commission":num(getattr(state,"commission",None)),"warning":getattr(state,"warningText","") or ""}
     def _find_trade(self, internal_id):
         trade = self.trades.get(internal_id)
         if trade: return trade

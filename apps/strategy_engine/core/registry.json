@@ -1,0 +1,1214 @@
+{
+ "_comment": "Rule registry for the Strategy Selection board. Every value carries its source and status. status: EXISTING_CONFIG (current FinFlock configuration or documented engine gate), PROPOSAL_FIXED (value stated in the proposal), PROPOSED_TEST_VALUE (proposal gives a test range; default is not validated), IMPLEMENTATION_DEFAULT (needed to run; not specified anywhere; must be confirmed), UNDEFINED (proposal names the rule but gives no value: evaluated as NOT_CONFIGURED and never counted as a pass). phase: roadmap phase in the Improvement Plan (Section 11). A rule is ENFORCED when phase <= rollout_stage (and stage < retire_at_stage if set); otherwise it runs in SHADOW.",
+ "version": "ffe-config-2.0.0",
+ "rollout_stage_default": 1,
+ "run_mode_default": "SHADOW",
+ "lot_size": {
+  "value": 65,
+  "status": "EXISTING_CONFIG",
+  "source": "Project Overview: NIFTY lot 65 from Jan 2026 series"
+ },
+ "strike_step": {
+  "value": 50,
+  "status": "IMPLEMENTATION_DEFAULT",
+  "source": "NIFTY weekly strike interval near ATM; confirm per expiry from option master"
+ },
+ "risk_free_rate": {
+  "value": 0.068,
+  "status": "EXISTING_CONFIG",
+  "source": "rps_pop_risk_free_rate"
+ },
+ "dividend_yield": {
+  "value": 0.012,
+  "status": "EXISTING_CONFIG",
+  "source": "rps_pop_dividend_yield"
+ },
+ "breach_simulation_paths": {
+  "value": 10000,
+  "status": "EXISTING_CONFIG",
+  "source": "rps_breach_simulation_paths"
+ },
+ "breach_steps_per_trading_day": {
+  "value": 75,
+  "status": "IMPLEMENTATION_DEFAULT",
+  "source": "One step per 5-minute bar (strategy timeframe); confirm against engine estimator"
+ },
+ "random_seed": {
+  "value": 20261115,
+  "status": "IMPLEMENTATION_DEFAULT",
+  "source": "Fixed seed so breach estimates are reproducible in audit"
+ },
+ "breach_measure": {
+  "value": "touch",
+  "options": [
+   "touch",
+   "itm_expiry"
+  ],
+  "status": "PROPOSED_TEST_VALUE",
+  "source": "Improvement Plan s2/s7: breach probably a path (touch) measure; definition must be fixed in code and UI (gap G1)"
+ },
+ "data": {
+  "max_quote_age_seconds": {
+   "value": 300,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Proposal requires fresh executable quotes (s8 step 5, s10) but gives no age limit; set to one 5-minute bar; confirm (gap G2)",
+   "phase": 0
+  },
+  "max_spot_age_seconds": {
+   "value": 300,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "As above (gap G2)",
+   "phase": 0
+  },
+  "require_anchor_previous_session": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s1 decision 2 / s3: no entry on a stale daily anchor; anchor = previous close",
+   "phase": 0
+  },
+  "require_atr_previous_session": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s3: band AND ATR were one session stale; s10 freshness stamps on daily anchors",
+   "phase": 0
+  },
+  "require_event_calendar": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s7: regime adds a scheduled-event calendar input",
+   "phase": 2
+  },
+  "max_bid_ask_pct_of_mid": {
+   "value": 0.04,
+   "test_values": [
+    0.03,
+    0.04,
+    0.05
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s8 step 5 bid-ask per leg <= limit; earlier audit test range 3-5% of mid; default = midpoint",
+   "phase": 3
+  },
+  "quote_universe_dense_pct": {
+   "value": 0.04,
+   "unit": "fraction of spot",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Terminal integration (Q4): every listed strike within this distance of spot is quoted"
+  },
+  "quote_universe_outer_pct": {
+   "value": 0.07,
+   "unit": "fraction of spot",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Terminal integration (Q4): beyond the dense band only 100-point strikes are quoted, out to this distance"
+  },
+  "quote_universe_expiries": {
+   "value": 3,
+   "unit": "expiries",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Terminal integration (Q4): first N listed expiries are quoted (reference: 4)"
+  }
+ },
+ "state": {
+  "block_when_pending": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s6 hard constraint: no entry while an order is pending; s10 state machine",
+   "phase": 0
+  },
+  "require_monitoring_active": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s6 hard constraint: monitoring active",
+   "phase": 0
+  },
+  "max_positions_per_family": {
+   "value": 1,
+   "status": "EXISTING_CONFIG",
+   "source": "Tested optimiser setting: max 1 position per strategy family",
+   "phase": 0
+  },
+  "max_concurrent_positions": {
+   "value": 3,
+   "status": "EXISTING_CONFIG",
+   "source": "Tested configuration: max concurrent positions 3",
+   "phase": 0
+  },
+  "loss_exit_cooldown_minutes": {
+   "value": 60,
+   "test_values": [
+    30,
+    60
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s3 cooldown after a loss exit; earlier audit test 30/60 min; default = more conservative; roadmap phase not stated (assigned 2, gap G9)",
+   "phase": 2
+  }
+ },
+ "regime": {
+  "decision_times": {
+   "value": [
+    "09:45",
+    "11:30",
+    "13:30"
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s7: fixed decision times, 'for example 09:45, 11:30 and 13:30'",
+   "phase": 2
+  },
+  "shock_range_atr": {
+   "value": 1.5,
+   "status": "PROPOSAL_FIXED",
+   "source": "s7 Q1: gap or day range > ~1.5 ATR",
+   "phase": 2
+  },
+  "iv_jump_threshold": {
+   "value": null,
+   "status": "UNDEFINED",
+   "source": "s7 Q1 names 'IV jump' without a threshold (gap G3)",
+   "phase": 2
+  },
+  "iv_rv_min_ratio": {
+   "value": null,
+   "status": "UNDEFINED",
+   "source": "s7 Q2 names IV vs realised vol without a threshold (gap G4)",
+   "phase": 2
+  },
+  "trend_threshold_atr_2s": {
+   "value": 1.25,
+   "test_values": [
+    1.0,
+    1.25,
+    1.5
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s7 Q3: e.g. 1.0-1.5 ATR over 2 sessions; default = midpoint",
+   "phase": 2
+  },
+  "regime_whitelist": {
+   "value": {
+    "UP_TREND": [
+     "PUT_CREDIT_SPREAD"
+    ],
+    "DOWN_TREND": [
+     "CALL_CREDIT_SPREAD"
+    ],
+    "RANGE": [
+     "IRON_CONDOR"
+    ],
+    "EXPANSION": [],
+    "LOW_PREMIUM": []
+   },
+   "status": "PROPOSAL_FIXED",
+   "source": "s7 Figure 3",
+   "phase": 2
+  },
+  "range_spread_fallback": {
+   "value": "AWAITING_CONFIRMATION",
+   "status": "UNDEFINED",
+   "source": "s7: in RANGE, 'either spread if one side's premium is inadequate' - adequacy threshold not defined (gap G5)",
+   "phase": 2
+  }
+ },
+ "strikes": {
+  "method_existing": {
+   "value": "target_delta",
+   "status": "EXISTING_CONFIG",
+   "source": "target_delta -0.20, strike_width 100",
+   "phase": 0,
+   "retire_at_stage": 3
+  },
+  "target_delta_abs": {
+   "value": 0.2,
+   "status": "EXISTING_CONFIG",
+   "source": "target_delta -0.20 (applied as |0.20| per side)"
+  },
+  "existing_width": {
+   "value": 100,
+   "status": "EXISTING_CONFIG",
+   "source": "strike_width 100"
+  },
+  "existing_strike_count": {
+   "value": 21,
+   "status": "EXISTING_CONFIG",
+   "source": "option_strike_count 21 (+/-10 around ATM)"
+  },
+  "method_proposed": {
+   "value": "horizon_scaled",
+   "status": "PROPOSAL_FIXED",
+   "source": "s8 Figure 4: short strike = farther of k x ATR x sqrt(trading DTE) and target delta",
+   "phase": 3
+  },
+  "k_multiplier": {
+   "value": 1.0,
+   "test_values": [
+    0.75,
+    1.0,
+    1.25
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s8: k tested 0.75-1.25",
+   "phase": 3
+  },
+  "width_candidates": {
+   "value": [
+    100,
+    150,
+    200
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s8 step 3: width from candidate set 100/150/200",
+   "phase": 3
+  },
+  "ic_target_delta_abs": {
+   "value": 0.2,
+   "test_values": [
+    0.15,
+    0.2
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "Earlier audit IC test: per-side targets +/-0.15/0.20",
+   "phase": 3
+  },
+  "universe_mode_proposed": {
+   "value": "scale_with_dte",
+   "status": "PROPOSAL_FIXED",
+   "source": "s8: universe should widen with DTE so the strike is never forced by the window edge; implemented as: universe must contain short strike + widest wing (derived rule, gap G6)",
+   "phase": 3
+  },
+  "oi_wall_rule": {
+   "value": null,
+   "status": "UNDEFINED",
+   "source": "s8 step 2 'beyond OI wall if near' - 'near' not defined (gap G7); OI wall displayed only",
+   "phase": 3
+  }
+ },
+ "dte": {
+  "existing_min_dte": {
+   "value": 1,
+   "status": "EXISTING_CONFIG",
+   "source": "entry_min_dte 1",
+   "phase": 0,
+   "retire_at_stage": 2
+  },
+  "existing_max_dte": {
+   "value": 45,
+   "status": "EXISTING_CONFIG",
+   "source": "entry_max_dte 45",
+   "phase": 0,
+   "retire_at_stage": 3
+  },
+  "spread_min_dte": {
+   "value": 2,
+   "test_values": [
+    2,
+    3
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9: credit spreads min DTE test 2-3 trading days",
+   "phase": 2
+  },
+  "ic_min_dte": {
+   "value": 3,
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9: iron condor test 3+ trading days",
+   "phase": 2
+  },
+  "max_dte_cap": {
+   "value": 12,
+   "test_values": [
+    10,
+    12,
+    14
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "Earlier audit: cap DTE at 10-14 or scale strike count; default = midpoint",
+   "phase": 3
+  }
+ },
+ "probability": {
+  "spread_max_short_side_breach": {
+   "value": 0.5,
+   "status": "EXISTING_CONFIG",
+   "source": "rps_max_upper/lower_breach_probability 0.50 (base)",
+   "phase": 0
+  },
+  "ic_existing_per_side_breach": {
+   "value": 0.8,
+   "status": "EXISTING_CONFIG",
+   "source": "IRON_CONDOR override 0.80 / 0.80",
+   "phase": 0,
+   "retire_at_stage": 2
+  },
+  "ic_existing_two_sided_fallback": {
+   "value": "tighter_one_sided",
+   "status": "EXISTING_CONFIG",
+   "source": "rps_max_two_sided_breach_probability null -> tighter of the one-sided caps",
+   "phase": 0,
+   "retire_at_stage": 2
+  },
+  "ic_per_side_breach": {
+   "value": 0.5,
+   "test_values": [
+    0.4,
+    0.45,
+    0.5,
+    0.55
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9 / earlier audit: return per side to 0.40-0.55 (touch basis)",
+   "phase": 2
+  },
+  "ic_two_sided_breach_touch": {
+   "value": 0.75,
+   "test_values": [
+    0.7,
+    0.75,
+    0.8
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9: explicit two-sided cap, test 0.70/0.75/0.80 on touch",
+   "phase": 2
+  },
+  "ic_two_sided_breach_itm": {
+   "value": 0.4,
+   "test_values": [
+    0.35,
+    0.4,
+    0.45
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9: or 0.35-0.45 on ITM-at-expiry",
+   "phase": 2
+  },
+  "spread_min_pop": {
+   "value": 0.55,
+   "status": "EXISTING_CONFIG",
+   "source": "Engine TQS minimum POP: credit spread 55% (s9 'structure floor read together with EV')",
+   "phase": 2
+  },
+  "ic_min_pop": {
+   "value": 0.45,
+   "status": "EXISTING_CONFIG",
+   "source": "Engine TQS minimum POP: iron condor 45%",
+   "phase": 2
+  },
+  "volatility_source": {
+   "value": "atm_iv_flat",
+   "options": [
+    "atm_iv_flat",
+    "realised_vol"
+   ],
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Proposal does not specify the distribution behind POP/EV/breach (gap G8). atm_iv_flat = ATM IV of the expiry (conservative: no volatility premium); realised_vol = snapshot realised volatility (assumes the IV-RV premium is earned). Lognormal, drift r-q in both. (unchanged from the deployed board)"
+  }
+ },
+ "quality": {
+  "spread_tqs_floor": {
+   "value": 45,
+   "test_values": [
+    40,
+    45,
+    50
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9: hard TQS floor once validated (test 40-50); stays SHADOW until tqs_validated",
+   "phase": 2
+  },
+  "tqs_validated": {
+   "value": false,
+   "status": "PROPOSAL_FIXED",
+   "source": "s9/s11 1a: TQS becomes a gate only once shown predictive"
+  },
+  "ic_tqs_floor_is_profile_floor": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "s9: IC never admitted below the profile floor",
+   "phase": 2
+  }
+ },
+ "economics": {
+  "cost_model": {
+   "value": "per_leg_statutory",
+   "options": [
+    "per_leg_statutory",
+    "observed_flat"
+   ],
+   "status": "PROPOSAL_FIXED",
+   "source": "s9 Strategy 5: replace round_trip_cost_per_lot with a per-leg model"
+  },
+  "brokerage_per_order": {
+   "value": 20.0,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Assumed flat broker charge per order; confirm with broker schedule (gap G10)"
+  },
+  "stt_sell_premium_rate": {
+   "value": 0.0015,
+   "status": "EXISTING_CONFIG",
+   "source": "Project Overview: STT 0.15% on sold option premium from 1 Apr 2026"
+  },
+  "exchange_txn_rate": {
+   "value": 0.0003503,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "NSE options transaction charge on premium; confirm current rate (gap G10)"
+  },
+  "sebi_fee_rate": {
+   "value": 1e-06,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "SEBI fee Rs 10 per crore; confirm (gap G10)"
+  },
+  "stamp_duty_buy_rate": {
+   "value": 3e-05,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Stamp duty 0.003% on buy side; confirm (gap G10)"
+  },
+  "gst_rate": {
+   "value": 0.18,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "GST on brokerage + exchange + SEBI; confirm (gap G10)"
+  },
+  "observed_cost_per_fill": {
+   "value": 38.42,
+   "status": "EXISTING_CONFIG",
+   "source": "Observed average commission per fill, Test Instance, 14 Nov snapshot"
+  },
+  "include_exit_costs": {
+   "value": true,
+   "status": "PROPOSAL_FIXED",
+   "source": "Round-trip cost used throughout the proposal"
+  },
+  "net_ev_min_inr": {
+   "value": 0,
+   "test_values": [
+    0,
+    50,
+    100
+   ],
+   "status": "PROPOSAL_FIXED",
+   "source": "s1 decision 2 / s9: net EV after real cost >= 0 (test small positive margins)",
+   "phase": 1
+  },
+  "ic_existing_min_net_pnl": {
+   "value": -1000,
+   "status": "EXISTING_CONFIG",
+   "source": "IRON_CONDOR override rps_tqs_min_net_pnl -1000; superseded by net_ev_min_inr from stage 1",
+   "phase": 0,
+   "retire_at_stage": 1
+  },
+  "nlv_inr": {
+   "value": null,
+   "status": "EXISTING_CONFIG",
+   "source": "Set at runtime to min(IBKR NetLiquidation, capital.policy_capital_inr). No default: without IBKR the budget is unavailable"
+  },
+  "max_loss_pct_nlv": {
+   "value": 0.06,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: per-position max loss <= 6% of NLV (s6 hard constraint 'maximum loss per position')",
+   "phase": 1
+  },
+  "spread_min_credit_to_width": {
+   "value": 0.08,
+   "status": "EXISTING_CONFIG",
+   "source": "Engine TQS gate 'credit at least 8% of wing width'; proposal flags as permissive, no spread-specific replacement given (gap G11)",
+   "phase": 3
+  },
+  "ic_min_credit_to_width": {
+   "value": 0.25,
+   "test_values": [
+    0.2,
+    0.25,
+    0.3
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s11 IC-2: total credit >= 20/25/30% of wing width; default = midpoint",
+   "phase": 3
+  },
+  "min_credit_to_cost": {
+   "value": 2.0,
+   "status": "EXISTING_CONFIG",
+   "source": "Engine TQS gate 'cost at most 50% of credit' => credit / round-trip cost >= 2",
+   "phase": 3
+  },
+  "ic_min_side_credit_share": {
+   "value": null,
+   "status": "UNDEFINED",
+   "source": "s9: each side's credit >= a minimum share - share not defined (gap G12)",
+   "phase": 3
+  },
+  "min_net_ev_to_max_loss": {
+   "value": null,
+   "status": "UNDEFINED",
+   "source": "s9 Strategy 5 lists net EV / max loss as a floor without a value (gap G13); used for ranking",
+   "phase": 3
+  }
+ },
+ "profiles": {
+  "CONSERVATIVE": {
+   "rps_entry_floor": 41,
+   "rps_iv_score_threshold": 30,
+   "rps_tqs_threshold": 39
+  },
+  "NEUTRAL": {
+   "rps_entry_floor": 38,
+   "rps_iv_score_threshold": 25,
+   "rps_tqs_threshold": 37
+  },
+  "AGGRESSIVE": {
+   "rps_entry_floor": 35,
+   "rps_iv_score_threshold": 20,
+   "rps_tqs_threshold": 35
+  },
+  "_source": "risk_profile_presets.json (EXISTING_CONFIG). RPS floor is an existing gate retired at stage 2 (s7: RPS moves to a ranking input in RANGE)."
+ },
+ "exit_plan": {
+  "_comment": "Handed to position management with an approved candidate. Not executed by this board.",
+  "loss_limit_credit_multiple": {
+   "value": 2.0,
+   "test_values": [
+    1.5,
+    2.0,
+    2.5
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9 Figure 5 layer 2: spread value >= m x credit (test 1.5-2.5x)"
+  },
+  "profit_target_pct_max_profit": {
+   "value": 0.6,
+   "test_values": [
+    0.5,
+    0.6,
+    0.7
+   ],
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "s9 layer 5: test 50-70% of max profit"
+  },
+  "time_exit": {
+   "value": "close before final session when a short strike is within a buffer of spot",
+   "status": "PROPOSAL_FIXED",
+   "source": "s9 layer 4; buffer not defined (gap G14)"
+  },
+  "emergency_rule": {
+   "value": "no fresh quotes for N bars while short strike within X -> flatten at first fresh quote",
+   "status": "UNDEFINED",
+   "source": "s9 layer 1: N and X not defined (gap G15)"
+  },
+  "_note": "Credit structures exit through the terminal's existing exit gate (finflock_options ExitGate, desk decision 2026-11-19); the values below apply to debit and futures positions only where a strategy references them."
+ },
+ "market": {
+  "underlying_symbol": {
+   "value": "NIFTY50",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "IBKR symbol for the NIFTY 50 index on NSE; override with FINFLOCK_UNDERLYING if your IBKR contract search shows a different symbol"
+  },
+  "exchange": {
+   "value": "NSE",
+   "status": "EXISTING_CONFIG",
+   "source": "NIFTY options and futures trade on NSE"
+  },
+  "currency": {
+   "value": "INR",
+   "status": "EXISTING_CONFIG",
+   "source": "NSE contracts are INR-denominated"
+  },
+  "timezone": {
+   "value": "Asia/Kolkata",
+   "status": "EXISTING_CONFIG",
+   "source": "exchange_timezone Asia/Kolkata"
+  },
+  "session_open": {
+   "value": "09:15",
+   "status": "EXISTING_CONFIG",
+   "source": "session_open 09:15"
+  },
+  "session_close_before_2026_08_03": {
+   "value": "15:30",
+   "status": "EXISTING_CONFIG",
+   "source": "Strategy-to-Index Mapping s2.8: close 15:30 before 3 Aug 2026"
+  },
+  "session_close_from_2026_08_03": {
+   "value": "15:40",
+   "status": "EXISTING_CONFIG",
+   "source": "Strategy-to-Index Mapping s2.8: close moved to 15:40 from 3 Aug 2026"
+  },
+  "known_exchange_holidays": {
+   "value": [
+    "2026-11-10",
+    "2026-11-24"
+   ],
+   "status": "EXISTING_CONFIG",
+   "source": "Holidays confirmed in this project (10 Nov user-confirmed; 24 Nov in the mapping doc). Extend from the NSE circular; IBKR tradingHours overrides for the days it covers"
+  },
+  "daily_history": {
+   "value": "2 Y",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Enough daily bars for a 252-session volatility percentile and a 200-session trend filter"
+  },
+  "max_stale_daily_bar_sessions": {
+   "value": 1,
+   "status": "PROPOSAL_FIXED",
+   "source": "Improvement Plan: daily anchor must be the previous session"
+  }
+ },
+ "regime_engine": {
+  "adx_period": {
+   "value": 14,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Wilder's standard ADX period, same 14 as the existing daily_wilder_atr_period"
+  },
+  "adx_strong_trend": {
+   "value": 25,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Wilder's convention: ADX >= 25 indicates a trending market"
+  },
+  "adx_no_trend": {
+   "value": 18,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Below ~18-20 ADX the market is commonly read as non-trending; 18 leaves a 18-25 'weak trend' band"
+  },
+  "sma_fast": {
+   "value": 20,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "About one trading month"
+  },
+  "sma_slow": {
+   "value": 50,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "About one trading quarter"
+  },
+  "donchian_period": {
+   "value": 20,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "20-session channel, the classic breakout window"
+  },
+  "volatility_percentile_window": {
+   "value": 252,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "One year of sessions for the ATR% percentile"
+  },
+  "high_vol_percentile": {
+   "value": 0.8,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Top quintile of the last year = high-volatility state"
+  },
+  "low_vol_percentile": {
+   "value": 0.2,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Bottom quintile of the last year = low-volatility state"
+  },
+  "extreme_vol_percentile": {
+   "value": 0.9,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Top decile with expanding ATR: volatility dominates direction, regime = HIGH_VOLATILITY"
+  },
+  "bollinger_period": {
+   "value": 20,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Standard Bollinger window"
+  },
+  "squeeze_percentile": {
+   "value": 0.2,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Band width in its bottom quintile = compression (possible breakout set-up)"
+  },
+  "efficiency_ratio_period": {
+   "value": 10,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Kaufman efficiency ratio over two weeks: net move / path length"
+  },
+  "range_efficiency_max": {
+   "value": 0.3,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Below 0.30 most of the path cancels out: range-like"
+  },
+  "rsi_period": {
+   "value": 14,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Wilder's standard RSI period"
+  },
+  "min_history_sessions": {
+   "value": 60,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "50-session SMA plus a margin for ADX warm-up; fewer bars -> UNCERTAIN"
+  },
+  "confirmation_evaluations": {
+   "value": 2,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Hysteresis: a new regime must be seen on 2 consecutive evaluations before it replaces the confirmed one (avoids switching on noise)"
+  },
+  "min_confidence": {
+   "value": 0.55,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Below 55% agreement among evidence the engine reports UNCERTAIN rather than a label"
+  }
+ },
+ "capital": {
+  "policy_capital_inr": {
+   "value": 600000,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan / mapping doc Phase 1: Rs 6 lakh funding. Budgets use min(live IBKR NLV, this cap)"
+  },
+  "max_loss_pct_nlv": {
+   "value": 0.06,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: per-position max loss <= 6% of NLV"
+  },
+  "combined_max_loss_pct_nlv": {
+   "value": 0.2,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: combined max loss <= 20% of NLV"
+  },
+  "one_sided_max_loss_pct_nlv": {
+   "value": 0.18,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: one-sided max loss <= 18% of NLV"
+  },
+  "margin_use_max_pct_nlv": {
+   "value": 0.4,
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: margin <= 40% of NLV"
+  },
+  "max_positions": {
+   "value": 3,
+   "status": "EXISTING_CONFIG",
+   "source": "Phase 1 policy: at most three positions"
+  },
+  "lots_per_position": {
+   "value": 1,
+   "status": "EXISTING_CONFIG",
+   "source": "Phase 1 policy: one lot per position"
+  },
+  "defined_risk_only": {
+   "value": true,
+   "status": "EXISTING_CONFIG",
+   "source": "Phase 1 policy: defined-risk only. Open-risk candidates (futures, cash-secured put) are evaluated but rejected at the risk stage while this is true"
+  },
+  "close_expiring_by": {
+   "value": "15:00",
+   "status": "EXISTING_CONFIG",
+   "source": "Capital plan: expiring positions closed by 15:00 the session before expiry"
+  },
+  "daily_loss_limit_pct_nlv": {
+   "value": 0.03,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Stop new entries after a day losing half of one maximum-loss position (6% / 2). Confirm with risk"
+  }
+ },
+ "execution": {
+  "mode": {
+   "value": "DISABLED",
+   "options": [
+    "DISABLED",
+    "PAPER",
+    "LIVE"
+   ],
+   "status": "PROPOSAL_FIXED",
+   "source": "Paper before live. Set FINFLOCK_EXECUTION_MODE; LIVE also needs FINFLOCK_ALLOW_LIVE and a recorded paper lifecycle verification"
+  },
+  "entry_cycle_minutes": {
+   "value": 5,
+   "status": "EXISTING_CONFIG",
+   "source": "Strategy timeframe 5m"
+  },
+  "monitor_seconds": {
+   "value": 60,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Open positions re-checked every minute between 5-minute evaluations"
+  },
+  "max_new_entries_per_cycle": {
+   "value": 1,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "One new position per cycle so risk and margin are re-read from IBKR before the next one"
+  },
+  "order_timeout_seconds": {
+   "value": 60,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Unfilled limit orders are cancelled after one minute and re-evaluated on fresh quotes rather than chased"
+  },
+  "limit_price_basis": {
+   "value": "natural",
+   "options": [
+    "natural"
+   ],
+   "status": "PROPOSAL_FIXED",
+   "source": "Limit at the executable (bid/ask) price used for net EV, so the order cannot fill worse than the evaluated economics"
+  },
+  "max_quote_age_at_submit_seconds": {
+   "value": 15,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Quotes are re-read immediately before submission; anything older than 15 s is refused"
+  },
+  "max_spread_pct_at_submit": {
+   "value": 0.05,
+   "status": "PROPOSED_TEST_VALUE",
+   "source": "Upper end of the 3-5% per-leg bid-ask test range"
+  },
+  "entry_window_end": {
+   "value": "14:30",
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "No new option entries in the last hour; leaves time to manage before the close"
+  },
+  "exit_order_type": {
+   "value": "MKT",
+   "unit": "",
+   "status": "EXISTING_CONFIG",
+   "source": "Live engine exit routine: portfolio order policy default MKT (Q16, desk decision 2026-11-19)"
+  }
+ },
+ "futures_costs": {
+  "stt_sell_rate": {
+   "value": 0.0005,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "STT on futures sell side 0.05% (Budget 2026 rate as understood). Confirm"
+  },
+  "exchange_txn_rate": {
+   "value": 1.73e-05,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "NSE futures transaction charge 0.00173% as understood. Confirm"
+  },
+  "stamp_buy_rate": {
+   "value": 2e-05,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Stamp duty 0.002% on futures buys as understood. Confirm"
+  }
+ },
+ "equity_costs": {
+  "stt_rate": {
+   "value": 0.001,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Delivery equity STT 0.1% both sides as understood. Confirm"
+  },
+  "exchange_txn_rate": {
+   "value": 2.97e-05,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "NSE cash transaction charge as understood. Confirm"
+  },
+  "stamp_buy_rate": {
+   "value": 0.00015,
+   "status": "IMPLEMENTATION_DEFAULT",
+   "source": "Stamp duty 0.015% on delivery buys as understood. Confirm"
+  }
+ },
+ "strategy_profiles": {
+  "rps_auto_selector": {
+   "value": "AGGRESSIVE",
+   "status": "EXISTING_CONFIG",
+   "source": "Test Instance (RPS Options Auto Selector) runs AGGRESSIVE"
+  },
+  "put_credit_spread": {
+   "value": "AGGRESSIVE",
+   "status": "EXISTING_CONFIG",
+   "source": "Credit spreads ran on the Test Instance (AGGRESSIVE)"
+  },
+  "call_credit_spread": {
+   "value": "AGGRESSIVE",
+   "status": "EXISTING_CONFIG",
+   "source": "As above"
+  },
+  "iron_condor": {
+   "value": "CONSERVATIVE",
+   "status": "EXISTING_CONFIG",
+   "source": "Iron Condor Test runs CONSERVATIVE"
+  }
+ },
+ "strategies": {
+  "delta_put_credit_spread": {
+   "short_delta": {
+    "value": 0.3,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Short put chosen by live IBKR delta; 0.30 is the common delta-spread convention and keeps it distinct from the 0.20 fixed-delta spread"
+   },
+   "short_delta_tolerance": {
+    "value": 0.05,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Accept a short strike only if its delta is within +/-0.05 of target; otherwise no trade"
+   },
+   "long_delta": {
+    "value": 0.1,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Long wing chosen by delta too (width follows volatility instead of a fixed 100 points)"
+   },
+   "min_credit_to_width": {
+    "value": 0.2,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Lower bound of the proposal's 20-30% credit test range"
+   },
+   "min_pop": {
+    "value": 0.55,
+    "status": "EXISTING_CONFIG",
+    "source": "Engine minimum POP for credit spreads"
+   }
+  },
+  "iron_butterfly": {
+   "wing_multiple_of_expected_move": {
+    "value": 1.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Wings one expected move from the ATM centre: protection where the market can typically reach"
+   },
+   "min_wing": {
+    "value": 100,
+    "status": "EXISTING_CONFIG",
+    "source": "Existing minimum width (strike_width 100)"
+   },
+   "min_credit_to_width": {
+    "value": 0.35,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "ATM butterflies collect a large share of the wing; below 35% the reward is under about half the risk"
+   },
+   "min_pop": {
+    "value": 0.1,
+    "status": "EXISTING_CONFIG",
+    "source": "Engine TQS minimum POP for iron butterflies (10%)"
+   },
+   "profit_target_pct": {
+    "value": 0.25,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Butterflies earn slowly and swing fast; 25% of max profit is the usual early-capture point"
+   },
+   "loss_limit_pct_max_loss": {
+    "value": 0.5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Close if half the maximum loss is reached"
+   }
+  },
+  "calendar_call": {
+   "min_front_back_iv_ratio": {
+    "value": 1.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Sell the front only when it is at least as rich as the back month; otherwise the term structure works against the trade"
+   },
+   "min_pop": {
+    "value": 0.35,
+    "status": "EXISTING_CONFIG",
+    "source": "Engine TQS minimum POP for calendars (35%)"
+   },
+   "profit_target_pct_debit": {
+    "value": 0.3,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Calendars peak near the front expiry; take 30% of the debit as profit"
+   },
+   "loss_limit_pct_debit": {
+    "value": 0.5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Close if half the debit is lost"
+   },
+   "min_front_dte": {
+    "value": 2,
+    "status": "PROPOSED_TEST_VALUE",
+    "source": "Spread minimum DTE (2-3)"
+   }
+  },
+  "long_atm_straddle": {
+   "max_iv_to_rv": {
+    "value": 1.1,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Only buy movement when options are not rich: ATM IV at most 10% above realised volatility"
+   },
+   "min_dte": {
+    "value": 3,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Avoid buying options in their final days, where time decay is fastest"
+   },
+   "max_dte": {
+    "value": 12,
+    "status": "PROPOSED_TEST_VALUE",
+    "source": "Proposal max DTE cap (10-14)"
+   },
+   "profit_target_pct_debit": {
+    "value": 0.5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Take profit when the straddle is worth 1.5x what was paid"
+   },
+   "loss_limit_pct_debit": {
+    "value": 0.4,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Close if 40% of the premium is lost (move did not come)"
+   },
+   "exit_sessions_before_expiry": {
+    "value": 2,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Exit two sessions before expiry, before time decay accelerates"
+   }
+  },
+  "cash_secured_put": {
+   "short_delta": {
+    "value": 0.2,
+    "status": "EXISTING_CONFIG",
+    "source": "target_delta -0.20"
+   },
+   "min_pop": {
+    "value": 0.55,
+    "status": "EXISTING_CONFIG",
+    "source": "Engine minimum POP for short premium (credit spread floor)"
+   },
+   "profit_target_pct": {
+    "value": 0.6,
+    "status": "PROPOSED_TEST_VALUE",
+    "source": "Proposal profit target 50-70%"
+   },
+   "loss_limit_credit_multiple": {
+    "value": 2.0,
+    "status": "PROPOSED_TEST_VALUE",
+    "source": "Proposal loss limit 1.5-2.5x credit"
+   }
+  },
+  "donchian_breakout": {
+   "entry_period": {
+    "value": 20,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Classic 20-session breakout channel"
+   },
+   "exit_period": {
+    "value": 10,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Exit on a 10-session opposite channel (Turtle convention)"
+   },
+   "confirm_close_buffer_atr": {
+    "value": 0.25,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Close must clear the channel by a quarter ATR, filtering one-tick false breaks"
+   },
+   "stop_atr": {
+    "value": 2.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "2 ATR protective stop (Turtle 2N)"
+   },
+   "require_adx_rising": {
+    "value": true,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Breakouts with rising ADX are less likely to be false"
+   }
+  },
+  "sma_crossover": {
+   "fast": {
+    "value": 20,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "About one month"
+   },
+   "slow": {
+    "value": 50,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "About one quarter"
+   },
+   "trend_filter": {
+    "value": 200,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Trade only in the direction of the 200-session trend"
+   },
+   "confirm_bars": {
+    "value": 2,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Cross must hold for two closes (whipsaw control)"
+   },
+   "min_separation_atr": {
+    "value": 0.25,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Averages must separate by a quarter ATR; tiny crosses are noise"
+   },
+   "cooldown_sessions": {
+    "value": 5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "No re-entry for a week after an exit"
+   },
+   "stop_atr": {
+    "value": 2.5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Wider stop for a slower trend system"
+   }
+  },
+  "rsi_mean_reversion": {
+   "period": {
+    "value": 14,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Wilder RSI(14)"
+   },
+   "oversold": {
+    "value": 30,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Standard RSI oversold level"
+   },
+   "overbought": {
+    "value": 70,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Standard RSI overbought level"
+   },
+   "trend_filter": {
+    "value": 200,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Buy dips only above the 200-session average, sell rallies only below it"
+   },
+   "exit_rsi": {
+    "value": 50,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Exit when RSI returns to neutral"
+   },
+   "time_stop_sessions": {
+    "value": 5,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "A reversion that has not happened in a week is not happening"
+   },
+   "stop_atr": {
+    "value": 2.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "2 ATR protective stop"
+   }
+  },
+  "vol_target_momentum": {
+   "lookback": {
+    "value": 126,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Six months of momentum (mapping doc: 6-12 months)"
+   },
+   "skip": {
+    "value": 21,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Skip the latest month (standard 12-1 style momentum)"
+   },
+   "target_vol": {
+    "value": 0.15,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "15% annualised volatility target"
+   },
+   "vol_window": {
+    "value": 20,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "One month of daily returns for the volatility estimate"
+   },
+   "max_leverage": {
+    "value": 1.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Exposure never above account capital"
+   },
+   "stop_atr": {
+    "value": 3.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Catastrophe stop for a slow trend position"
+   }
+  },
+  "fixed_weight_rebalance": {
+   "target_weights": {
+    "value": {},
+    "status": "UNDEFINED",
+    "source": "No target portfolio has been specified. Set {\"SYMBOL\": weight} (weights sum to 1, NSE cash symbols) to enable"
+   },
+   "drift_band": {
+    "value": 0.05,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Rebalance when any weight drifts 5 percentage points from target"
+   },
+   "min_trade_value_inr": {
+    "value": 10000,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Skip trades so small that fixed costs dominate"
+   },
+   "max_single_weight": {
+    "value": 0.4,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Concentration cap per holding"
+   },
+   "capital_fraction": {
+    "value": 1.0,
+    "status": "IMPLEMENTATION_DEFAULT",
+    "source": "Share of account value allocated to the rebalanced portfolio"
+   }
+  }
+ }
+}

@@ -440,6 +440,17 @@ class GatewayClient:
         self._require_session_purpose("command")
         return self.request("POST", "options/orders/", json=payload, idempotency_key=key, retries=0)
 
+    def place_combo_order(self, payload, key):
+        """One BAG combo order (Strategy Engine). Same idempotency and command-purpose rules as single orders."""
+        self._require_session_purpose("command")
+        return self.request("POST", "options/combo-orders/", json=payload, idempotency_key=key, retries=0)
+
+    def what_if(self, payload):
+        """IBKR what-if margin preview for a combo or one contract. Read-only at the broker; waits for the result."""
+        from uuid import uuid4
+        self._require_session_purpose("command")
+        return self._execute_retryable_command("orders/what-if/", payload, f"what-if:{uuid4().hex}", "WHAT_IF")
+
     def modify_order(self, internal_id, payload, key):
         self._require_session_purpose("command")
         return self.request("PATCH", f"orders/{internal_id}/", json=payload, idempotency_key=key, retries=0)

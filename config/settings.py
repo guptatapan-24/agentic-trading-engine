@@ -46,7 +46,7 @@ INSTALLED_APPS = [
     "apps.portfolio_construction",
     "apps.research",
     "apps.intelligence",
-    "apps.strategy_selection",
+    "apps.strategy_engine",
 ]
 
 MIDDLEWARE = [
@@ -577,8 +577,8 @@ EXECUTION_TASK_ROUTES = {
 INTELLIGENCE_TASK_ROUTES = {
     "apps.intelligence.tasks.*": {"queue": "intelligence"},
 }
-STRATEGY_SELECTION_TASK_ROUTES = {
-    "apps.strategy_selection.tasks.*": {"queue": "strategy_selection"},
+STRATEGY_ENGINE_TASK_ROUTES = {
+    "apps.strategy_engine.tasks.*": {"queue": "strategy_engine"},
 }
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
@@ -586,7 +586,7 @@ CELERY_TASK_ROUTES = {
     **REBALANCING_TASK_ROUTES,
     **EXECUTION_TASK_ROUTES,
     **INTELLIGENCE_TASK_ROUTES,
-    **STRATEGY_SELECTION_TASK_ROUTES,
+    **STRATEGY_ENGINE_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -772,33 +772,18 @@ INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENT
 
 
 # ---------------------------------------------------------------------------
-# Strategy Selection board (regime-first, SHADOW ONLY; see strategy_selection.md).
-# Read only over the engine, own queue and worker, never in the order path, not part of readiness.
-# Off by default: when off, nothing is scheduled and no option-chain snapshot is requested.
+# Strategy Engine (market regime and strategy selection v2.0.0; docs/strategy-engine).
+# Own queue and single worker; never part of execution readiness. Execution mode is DISABLED until an operator
+# requests PAPER / LIVE on the board (FINFLOCK_EXECUTION_MODE in the environment overrides the board), LIVE also
+# needs FINFLOCK_ALLOW_LIVE=YES and a recorded paper verification. Strategies default to SHADOW.
 # ---------------------------------------------------------------------------
-STRATEGY_SELECTION_ENABLED = os.getenv("STRATEGY_SELECTION_ENABLED", "true").lower() == "true"
-# Where the board's option chain comes from. STRATEGIES (default): the chains the strategies themselves
-# fetched (captured by the engine's chain client), so only strategies request market data from IBKR and the
-# board adds no gateway load. IBKR: the board requests its own snapshot (previous behaviour).
-STRATEGY_SELECTION_CHAIN_SOURCE = os.getenv("STRATEGY_SELECTION_CHAIN_SOURCE", "STRATEGIES").strip().upper()
-if STRATEGY_SELECTION_CHAIN_SOURCE not in {"STRATEGIES", "IBKR"}:
-    from django.core.exceptions import ImproperlyConfigured
-    raise ImproperlyConfigured("STRATEGY_SELECTION_CHAIN_SOURCE must be STRATEGIES or IBKR")
-# A strategy chain older than this is not used by the board (source STRATEGIES).
-STRATEGY_SELECTION_CHAIN_MAX_AGE_SECONDS = int(os.getenv("STRATEGY_SELECTION_CHAIN_MAX_AGE_SECONDS", "900"))
-# Strikes per expiry in the board's chain snapshot (the engine uses option_strike_count, 21 by default).
-STRATEGY_SELECTION_CHAIN_STRIKES = int(os.getenv("STRATEGY_SELECTION_CHAIN_STRIKES", "21"))
-# Minimum seconds between two manual live evaluations of one portfolio.
-STRATEGY_SELECTION_MANUAL_MIN_SECONDS = int(os.getenv("STRATEGY_SELECTION_MANUAL_MIN_SECONDS", "60"))
-# Full board payloads and frozen inputs are kept this long; shadow candidate rows for the retention period.
-STRATEGY_SELECTION_PAYLOAD_DAYS = int(os.getenv("STRATEGY_SELECTION_PAYLOAD_DAYS", "30"))
-STRATEGY_SELECTION_RETENTION_DAYS = int(os.getenv("STRATEGY_SELECTION_RETENTION_DAYS", "180"))
-# Exchange holidays not (yet) in the intelligence calendar, comma-separated ISO dates (NSE: 10 Nov, 24 Nov 2026).
-STRATEGY_SELECTION_EXTRA_HOLIDAYS = [d.strip() for d in os.getenv(
-    "STRATEGY_SELECTION_EXTRA_HOLIDAYS", "2026-11-10,2026-11-24").split(",") if d.strip()]
-if STRATEGY_SELECTION_ENABLED:
+STRATEGY_ENGINE_ENABLED = os.getenv("STRATEGY_ENGINE_ENABLED", "true").lower() == "true"
+# Desk-owned values, JSON {"param.path": value} (e.g. Fixed-Weight Rebalance target weights). Empty = none.
+STRATEGY_ENGINE_DESK_SETTINGS = os.getenv("FINFLOCK_DESK_SETTINGS", "")
+# The event calendar counts as available only if the terminal's calendar source refreshed within this many hours.
+STRATEGY_ENGINE_EVENTS_MAX_AGE_HOURS = float(os.getenv("STRATEGY_ENGINE_EVENTS_MAX_AGE_HOURS", "26"))
+if STRATEGY_ENGINE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
-        "strategy-selection-tick": {"task": "apps.strategy_selection.tasks.scheduled_tick", "schedule": 300.0},
-        "strategy-selection-settle": {"task": "apps.strategy_selection.tasks.settle_shadow_outcomes", "schedule": 3600.0},
-        "strategy-selection-prune": {"task": "apps.strategy_selection.tasks.prune_selection_runs", "schedule": 86400.0},
+        "strategy-engine-cycle": {"task": "apps.strategy_engine.tasks.scheduled_cycle", "schedule": 300.0},
+        "strategy-engine-monitor": {"task": "apps.strategy_engine.tasks.monitor", "schedule": 60.0},
     })

@@ -237,8 +237,4 @@ class IBKROptionChainClient:
             raise IBKROptionDataUnavailable("IBKR returned no fresh option bid/ask, OI and volume observations; check market-data permissions")
         result = {"rows": rows, "spot": spot, "expiration": expiration,
             "observed_at": min(parse_datetime(row["observed_at"]) for row in rows), "provider": self.provider}
-        # Share the chain with the Strategy Selection board so the board never asks IBKR itself. A no-op
-        # unless the board is on; never raises, and writes inside its own savepoint.
-        from apps.strategy_selection.capture import record_chain
-        record_chain(self.session, instrument, expiration, result)
         return result
