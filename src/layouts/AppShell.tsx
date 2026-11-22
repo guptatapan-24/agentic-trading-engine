@@ -1,6 +1,7 @@
 import {useIsFetching, useQuery, useQueryClient} from '@tanstack/react-query'
-import {Activity, BookOpen, Bot, ChevronRight, ClipboardList, Filter, Gauge, Lightbulb, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, X} from 'lucide-react'
-import {NavLink, Outlet, useLocation} from 'react-router-dom'
+import {Activity, BookOpen, Bot, ChevronRight, ClipboardList, Filter, Gauge, Lightbulb, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, UserRound, X} from 'lucide-react'
+import {NavLink, Outlet, useLocation, useNavigate} from 'react-router-dom'
+import {authSessionQuery, logOut} from '../features/auth/session'
 import {queries} from '../api/queries'
 import {ErrorState, StatusBadge} from '../components/ui'
 import {MarketTickerBar} from '../components/terminal/MarketTickerBar'
@@ -27,6 +28,13 @@ const navigation = [
 export function AppShell() {
   const location = useLocation()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const authSession = useQuery(authSessionQuery())
+  const signOut = async () => {
+    try { await logOut() } catch { /* the session is cleared locally either way */ }
+    queryClient.clear()
+    navigate('/login', {replace: true})
+  }
   const isFetching = useIsFetching()
   const system = useQuery(queries.system())
   const selection = useSelection()
@@ -67,6 +75,8 @@ export function AppShell() {
             <StatusBadge status={system.isError ? 'DEGRADED' : system.data?.mode || 'MULTI_SESSION'} />
             <span className="topbar-freshness"><i className={system.isStale ? 'stale' : ''} />{isFetching ? 'Refreshing' : system.isStale ? 'Data stale' : 'Data current'}</span>
             <button className="icon-button" aria-label="Refresh all data" onClick={() => void queryClient.invalidateQueries()}><RefreshCw className={isFetching ? 'spin' : ''} /></button>
+            {authSession.data?.username && <span className="topbar-user" title="Logged in"><UserRound size={14} />{authSession.data.username}</span>}
+            <button className="icon-button" aria-label="Log out" title="Log out" onClick={() => void signOut()}><LogOut /></button>
           </div>
         </header>
         <MarketTickerBar account={selection.account} portfolio={selection.portfolio} positions={positions.data || []} system={system.data} />

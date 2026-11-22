@@ -103,6 +103,7 @@ const recommendationBatch = {
 }
 
 const data: Record<string, unknown> = {
+  'auth/session': {is_authenticated: true, is_admin: true, username: 'tester'},
   system: {mode: 'MULTI_SESSION', execution_modes: ['PAPER', 'LIVE'], execution_mode_source: 'PORTFOLIO_GATEWAY_SESSION', allow_live_trading: true, is_admin: true, global_kill_switch: false, material_breaks: 0, time: '2026-07-13T01:00:00Z'},
   gateway: {connected: true, reconciled: true, mode: 'paper', last_callback: '2026-07-13T01:00:00Z', worker: 'paper-worker'},
   'broker-sessions': [

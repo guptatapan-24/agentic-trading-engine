@@ -40,6 +40,7 @@ beforeEach(()=>{
     else if(path==='portfolios')data=[{id:10,name:'Paper route',account_id:1,gateway_session_id:sessions[0].id},{id:20,name:'Live route',account_id:2,gateway_session_id:sessions[1].id}]
     else if(path==='system')data={mode:'MULTI_SESSION',broker_deployment:brokerDeployment,global_kill_switch:false,material_breaks:0,time:now}
     else if(path==='positions')data=[]
+    else if(path==='auth/session')data={is_authenticated:true,is_admin:true,username:'tester'}
     return {ok:true,status:method==='POST'?202:200,json:async()=>({ok:true,data,error:null,meta:{}})} as Response
   }))
 })

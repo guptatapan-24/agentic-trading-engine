@@ -107,6 +107,10 @@ export async function request<T>(
     )
   }
 
+  if (response.status === 401 && body.error?.code === 'AUTHENTICATION_REQUIRED') {
+    window.dispatchEvent(new Event('finflock:auth-required'))
+  }
+
   if (!response.ok || !body.ok || body.data === null) {
     throw new ApiError(
       body.error?.message || `Request failed (${response.status})`,
