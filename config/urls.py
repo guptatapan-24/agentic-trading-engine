@@ -15,7 +15,7 @@ from apps.broker_gateway import views as broker_session_views
 from apps.execution import views as execution_views
 
 api_patterns = [
-    path("system/", views.system), path("auth/session/",views.auth_session), path("gateway/", views.gateway), path("accounts/", views.accounts),
+    path("system/", views.system), path("auth/session/",views.auth_session), path("auth/signup/",views.auth_signup),path("gateway/", views.gateway), path("accounts/", views.accounts),
     path("instruments/", views.instruments), path("portfolios/", views.portfolios), path("positions/", views.positions),
     path("rebalances/", views.rebalances),
     path("orders/", views.orders), path("orders/manual-quote/", views.manual_order_quote), path("orders/intents/<int:intent_id>/status/", views.manual_order_intent_status), path("orders/intents/<int:intent_id>/confirmation/", views.manual_order_confirmation), path("orders/<str:internal_id>/detail/", views.orders, {"action":"detail"}), path("orders/<str:internal_id>/", views.orders), path("orders/<str:internal_id>/cancel/", views.orders, {"action":"cancel"}), path("executions/", views.executions), path("reconciliation/", views.reconciliation),

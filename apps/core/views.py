@@ -120,17 +120,80 @@ def auth_session(request):
         return response({"is_authenticated": False, "is_admin": False, "username": ""})
     if request.method != "POST":
         return response(status=405,error={"code":"METHOD_NOT_ALLOWED","message":"GET, POST, or DELETE required","details":{}})
+    from apps.core.throttling import throttle_response
+    limited = throttle_response(request, "auth-login", limit=settings.AUTH_LOGIN_RATE_PER_MINUTE)
+    if limited:
+        return limited
     try:
         payload = json.loads(request.body or b"{}")
-        authenticated = authenticate(request, username=str(payload.get("username") or ""), password=str(payload.get("password") or ""))
-        if not authenticated:
-            return response(status=401,error={"code":"AUTHENTICATION_FAILED","message":"Invalid administrator credentials","details":{}})
-        if not authenticated.is_active or not authenticated.is_staff:
-            return response(status=403,error={"code":"ADMIN_REQUIRED","message":"A staff administrator account is required","details":{}})
+        authenticated = authenticate(request, username=str(payload.get("username") or "").strip(), password=str(payload.get("password") or ""))
+        if not authenticated or not authenticated.is_active:
+            return response(status=401,error={"code":"AUTHENTICATION_FAILED","message":"Invalid username or password","details":{}})
+        # Any active account may use the station; is_admin only reports staff status.
         login(request, authenticated)
-        return response({"is_authenticated": True, "is_admin": True, "username": authenticated.get_username()})
+        return response(_session_payload(authenticated))
     except json.JSONDecodeError:
         return response(status=400,error={"code":"INVALID_AUTH_REQUEST","message":"Request body must be valid JSON","details":{}})
+
+
+def _session_payload(user):
+    return {"is_authenticated": True, "is_admin": bool(user.is_active and user.is_staff), "username": user.get_username()}
+
+
+@ensure_csrf_cookie
+def auth_signup(request):
+    """Create an account and log it in. Open sign-up: every account gets the same access."""
+    from django.contrib.auth import get_user_model, login
+    from django.contrib.auth.password_validation import validate_password
+    from django.contrib.auth.validators import UnicodeUsernameValidator
+    from django.core.exceptions import ValidationError
+    from django.core.validators import validate_email
+    from django.db import IntegrityError
+    from apps.core.throttling import throttle_response
+
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    limited = throttle_response(request, "auth-signup", limit=settings.AUTH_SIGNUP_RATE_PER_MINUTE)
+    if limited:
+        return limited
+    try:
+        payload = json.loads(request.body or b"{}")
+    except json.JSONDecodeError:
+        return response(status=400,error={"code":"INVALID_AUTH_REQUEST","message":"Request body must be valid JSON","details":{}})
+    if not isinstance(payload, dict):
+        return response(status=400,error={"code":"INVALID_AUTH_REQUEST","message":"Request body must be a JSON object","details":{}})
+    username = str(payload.get("username") or "").strip()
+    email = str(payload.get("email") or "").strip()
+    password = str(payload.get("password") or "")
+    errors = {}
+    if not 3 <= len(username) <= 150:
+        errors["username"] = ["Username must be 3 to 150 characters."]
+    else:
+        try:
+            UnicodeUsernameValidator()(username)
+        except ValidationError as exc:
+            errors["username"] = list(exc.messages)
+    if email:
+        try:
+            validate_email(email)
+        except ValidationError:
+            errors["email"] = ["Enter a valid email address."]
+    User = get_user_model()
+    if "username" not in errors and User.objects.filter(username__iexact=username).exists():
+        return response(status=409,error={"code":"USERNAME_TAKEN","message":"That username is already taken","details":{"username":["That username is already taken."]}})
+    try:
+        validate_password(password, user=User(username=username, email=email))
+    except ValidationError as exc:
+        errors["password"] = list(exc.messages)
+    if errors:
+        return response(status=400,error={"code":"INVALID_SIGNUP","message":"Please fix the highlighted fields","details":errors})
+    try:
+        user = User.objects.create_user(username=username, email=email, password=password)
+    except IntegrityError:
+        return response(status=409,error={"code":"USERNAME_TAKEN","message":"That username is already taken","details":{"username":["That username is already taken."]}})
+    login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    return response(_session_payload(user), status=201)
 
 def _serialize(queryset, fields):
     rows = []

@@ -61,3 +61,6 @@ MARKETAUX_API_KEY = ""
 MARKETAUX_DAILY_CALL_CAP = 60
 INTELLIGENCE_CONTEXT_RETENTION_DAYS = 120
 INTELLIGENCE_SESSION_FINALIZE_MINUTES = 30
+
+# Existing tests call the API anonymously; tests/test_auth_login.py switches the login gate on explicitly.
+API_LOGIN_REQUIRED = False

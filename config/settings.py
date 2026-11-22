@@ -60,6 +60,17 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.core.middleware.ApiLoginRequiredMiddleware",
+]
+# Login for the web API (any active account; open sign-up). Health/metrics paths stay open.
+API_LOGIN_REQUIRED = os.getenv("API_LOGIN_REQUIRED", "true").lower() == "true"
+AUTH_LOGIN_RATE_PER_MINUTE = int(os.getenv("AUTH_LOGIN_RATE_PER_MINUTE", "10"))
+AUTH_SIGNUP_RATE_PER_MINUTE = int(os.getenv("AUTH_SIGNUP_RATE_PER_MINUTE", "5"))
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 ROOT_URLCONF = "config.urls"
 TEMPLATES = []
