@@ -39,7 +39,10 @@ if [ "${cleanup_database_on_start}" = "true" ]; then
   echo "Database and streaming-state reset completed; the next Backend restart will repeat this cleanup while CLEANUP_DATABASE_ON_START=true."
 fi
 
-if [ "${PLATFORM_SERVICES_ENABLED:-false}" = "true" ]; then
+# Read through dotenv like the flags above: /app/.env values are not exported into this shell.
+platform_services_enabled="$(python -c 'import os; from dotenv import load_dotenv; load_dotenv("/app/.env", override=False); print(os.getenv("PLATFORM_SERVICES_ENABLED", "false").strip().lower())')"
+echo "PLATFORM_SERVICES_ENABLED=${platform_services_enabled}"
+if [ "${platform_services_enabled}" = "true" ]; then
   echo "Ensuring the Kafka and Flink sub-containers..."
   python scripts/ensure_service_containers.py || echo "WARNING: could not ensure the platform service sub-containers; continuing." >&2
 fi

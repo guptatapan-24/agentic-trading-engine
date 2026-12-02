@@ -30,7 +30,7 @@ new_api = [
     path("broker-sessions/<uuid:session_id>/credentials/",broker_session_views.sessions,{"action":"credentials"}),
     path("broker-sessions/<uuid:session_id>/accounts/",broker_session_views.sessions,{"action":"accounts"}),
     # Zerodha (zerodha.md section 5.2). The callback is the redirect URL registered with Kite:
-    # https://qfsplatform.com/zerodha_trading_engine_backend/api/v1/broker/zerodha/callback/
+    # https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1/broker/zerodha/callback/
     path("broker-sessions/<uuid:session_id>/zerodha/login-url/",broker_session_views.zerodha_login_url),
     path("broker-sessions/<uuid:session_id>/finflock/account/",broker_session_views.finflock,{"action":"account"}),
     path("broker-sessions/<uuid:session_id>/finflock/reset/",broker_session_views.finflock,{"action":"reset"}),

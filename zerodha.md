@@ -59,7 +59,7 @@ the virtual account.
    `{login_url}` = `https://kite.zerodha.com/connect/login?v=3&api_key=<key>&redirect_params=<urlencoded state=...>`.
 2. The user logs in on Zerodha (password + TOTP).
 3. Kite redirects to the registered URL:
-   `https://qfsplatform.com/zerodha_trading_engine_backend/api/v1/broker/zerodha/callback/?request_token=...&status=success&state=...`
+   `https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1/broker/zerodha/callback/?request_token=...&status=success&state=...`
 4. The Backend checks `state`, a signed HMAC token carrying the session uuid and an expiry. It exchanges the
    `request_token` at `POST /session/token` (checksum = sha256(api_key + request_token + api_secret)), stores the
    access token encrypted with `BROKER_SESSION_ENCRYPTION_KEY`, and pushes it to the child at
@@ -172,7 +172,7 @@ be filled in the deployment's secret store (never committed):**
 
 | Component | Value in `.env.example` |
 |---|---|
-| Public path | `APP_BASE_PATH=/zerodha_trading_engine_backend`, `PUBLIC_BASE_URL=https://qfsplatform.com/zerodha_trading_engine_backend` (matches the Kite redirect URL) |
+| Public path | `APP_BASE_PATH=/qfsplatform/zerodha_trading_engine_backend`, `PUBLIC_BASE_URL=https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend` (matches the Kite redirect URL) |
 | Postgres | host `zerodha-postgres`, db `zerodha_trading_engine_db`, user `zerodha_admin`, password **to fill** |
 | Redis | `redis://zerodha-redis:6379/0`, key prefix `zerodha:`, password **to fill** |
 | Kafka | `zerodha-kafka:9092` |

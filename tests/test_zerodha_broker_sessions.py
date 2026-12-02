@@ -41,7 +41,7 @@ IMAGE = "docker.io/example/finflock-broker@sha256:" + ("b" * 64)
 KITE_SECRET = "kite-api-secret-never-leaves"
 ACCESS_TOKEN = "kite-access-token-value"
 KITE_TOKEN_URL = "https://api.kite.test/session/token"
-FRONTEND = "https://qfsplatform.com/zerodha_trading_engine_frontend/broker-sessions"
+FRONTEND = "https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_frontend/broker-sessions"
 
 
 @pytest.fixture(autouse=True)
