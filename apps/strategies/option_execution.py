@@ -1,4 +1,4 @@
-"""Entry-time RPS selection and IBKR contract qualification for options.
+"""Entry-time RPS selection and gateway (IBKR or Kite) contract qualification for options.
 
 The decision rules are the Aryan_Options backend's, in its order:
 
@@ -28,6 +28,10 @@ from apps.instruments.services import option_chain, qualify_option_contract
 from apps.market_data.dhan_options import DhanOptionChainClient
 from apps.broker_gateway.client import GatewayError
 from apps.market_data.ibkr_options import IBKROptionChainClient, IBKROptionDataUnavailable
+from apps.market_data.primary import (
+    GATEWAY_OPTION_CHAIN_PROVIDERS, GATEWAY_PROVIDERS, option_chain_provider, primary_provider,
+    session_provider, uses_gateway_option_chain,
+)
 from apps.market_data.remote_features import (
     RemoteFeatureProvider, RemoteFeatureUnavailable, remote_features_enabled,
     remote_symbol, decision_day,
@@ -53,19 +57,30 @@ MODEL_VERSION = f"{rps_engine.MODEL_VERSION}/{rps_engine.BOUNDARY_VERSION}"
 FEATURE_HISTORY_SESSIONS = 500
 
 
-def _daily_history(instrument, observed_at):
-    """Completed IBKR daily bars strictly before the decision timestamp.
+def _daily_history(instrument, observed_at, provider=None):
+    """Completed primary-provider daily bars strictly before the decision timestamp.
 
     De-duplicated newest-version-first per `bar_id`, the same way the rest of
     this runtime reads a bar series, and cut at `observed_at` so a feature can
     never be built from a bar the decision could not have seen.
+
+    The series comes from one gateway provider only (KITE or IBKR, never
+    mixed): the requested one, else the deployment's primary provider; when
+    that provider has persisted no daily bar for the instrument, the other
+    gateway provider's series is read instead.
     """
-    rows = MarketBar.objects.filter(
-        instrument=instrument, interval="1d", is_final=True,
-        window_end__lte=observed_at, provider="IBKR",
-    ).order_by("-window_end", "-version").values(
-        "bar_id", "window_end", "open", "high", "low", "close", "volume",
-    )[:FEATURE_HISTORY_SESSIONS * 2]
+    preferred = str(provider or primary_provider()).upper()
+    order = [preferred, *sorted(GATEWAY_PROVIDERS - {preferred})]
+    rows = []
+    for candidate in order:
+        rows = list(MarketBar.objects.filter(
+            instrument=instrument, interval="1d", is_final=True,
+            window_end__lte=observed_at, provider=candidate,
+        ).order_by("-window_end", "-version").values(
+            "bar_id", "window_end", "open", "high", "low", "close", "volume",
+        )[:FEATURE_HISTORY_SESSIONS * 2])
+        if rows:
+            break
     bars, seen = [], set()
     for row in rows:
         if row["bar_id"] in seen:
@@ -198,7 +213,7 @@ def _context_from_snapshot(instance, snapshot):
         "status": "READY" if ready else "WAITING_FOR_OPTION_QUOTES",
         "reason": (
             f"RPS {snapshot.entry_score} selected {snapshot.selected_strategy}"
-            if ready else "Selected IBKR option contracts are waiting for fresh executable quotes"
+            if ready else "Selected option contracts are waiting for fresh executable broker quotes"
         ),
         "selected_strategy": snapshot.selected_strategy,
         "entry_score": str(snapshot.entry_score),
@@ -233,19 +248,31 @@ def _chain_for_expiry(ibkr, expiration, strike):
         and D(str(strike)) in {D(value) for value in row["strikes"]}
     ]
     if not matches:
-        raise ValueError(f"IBKR option chain has no exact {expiration} strike {strike}")
+        raise ValueError(f"Gateway option chain has no exact {expiration} strike {strike}")
     return sorted(matches, key=lambda row: (row["exchange"] != "SMART", row["trading_class"]))[0]
 
 
+def _gateway_chain_client(instance, *, gateway):
+    """The gateway session's option client. KITE and IBKR take the same path: chain, qualification and quotes all
+    come from the portfolio's gateway session (FinFlock Broker or IB Gateway)."""
+    # The session's own broker names the provider (a Zerodha session is KITE, an IB Gateway session IBKR), so a
+    # mixed deployment labels and tick-checks each portfolio by the gateway it actually reads.
+    session = instance.portfolio.gateway_session
+    provider = session_provider(session)
+    client = IBKROptionChainClient(session, gateway=gateway)
+    client.provider = provider
+    return client, provider
+
+
 def _chain_client(instance, *, dhan_client, gateway):
-    if dhan_client is not None or settings.OPTION_CHAIN_PROVIDER == "DHAN":
+    if dhan_client is not None or option_chain_provider() == "DHAN":
         return (dhan_client or DhanOptionChainClient()), "DHAN"
-    if settings.OPTION_CHAIN_PROVIDER == "IBKR":
-        return IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway), "IBKR"
-    raise ValueError("OPTION_CHAIN_PROVIDER must be IBKR or DHAN")
+    if uses_gateway_option_chain():
+        return _gateway_chain_client(instance, gateway=gateway)
+    raise ValueError("OPTION_CHAIN_PROVIDER must be IBKR, KITE or DHAN")
 
 
-def _feature_history(instrument, observed_at):
+def _feature_history(instrument, observed_at, provider=None):
     """The daily feature frame, from the remote feature source when configured.
 
     The source reads its `feature_candles` from the remote database at a fixed
@@ -255,7 +282,7 @@ def _feature_history(instrument, observed_at):
     only exist when the strategy itself runs daily.
     """
     if not remote_features_enabled():
-        return rps_engine.daily_features(_daily_history(instrument, observed_at))
+        return rps_engine.daily_features(_daily_history(instrument, observed_at, provider))
     candles = RemoteFeatureProvider().underlying_candles(
         remote_symbol(instrument),
         sessions=int(settings.REMOTE_FEATURE_SESSIONS),
@@ -285,7 +312,9 @@ def _observation(instance, bar, event_date, *, spot, chain_rows, observed_at):
 
 
 def _observation_with_features(instance, event_date, *, spot, chain_rows, observed_at):
-    features = _feature_history(instance.instrument, observed_at)
+    features = _feature_history(
+        instance.instrument, observed_at, session_provider(getattr(instance.portfolio, "gateway_session", None)),
+    )
     observation = rps_engine.build_observation(
         features=features, session_date=event_date, spot=float(spot),
         chain_rows=chain_rows, parameters=instance.parameters,
@@ -318,12 +347,12 @@ def prepare_exit_context(instance, bar, *, gateway=None):
     baseline = state_data.get("exit_baseline")
     if not controller.enabled or not legs or not baseline:
         return {"status": "LOCKED_POSITION", "reason": "Open option structure remains locked"}
-    if settings.OPTION_CHAIN_PROVIDER != "IBKR":
-        return {"status": "LOCKED_POSITION", "reason": "The soft-exit policy requires the IBKR chain provider"}
+    if not uses_gateway_option_chain():
+        return {"status": "LOCKED_POSITION", "reason": "The soft-exit policy requires a gateway (IBKR or KITE) chain provider"}
     if {int(leg["instrument_id"]) for leg in legs} != set(positions):
         return {"status": "LOCKED_POSITION", "reason": "Held option legs do not match the recorded structure"}
 
-    client = IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway)
+    client, _ = _gateway_chain_client(instance, gateway=gateway)
     try:
         # One gateway request for the underlying and the held legs (was two).
         spot, quotes, legs_error = client.underlying_and_leg_quotes(
@@ -483,8 +512,8 @@ def _exit_gate_context(instance, bar, *, gateway=None):
     ) if expiry and set(held) == {int(leg["instrument_id"]) for leg in legs} else None
 
     quotes, spot, quote_error = {}, None, None
-    if position is not None and settings.OPTION_CHAIN_PROVIDER == "IBKR":
-        client = IBKROptionChainClient(instance.portfolio.gateway_session, gateway=gateway)
+    if position is not None and uses_gateway_option_chain():
+        client, _ = _gateway_chain_client(instance, gateway=gateway)
         try:
             # One gateway request for the underlying and the held legs (was two).
             spot, quotes, legs_error = client.underlying_and_leg_quotes(
@@ -497,7 +526,7 @@ def _exit_gate_context(instance, bar, *, gateway=None):
             # still takes the time exit and the emergency exit.
             quote_error = str(exc)
     elif position is not None:
-        quote_error = "The exit gate reads leg quotes from the IBKR chain provider"
+        quote_error = "The exit gate reads leg quotes from a gateway (IBKR or KITE) chain provider"
     recent = ((state_data.get("exit_gate_state") or {}).get("after") or {}).get("recent_spots") or []
     if spot is None:
         spot = bar.get("close") or (recent[-1][1] if recent else None)
@@ -521,7 +550,8 @@ def _exit_gate_context(instance, bar, *, gateway=None):
         return {"status": "EXIT_GATE_EXIT" if due else "LOCKED_POSITION",
                 "reason": payload["ledger_text"], "exit_gate": payload}
 
-    delayed = expected_tick_type(instance.portfolio.gateway_session) == DELAYED_TICK_TYPE
+    session = instance.portfolio.gateway_session
+    delayed = expected_tick_type(session, session_provider(session)) == DELAYED_TICK_TYPE
     profile, config = gate_runtime.exit_config(
         parameters, instance.definition.key, lot_units=_lot_units(legs, held),
         delayed_quotes=delayed, delayed_max_age=settings.OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS,
@@ -707,10 +737,13 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             **measured,
         }
 
-    if provider != "IBKR":
+    if provider not in GATEWAY_OPTION_CHAIN_PROVIDERS:
         return {
             "status": "UNSUPPORTED_PROVIDER",
-            "reason": "The approved entry, selection and exit engines require measured IBKR IV, bid/ask and Greeks",
+            "reason": (
+                "The approved entry, selection and exit engines require measured gateway (IBKR or KITE) "
+                "IV, bid/ask and Greeks"
+            ),
             **measured,
         }
     chain_rows = {near_expiry: main_chain["rows"]}
@@ -756,7 +789,7 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     if selected_key is None:
         return {
             "status": "NO_IBKR_STRUCTURE",
-            "reason": "No selected structure has exact matching strikes and expiries in the IBKR chain",
+            "reason": f"No selected structure has exact matching strikes and expiries in the {provider} chain",
             **measured,
             "selection_evidence": selection_evidence,
             "candidate_rankings": selection_evidence["rankings"],
@@ -777,7 +810,7 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
 def _lock_selection(instance, version, *, market_bar_id, market_bar_version, provider, observed_at,
                     observation, score, threshold, spot, selected_key, selected, selected_definitions,
                     expiration, selection_evidence, gateway, decision_order):
-    """Qualify the chosen legs with IBKR and lock them in a selection snapshot."""
+    """Qualify the chosen legs with the gateway (IBKR or KITE) and lock them in a selection snapshot."""
     qualified_legs = []
     for leg, definition in zip(selected, selected_definitions):
         instrument, _, option = qualify_option_contract(

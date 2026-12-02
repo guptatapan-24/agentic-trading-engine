@@ -20,7 +20,7 @@
     "timeframe":{"type":"string"},
     "window_start":{"type":"string","format":"date-time"},
     "window_end":{"type":"string","format":"date-time"},
-    "provider":{"enum":["IBKR","FINNHUB"]},
+    "provider":{"enum":["IBKR","KITE","FINNHUB"]},
     "provider_symbol":{"type":["string","null"]},
     "provider_generation":{"type":["string","null"],"format":"uuid"},
     "fallback_reason":{"type":"string"}

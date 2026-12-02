@@ -282,6 +282,21 @@ class GatewayClient:
         self._require_session_purpose("reconnect")
         return self.request("POST", "session/reconnect/", json={}, idempotency_key=f"reconnect:{int(time.time())}", retries=0)
 
+    # --- FinFlock Broker only (Zerodha sessions; zerodha.md section 5.1) ---
+
+    def push_kite_token(self, payload, key):
+        """POST session/kite-token/ {api_key, access_token, user_id, expires_at} -> {connected}."""
+        return self.request("POST", "session/kite-token/", json=payload, idempotency_key=key, retries=1)
+
+    def finflock_account(self):
+        return self.request("GET", "finflock/account/")
+
+    def finflock_reset(self, payload, key):
+        return self.request("POST", "finflock/reset/", json=payload, idempotency_key=key, retries=0)
+
+    def finflock_capital(self, payload, key):
+        return self.request("POST", "finflock/capital/", json=payload, idempotency_key=key, retries=0)
+
     def positions(self):
         return self.request("GET", "positions/")
 

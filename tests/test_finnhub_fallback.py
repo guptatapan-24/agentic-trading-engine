@@ -204,6 +204,9 @@ def enable_fallback(settings):
     settings.FINNHUB_HISTORICAL_FALLBACK_ENABLED = True
     settings.FINNHUB_LIVE_FALLBACK_ENABLED = True
     settings.FINNHUB_AUTO_FAILBACK_ENABLED = True
+    # These cases exercise the IBKR primary with the Finnhub fallback on session-less subscriptions; a session-less
+    # subscription defaults to the deployment primary (KITE in the shipped settings).
+    settings.MARKET_DATA_PRIMARY_PROVIDER = "IBKR"
 
 
 def test_historical_failover_uses_canonical_outbox_and_reference_price_provenance(settings):

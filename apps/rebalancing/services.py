@@ -19,6 +19,7 @@ from apps.allocation.models import (
     TargetPortfolioPosition,
 )
 from apps.oms.models import OrderIntent
+from apps.oms.option_pricing import protected_option_order
 from apps.portfolios.models import PortfolioPosition
 from apps.strategies.models import StrategyAllocation
 
@@ -534,6 +535,18 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             order_type,tif,limit_price=_net_order_policy(
                 target_snapshot, item["instrument"].pk, item["price"], "BUY" if is_buy else "SELL"
             ) if target_snapshot else ("MKT", "DAY", None)
+            # Kite refuses MARKET orders on options: an option MKT order on a Kite session goes out as a LMT
+            # order priced through the touch by OPTION_MARKETABLE_LIMIT_BAND_PCT (apps/oms/option_pricing.py).
+            order_type,limit_price,protection=protected_option_order(
+                portfolio, item["instrument"], "BUY" if is_buy else "SELL", order_type, limit_price, item["price"],
+            )
+            if protection:
+                import logging
+                logging.getLogger(__name__).info(
+                    "option_order_protection run_id=%s instrument_id=%s side=%s basis=%s limit_price=%s",
+                    run.pk, item["instrument"].pk, "BUY" if is_buy else "SELL",
+                    protection["basis"], protection["limit_price"],
+                )
             version_ids = sorted({
                 contribution_rows[(item["instrument"].pk, strategy_instance_id)].get("strategy_version_id")
                 for strategy_instance_id in contributions

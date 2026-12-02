@@ -49,6 +49,7 @@ pytestmark = pytest.mark.django_db
 def make_portfolio(name="Coordinated", *, mode="PAPER"):
     account = BrokerAccount.objects.create(
         account_id=f"DU-{name}",
+        base_currency="USD",
         net_liquidation=10000,
         available_cash=10000,
         is_reconciled=True,

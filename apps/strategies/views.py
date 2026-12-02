@@ -576,8 +576,8 @@ def instances(request, instance_id=None, options_only=False):
             item,qualification=create_instance(name=payload["name"],definition_key=payload["definition_key"],portfolio=portfolio,
                 timeframe=payload["timeframe"],parameters=parameters_in,target_configuration=target_in,
                 instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),risk_policy=risk,order_policy=order,
-                execution_mode=payload.get("execution_mode"),exchange=payload.get("exchange","SMART"),
-                currency=payload.get("currency","USD"),primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
+                execution_mode=payload.get("execution_mode"),exchange=payload.get("exchange") or None,
+                currency=payload.get("currency") or None,primary_exchange=payload.get("primary_exchange"),qualify=payload.get("qualify",True),
                 asset_class=payload.get("asset_class","STK"))
             if profiles and not profiled:profiles.log_shadow(payload["definition_key"],item.parameters,payload.get("risk_profile"))
             _intelligence_intent_note(item,payload,"CREATE",request)
@@ -621,7 +621,7 @@ def instances(request, instance_id=None, options_only=False):
             if payload.get("order_policy_id") is not None:changes["order_policy"]=OrderPolicy.objects.get(pk=payload["order_policy_id"])
             if payload.get("instrument_id") or payload.get("ticker"):
                 changes["instrument"]=resolve_instrument(instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),
-                    exchange=payload.get("exchange","SMART"),currency=payload.get("currency","USD"),qualify=False)[0]
+                    exchange=payload.get("exchange") or None,currency=payload.get("currency") or None,qualify=False)[0]
             profiles=_risk_profiles()
             if profiles:profiles.apply_to_changes(item,payload,changes)
             updated=update_instance(item,changes)
@@ -840,7 +840,7 @@ def resolve(request):
             if qualification_requested else None
         )
         instrument,contract,command=resolve_instrument(instrument_id=payload.get("instrument_id"),ticker=payload.get("ticker"),
-            asset_class=payload.get("asset_class","STK"),exchange=payload.get("exchange","SMART"),currency=payload.get("currency","USD"),
+            asset_class=payload.get("asset_class","STK"),exchange=payload.get("exchange") or None,currency=payload.get("currency") or None,
             primary_exchange=payload.get("primary_exchange"),conid=payload.get("conid"),local_symbol=payload.get("local_symbol"),
             description=payload.get("description"),qualify=qualification_requested,gateway_session=gateway_session,
             expiration=payload.get("expiration"),strike=payload.get("strike"),right=payload.get("right"),
@@ -930,7 +930,7 @@ def resolve_option(request):
         option,contract,details=qualify_option_contract(
             underlying_instrument=instrument,expiration=payload["expiration"],strike=payload["strike"],
             right=payload["right"],multiplier=payload["multiplier"],trading_class=payload["trading_class"],
-            exchange=payload.get("exchange") or "SMART",gateway_session=session,
+            exchange=payload.get("exchange") or None,gateway_session=session,
         )
         return response({"instrument_id":option.pk,"symbol":option.symbol,"asset_class":"OPT",
             "exchange":option.exchange,"currency":option.currency,"conid":contract.conid,

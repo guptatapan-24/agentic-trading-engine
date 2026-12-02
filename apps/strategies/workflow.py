@@ -214,7 +214,7 @@ def execution_workflow(instance):
                 if contract and contract.conid
                 else None
             ),
-            detail=f"IBKR conId {contract.conid}" if contract and contract.conid else "",
+            detail=f"Broker conId {contract.conid}" if contract and contract.conid else "",
             entity_type="broker_contract" if contract else "",
             entity_id=contract.pk if contract else None,
         ),

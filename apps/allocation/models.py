@@ -2,13 +2,14 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 from apps.execution.modes import ExecutionMode, RunType
+from apps.instruments.defaults import default_currency
 
 class PortfolioFlow(models.Model):
     TYPES = [(x, x) for x in ["DEPOSIT", "WITHDRAWAL", "INTERNAL_TRANSFER_IN", "INTERNAL_TRANSFER_OUT"]]
     portfolio = models.ForeignKey("portfolios.TradingPortfolio", on_delete=models.PROTECT, related_name="flows")
     flow_type = models.CharField(max_length=32, choices=TYPES)
     amount = models.DecimalField(max_digits=24, decimal_places=8)
-    currency = models.CharField(max_length=8, default="USD")
+    currency = models.CharField(max_length=8, default=default_currency)
     effective_at = models.DateTimeField()
     idempotency_key = models.CharField(max_length=128, unique=True)
     request_hash = models.CharField(max_length=64, default="", db_index=True)

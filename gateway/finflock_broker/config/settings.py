@@ -1,0 +1,82 @@
+import os
+from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
+
+from gateway_service.modes import normalize_trading_mode
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False)
+
+
+def required_environment(name):
+    value = os.getenv(name, "")
+    if not value.strip():
+        raise ImproperlyConfigured(f"{name} is required")
+    return value
+
+
+SECRET_KEY = required_environment("DJANGO_SECRET_KEY")
+DEBUG = False
+ALLOWED_HOSTS = ["*"]
+USE_X_FORWARDED_HOST = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+INSTALLED_APPS = ["django.contrib.contenttypes", "gateway_service"]
+MIDDLEWARE = ["django.middleware.security.SecurityMiddleware", "django.middleware.common.CommonMiddleware"]
+ROOT_URLCONF = "config.urls"
+TEMPLATES = []
+WSGI_APPLICATION = "config.wsgi.application"
+# One database per broker session: Postgres when POSTGRES_HOST is set, SQLite otherwise (local runs, tests).
+if os.getenv("POSTGRES_HOST", "").strip():
+    DATABASES = {"default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": os.environ["POSTGRES_HOST"].strip(),
+        "PORT": os.getenv("POSTGRES_PORT", "5432"),
+        "NAME": required_environment("POSTGRES_DB"),
+        "USER": required_environment("POSTGRES_USER"),
+        "PASSWORD": required_environment("POSTGRES_PASSWORD"),
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {"connect_timeout": 10},
+    }}
+else:
+    DATABASES = {"default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": os.getenv("GATEWAY_DB_PATH", str(BASE_DIR / "finflock.sqlite3")),
+        "CONN_MAX_AGE": 60,
+        "OPTIONS": {"timeout": 20},
+    }}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+TIME_ZONE = "UTC"
+
+GATEWAY_SERVICE_TOKEN = required_environment("GATEWAY_SERVICE_TOKEN")
+FINFLOCK_MODE = normalize_trading_mode(os.getenv("FINFLOCK_MODE", "paper"))
+BROKER_ADAPTER = os.getenv("BROKER_ADAPTER", "finflock").strip()
+if BROKER_ADAPTER not in {"finflock", "mock"}:
+    raise ImproperlyConfigured("BROKER_ADAPTER must be exactly finflock or mock")
+FINFLOCK_CACHE_DIR = Path(os.getenv("FINFLOCK_CACHE_DIR", "/data/kite"))
+FINFLOCK_RISK_FREE_RATE = float(os.getenv("FINFLOCK_RISK_FREE_RATE", "0.065"))
+# How long POST session/kite-token/ waits for the worker to reconnect before answering.
+FINFLOCK_TOKEN_CONNECT_WAIT_SECONDS = max(0.0, float(os.getenv("FINFLOCK_TOKEN_CONNECT_WAIT_SECONDS", "5")))
+# Port checks in /readyz (gunicorn 8001, nginx 8080). Off only in unit tests.
+GATEWAY_READINESS_PORT_CHECKS = os.getenv("GATEWAY_READINESS_PORT_CHECKS", "true").strip().lower() in {"1", "true", "yes", "on"}
+
+BROKER_REFRESH_SECONDS = max(2, int(os.getenv("BROKER_REFRESH_SECONDS", "5")))
+GATEWAY_EVENT_RETENTION_DAYS = int(os.getenv("GATEWAY_EVENT_RETENTION_DAYS", "7"))
+GATEWAY_HEALTH_RETENTION_DAYS = int(os.getenv("GATEWAY_HEALTH_RETENTION_DAYS", "7"))
+GATEWAY_COMPACTION_SECONDS = max(300, int(os.getenv("GATEWAY_COMPACTION_SECONDS", "3600")))
+GATEWAY_COMPACTION_BATCH_SIZE = int(os.getenv("GATEWAY_COMPACTION_BATCH_SIZE", "1000"))
+GATEWAY_CONTRACT_SEARCH_MAX_RESULTS = max(1, min(50, int(os.getenv("GATEWAY_CONTRACT_SEARCH_MAX_RESULTS", "12"))))
+GATEWAY_DATA_COMMAND_MAX_AGE_SECONDS = max(0, float(os.getenv("GATEWAY_DATA_COMMAND_MAX_AGE_SECONDS", "50")))
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"stderr": {"class": "logging.StreamHandler"}},
+    "loggers": {
+        "django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False},
+        "gateway_service.timing": {"handlers": ["stderr"], "level": "INFO", "propagate": False},
+    },
+    "root": {"handlers": ["stderr"], "level": "WARNING"},
+}

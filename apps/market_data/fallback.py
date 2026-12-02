@@ -19,6 +19,10 @@ from apps.market_streams.models import (
 from apps.strategies.models import StrategyInstance
 
 from .mapping import fallback_eligibility
+from .primary import (
+    BROKER_PROVIDERS, GATEWAY_PROVIDERS, HISTORICAL_SOURCES, KITE, LIVE_SOURCES, default_payload_provider,
+    session_broker, session_provider,
+)
 from .providers.base import ProviderError, ProviderErrorCode
 from .providers.finnhub import FinnhubClient
 
@@ -28,6 +32,14 @@ FALLBACK_IBKR_ERRORS = {
     ProviderErrorCode.IBKR_DISCONNECTED, ProviderErrorCode.IBKR_TIMEOUT, ProviderErrorCode.IBKR_ENTITLEMENT,
     ProviderErrorCode.IBKR_NO_DATA, ProviderErrorCode.IBKR_PACING, ProviderErrorCode.IBKR_TEMPORARY,
 }
+FALLBACK_KITE_ERRORS = {
+    ProviderErrorCode.KITE_DISCONNECTED, ProviderErrorCode.KITE_TIMEOUT, ProviderErrorCode.KITE_ENTITLEMENT,
+    ProviderErrorCode.KITE_NO_DATA, ProviderErrorCode.KITE_PACING, ProviderErrorCode.KITE_TEMPORARY,
+}
+#: Errors after which a primary (gateway) provider may fail over to the fallback provider.
+FALLBACK_PRIMARY_ERRORS = FALLBACK_IBKR_ERRORS | FALLBACK_KITE_ERRORS
+#: Reason a silent primary stream is failed over with, per primary provider.
+PRIMARY_TIMEOUT_REASONS = {"IBKR": ProviderErrorCode.IBKR_TIMEOUT, KITE: ProviderErrorCode.KITE_TIMEOUT}
 
 
 def classify_ibkr_error(error_code=None, message=""):
@@ -46,6 +58,44 @@ def classify_ibkr_error(error_code=None, message=""):
     if code in {"200", "321"} or any(value in text for value in ("ambiguous contract", "invalid contract")):
         return ProviderErrorCode.UNSUPPORTED_INSTRUMENT
     return ProviderErrorCode.IBKR_TEMPORARY
+
+
+def classify_kite_error(error_code=None, message=""):
+    """Classify a FinFlock Broker (Kite) market-data failure. IBKR error numbers mean nothing here."""
+    code = str(error_code or "").strip().lower()
+    text = f"{code} {str(message or '').lower()}"
+    if any(value in text for value in ("invalid instrument", "invalid contract", "unknown instrument", "inputexception")):
+        return ProviderErrorCode.UNSUPPORTED_INSTRUMENT
+    if any(value in text for value in (
+        "waiting_for_login", "waiting for login", "token", "not connected", "disconnected", "connection lost",
+        "ticker stopped",
+    )):
+        return ProviderErrorCode.KITE_DISCONNECTED
+    if any(value in text for value in ("permission", "entitlement", "not subscribed")):
+        return ProviderErrorCode.KITE_ENTITLEMENT
+    if any(value in text for value in ("429", "too many requests", "rate limit")):
+        return ProviderErrorCode.KITE_PACING
+    if "timed out" in text or "timeout" in text:
+        return ProviderErrorCode.KITE_TIMEOUT
+    if "no bars" in text or "no data" in text or "returned no" in text or "no candles" in text:
+        return ProviderErrorCode.KITE_NO_DATA
+    return ProviderErrorCode.KITE_TEMPORARY
+
+
+def _subscription_primary(subscription):
+    """The gateway provider this subscription treats as primary (KITE or IBKR).
+
+    The session's broker decides when the session records one; otherwise the provider the subscription runs on (or
+    recorded as primary), and last the deployment default.
+    """
+    session = getattr(subscription, "gateway_session", None) if subscription.gateway_session_id else None
+    if session_broker(session) in BROKER_PROVIDERS:
+        return BROKER_PROVIDERS[session_broker(session)]
+    for value in (subscription.active_provider, getattr(subscription, "primary_provider", "")):
+        value = str(value or "").strip().upper()
+        if value in GATEWAY_PROVIDERS:
+            return value
+    return session_provider(session)
 
 
 def _transition(subscription, previous_provider, new_provider, reason, previous_generation, generation, metadata=None):
@@ -111,6 +161,7 @@ def _unblock_strategies(subscription):
         state="BLOCKED",
     ).filter(
         Q(block_reason__startswith="Market data unavailable:") | Q(block_reason__startswith="IBKR error ")
+        | Q(block_reason__startswith="KITE error ")
         | Q(block_reason__startswith="FINNHUB_") | Q(block_reason__startswith="MARKET_DATA_"),
     )
     from apps.market_streams.services import refresh_strategy_warmup_state
@@ -202,7 +253,7 @@ def _provider_processing_mode(payload):
     if supplied not in (None, ""):
         return processing_mode(supplied)
     source = str(payload.get("source") or "").strip().lower()
-    if source in {"ibkr_historical", "finnhub_historical", "historical"}:
+    if source in {*HISTORICAL_SOURCES.values(), "finnhub_historical", "historical"}:
         return "WARMUP"
     return processing_mode(None)
 
@@ -228,7 +279,7 @@ def publish_provider_event(payload, *, received_at=None):
     """Gate a provider event by canonical contract, active provider, and provider epoch before outbox publication."""
     received_at = received_at or timezone.now()
     session_id,instrument_id, subscription_timeframe = _parse_subscription_key(payload)
-    provider = str(payload.get("provider") or ("FINNHUB" if str(payload.get("source", "")).startswith("finnhub") else "IBKR")).upper()
+    provider = str(payload.get("provider") or default_payload_provider(payload)).upper()
     StreamHealthMetric.objects.update_or_create(
         component="market-raw-producer",
         metric="heartbeat",
@@ -286,8 +337,9 @@ def publish_provider_event(payload, *, received_at=None):
                 return {"accepted":False,"reason":"TIMESTAMP_INVALID"}
 
         probe_accepted = False
-        if provider == "IBKR" and subscription.active_provider in {"FINNHUB", "NONE"} and subscription.primary_probe_generation:
-            if generation == subscription.primary_probe_generation and payload.get("source") == "ibkr_live":
+        if (provider in GATEWAY_PROVIDERS and subscription.active_provider in {"FINNHUB", "NONE"}
+                and subscription.primary_probe_generation):
+            if generation == subscription.primary_probe_generation and payload.get("source") == LIVE_SOURCES[provider]:
                 try:event_at = _event_time(payload.get("event_time"))
                 except ValueError:
                     _metric_increment("events_dropped",provider=provider,reason="TIMESTAMP_INVALID")
@@ -304,7 +356,7 @@ def publish_provider_event(payload, *, received_at=None):
                         if clean_boundary and no_overlap:
                             previous_generation = subscription.provider_generation
                             previous_provider = subscription.active_provider
-                            subscription.active_provider = "IBKR"
+                            subscription.active_provider = provider
                             subscription.provider_generation = generation
                             subscription.fallback_state = "PRIMARY"
                             subscription.fallback_reason = ""
@@ -314,7 +366,7 @@ def publish_provider_event(payload, *, received_at=None):
                             subscription.primary_probe_started_at = None
                             subscription.primary_probe_event_count = 0
                             subscription.last_error = ""
-                            _transition(subscription, previous_provider, "IBKR", "IBKR_RECOVERED",
+                            _transition(subscription, previous_provider, provider, f"{provider}_RECOVERED",
                                         previous_generation, generation,
                                         {"confirmation_events": settings.PRIMARY_RECOVERY_CONFIRMATION_EVENTS})
                             probe_accepted = True
@@ -332,7 +384,7 @@ def publish_provider_event(payload, *, received_at=None):
 
         _, created = _create_outbox(payload)
         subscription.last_event_at = received_at
-        if provider == "IBKR":
+        if provider in GATEWAY_PROVIDERS:
             subscription.last_primary_event_at = received_at
             subscription.state = "ACTIVE"
         else:
@@ -503,9 +555,18 @@ def failover_subscription(subscription_id, reason, *, historical=False, client=N
 
 
 def handle_ibkr_failure(subscription, error_code=None, message="", *, historical=False, client=None):
-    category = classify_ibkr_error(error_code, message)
-    diagnostic = (f"IBKR error {error_code}: {message}" if error_code not in (None, "") else str(message or category))
-    if category not in FALLBACK_IBKR_ERRORS:
+    """Classify a primary-provider failure, then fail over or mark the subscription unusable.
+
+    The name is historical: it serves every gateway provider. IBKR error numbers are applied only to an IBKR
+    subscription; a KITE subscription (FinFlock Broker) is classified by its own messages.
+    """
+    provider = _subscription_primary(subscription)
+    if provider == KITE:
+        category = classify_kite_error(error_code, message)
+    else:
+        category = classify_ibkr_error(error_code, message)
+    diagnostic = (f"{provider} error {error_code}: {message}" if error_code not in (None, "") else str(message or category))
+    if category not in FALLBACK_PRIMARY_ERRORS:
         return mark_subscription_unusable(subscription.pk, category, diagnostic=diagnostic)
     return failover_subscription(subscription.pk, category, historical=historical, client=client, diagnostic=diagnostic)
 
@@ -537,7 +598,7 @@ def begin_primary_probe(subscription_id, *, gateway=None):
         "instrument_id": subscription.instrument_id, "conid": subscription.conid,
         "symbol": subscription.instrument.symbol, "asset_class": subscription.instrument.asset_class,
         "exchange": subscription.instrument.exchange, "currency": subscription.instrument.currency,
-        "timeframe": subscription.timeframe, "historical_bars": 0, "provider": "IBKR",
+        "timeframe": subscription.timeframe, "historical_bars": 0, "provider": _subscription_primary(subscription),
         "provider_generation": str(generation), "probe": True,
     }
     try:
@@ -554,7 +615,7 @@ def begin_primary_probe(subscription_id, *, gateway=None):
                 current.primary_probe_generation=None;current.primary_probe_started_at=None
                 current.primary_probe_event_count=0
                 current.fallback_state="FALLBACK" if current.active_provider=="FINNHUB" else "FAILED"
-                current.last_error=f"IBKR probe failed: {exc}"[:2000];current.save()
+                current.last_error=f"{_subscription_primary(current)} probe failed: {exc}"[:2000];current.save()
         return None
 
 
@@ -565,11 +626,11 @@ def monitor_subscriptions(now=None, *, provider_client=None, gateway=None):
         "instrument__broker_contract",
     ))
     for subscription in subscriptions:
-        if subscription.active_provider == "IBKR" and settings.MARKET_DATA_FALLBACK_ENABLED:
+        if subscription.active_provider in GATEWAY_PROVIDERS and settings.MARKET_DATA_FALLBACK_ENABLED:
             baseline = subscription.last_primary_event_at or subscription.requested_at or subscription.updated_at
             if (baseline and subscription.state in {"SUBSCRIBING", "ACTIVE", "DEGRADED"}
                     and (now - baseline).total_seconds() > settings.IBKR_MARKET_DATA_FAILOVER_GRACE_SECONDS):
-                failover_subscription(subscription.pk, ProviderErrorCode.IBKR_TIMEOUT, historical=False,
+                failover_subscription(subscription.pk, PRIMARY_TIMEOUT_REASONS[subscription.active_provider], historical=False,
                                       client=provider_client)
                 changed += 1
         elif subscription.active_provider == "FINNHUB":

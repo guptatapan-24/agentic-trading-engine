@@ -1,5 +1,7 @@
 from django.db import models
 
+from .defaults import default_currency, default_exchange, trading_calendar_for
+
 
 class Issuer(models.Model):
     """Stable company identity; ticker symbols remain instrument identities."""
@@ -21,20 +23,30 @@ class Instrument(models.Model):
     )
     symbol = models.CharField(max_length=32)
     asset_class = models.CharField(max_length=24, default="STK")
-    exchange = models.CharField(max_length=32, default="SMART")
+    exchange = models.CharField(max_length=32, default=default_exchange)
     primary_exchange = models.CharField(max_length=32, blank=True)
-    currency = models.CharField(max_length=8, default="USD")
+    currency = models.CharField(max_length=8, default=default_currency)
     sector = models.CharField(max_length=64, blank=True)
     multiplier = models.DecimalField(max_digits=20, decimal_places=8, default=1)
     lot_size = models.DecimalField(max_digits=20, decimal_places=8, default=1)
     min_tick = models.DecimalField(max_digits=20, decimal_places=8, default="0.01")
     fractional_support = models.BooleanField(default=False)
-    trading_calendar = models.CharField(max_length=64, default="XNYS")
+    # Left blank, it is derived from the row's own listing on save: XNSE for NSE/NFO (or INR), XBOM for BSE/BFO,
+    # XNYS otherwise. A deployment default would give a US stock created on the NSE deployment the NSE calendar.
+    trading_calendar = models.CharField(max_length=64, blank=True, default="")
     active = models.BooleanField(default=True)
     tradable = models.BooleanField(default=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["symbol", "asset_class", "exchange", "primary_exchange", "currency"], name="unique_instrument")]
+
+    def save(self, *args, **kwargs):
+        if not self.trading_calendar:
+            self.trading_calendar = trading_calendar_for(self.exchange, self.primary_exchange, self.currency)
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None and "trading_calendar" not in update_fields:
+                kwargs["update_fields"] = [*update_fields, "trading_calendar"]
+        return super().save(*args, **kwargs)
 
 class BrokerContract(models.Model):
     instrument = models.OneToOneField(Instrument, on_delete=models.PROTECT, related_name="broker_contract")

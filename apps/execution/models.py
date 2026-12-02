@@ -1,5 +1,7 @@
 from django.db import models
 
+from apps.instruments.defaults import default_currency
+
 from .modes import ExecutionMode
 
 
@@ -76,6 +78,6 @@ class Fill(models.Model):
     quantity = models.DecimalField(max_digits=24, decimal_places=8)
     price = models.DecimalField(max_digits=24, decimal_places=8)
     commission = models.DecimalField(max_digits=24, decimal_places=8, default=0)
-    currency = models.CharField(max_length=8, default="USD")
+    currency = models.CharField(max_length=8, default=default_currency)
     executed_at = models.DateTimeField()
     raw_event = models.JSONField(default=dict)

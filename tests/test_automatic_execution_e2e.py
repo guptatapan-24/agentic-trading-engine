@@ -160,6 +160,7 @@ def _domain(settings, suffix):
     settings.EXECUTION_AVERAGE_VOLUME_WINDOW = 3
     account = BrokerAccount.objects.create(
         account_id=f"DU-AUTO-{suffix}",
+        base_currency="USD",
         net_liquidation=Decimal("10000"),
         available_cash=Decimal("10000"),
         buying_power=Decimal("20000"),

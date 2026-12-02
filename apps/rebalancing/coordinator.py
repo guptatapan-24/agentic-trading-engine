@@ -18,7 +18,7 @@ from apps.market_streams.models import InstrumentMarketState
 from apps.oms.models import Order, OrderIntent
 from apps.portfolios.models import PortfolioPosition, TradingPortfolio
 from apps.reconciliation.models import ReconciliationRun
-from apps.risk.models import PreTradeRiskPolicy
+from apps.risk.models import PreTradeRiskPolicy, pretrade_defaults_for
 from apps.strategies.models import (
     StrategyAllocation,
     StrategyAttributedPosition,
@@ -786,7 +786,9 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
         }
 
     order_policy = _order_policy_snapshot(allocations, contributions_by_instrument)
-    pre_trade, _ = PreTradeRiskPolicy.objects.get_or_create(portfolio=portfolio)
+    pre_trade, _ = PreTradeRiskPolicy.objects.get_or_create(
+        portfolio=portfolio, defaults=pretrade_defaults_for(portfolio),
+    )
     portfolio_limits = {
         "policy_id": pre_trade.pk,
         "version": pre_trade.version,

@@ -14,7 +14,7 @@ from apps.execution.modes import (
 )
 from apps.reconciliation.models import ReconciliationBreak
 
-from .models import CapitalReservation, KillSwitch, PreTradeRiskPolicy, RiskCheckResult
+from .models import CapitalReservation, KillSwitch, PreTradeRiskPolicy, RiskCheckResult, pretrade_defaults_for
 
 
 ACTIVE_ORDER_STATUSES = {
@@ -293,7 +293,9 @@ def evaluate_intent(intent, gateway_state=None):
     ).get(pk=intent.pk)
     account = BrokerAccount.objects.select_for_update().get(pk=intent.portfolio.account_id)
     intent.portfolio.account = account
-    policy, _ = PreTradeRiskPolicy.objects.get_or_create(portfolio=intent.portfolio)
+    policy, _ = PreTradeRiskPolicy.objects.get_or_create(
+        portfolio=intent.portfolio, defaults=pretrade_defaults_for(intent.portfolio),
+    )
     policy = PreTradeRiskPolicy.objects.select_for_update().get(pk=policy.pk)
     requested = Decimal(intent.quantity)
     approved = requested

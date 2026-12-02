@@ -18,7 +18,10 @@ from tests.managed_gateway import bind_gateway_mode
 pytestmark = pytest.mark.django_db
 
 @pytest.fixture
-def intent():
+def intent(settings):
+    # US-equity IBKR cases: pin the USD deployment defaults (the shipped defaults are INR / NSE for Zerodha).
+    settings.DEFAULT_ACCOUNT_CURRENCY = "USD"
+    settings.DEFAULT_INSTRUMENT_EXCHANGE = "SMART"
     account = BrokerAccount.objects.create(account_id="DU123", available_cash=1000, is_reconciled=True)
     portfolio = TradingPortfolio.objects.create(name="Paper", account=account)
     bind_gateway_mode(portfolio)

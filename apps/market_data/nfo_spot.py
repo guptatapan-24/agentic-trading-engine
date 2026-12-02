@@ -170,7 +170,8 @@ def resolve_session():
     from apps.broker_gateway.models import BrokerGatewaySession
 
     pinned = str(getattr(settings, "NFO_SPOT_GATEWAY_SESSION_ID", "") or "").strip()
-    sessions = BrokerGatewaySession.objects.filter(deleted_at__isnull=True)
+    # Spot bars come from IBKR (pinned index conIds); a Zerodha / FinFlock session must never be picked here.
+    sessions = BrokerGatewaySession.objects.filter(deleted_at__isnull=True, broker=BrokerGatewaySession.Broker.IBKR)
     if pinned:
         session = sessions.filter(pk=pinned).first()
         if session is None:

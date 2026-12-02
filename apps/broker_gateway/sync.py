@@ -37,8 +37,15 @@ def dec(value, default="0"):
     try: return Decimal(str(value if value not in (None,"") else default).replace(",",""))
     except (InvalidOperation,ValueError): return Decimal(default)
 
+def _default_currency():
+    return str(getattr(settings,"DEFAULT_ACCOUNT_CURRENCY","") or "INR").upper()
+
+def _default_exchange():
+    return str(getattr(settings,"DEFAULT_INSTRUMENT_EXCHANGE","") or "NSE").upper()
+
 def ensure_account(account_id, gateway_session=None):
-    account,_=BrokerAccount.objects.get_or_create(account_id=account_id or "UNKNOWN",defaults={"alias":f"IBKR {account_id or 'UNKNOWN'}"})
+    from .services import default_account_alias
+    account,_=BrokerAccount.objects.get_or_create(account_id=account_id or "UNKNOWN",defaults={"alias":default_account_alias(account_id,gateway_session)})
     if gateway_session is not None:
         BrokerSessionAccount.objects.update_or_create(
             session=gateway_session,broker_account=account,defaults={"available":True})
@@ -62,8 +69,8 @@ def ensure_instrument(row):
     asset_class=str(row.get("asset_class") or row.get("sec_type") or "STK").upper()
     if asset_class=="OPTION":asset_class="OPT"
     symbol=(row.get("local_symbol") if asset_class=="OPT" else row.get("symbol")) or row.get("local_symbol") or (f"CONID-{conid}" if conid else "UNKNOWN")
-    defaults={"asset_class":asset_class,"exchange":row.get("exchange") or row.get("primary_exchange") or "SMART",
-        "primary_exchange":row.get("primary_exchange") or "","currency":row.get("currency") or "USD"}
+    defaults={"asset_class":asset_class,"exchange":row.get("exchange") or row.get("primary_exchange") or _default_exchange(),
+        "primary_exchange":row.get("primary_exchange") or "","currency":row.get("currency") or _default_currency()}
     instrument=Instrument.objects.filter(symbol=symbol,asset_class=defaults["asset_class"],exchange=defaults["exchange"],
         currency=defaults["currency"],primary_exchange="",broker_contract__isnull=True).first()
     if instrument and defaults["primary_exchange"]:
@@ -419,7 +426,7 @@ def record_gateway_command_failure(payload, gateway_session=None):
     order=_order_query(gateway_session).filter(internal_id=internal_id).first()
     if not order:return
     command_type=str(payload.get("command_type") or "");target={"PLACE_ORDER":"BROKER_BLOCKED",
-        "MODIFY_ORDER":"UNKNOWN","CANCEL_ORDER":"UNKNOWN"}.get(command_type)
+        "PLACE_OPTION_ORDER":"BROKER_BLOCKED","MODIFY_ORDER":"UNKNOWN","CANCEL_ORDER":"UNKNOWN"}.get(command_type)
     row={"broker_status":"GatewayCommandFailed","error_code":"GATEWAY_COMMAND_FAILED",
         "error_message":str(payload.get("error") or "Gateway order command failed"),
         "operator_requested":command_type=="CANCEL_ORDER","occurred_at":payload.get("occurred_at")}
@@ -487,7 +494,7 @@ def _sync_execution_row(row, gateway_session=None):
         "quantity":str(dec(row.get("quantity"),existing.quantity if existing else "0")),
         "price":str(dec(row.get("price"),existing.price if existing else "0")),
         "commission":str(dec(row.get("commission"),existing.commission if existing else "0")),
-        "currency":row.get("currency") or (existing.currency if existing else "USD"),
+        "currency":row.get("currency") or (existing.currency if existing else _default_currency()),
         "executed_at":executed_at})
 
 def process_snapshot(event, gateway_session=None):
@@ -545,7 +552,8 @@ def process_snapshot(event, gateway_session=None):
                 from apps.market_streams.services import sync_subscription_strategy_lifecycle
                 sync_subscription_strategy_lifecycle(subscription)
         return
-    if event_type in {"command.place_order.completed","command.modify_order.completed","command.cancel_order.completed"}:
+    if event_type in {"command.place_order.completed","command.place_option_order.completed",
+            "command.modify_order.completed","command.cancel_order.completed"}:
         from apps.execution.dispatch import record_gateway_command_completed
         record_gateway_command_completed(payload,gateway_session);return
     if event_type=="command.failed" and payload.get("command_type") in {"SUBSCRIBE_MARKET_DATA","CANCEL_MARKET_DATA"}:
@@ -575,7 +583,7 @@ def process_snapshot(event, gateway_session=None):
                 from apps.market_streams.services import sync_subscription_strategy_lifecycle
                 sync_subscription_strategy_lifecycle(subscription)
         return
-    if event_type=="command.failed" and payload.get("command_type") in {"PLACE_ORDER","MODIFY_ORDER","CANCEL_ORDER"}:
+    if event_type=="command.failed" and payload.get("command_type") in {"PLACE_ORDER","PLACE_OPTION_ORDER","MODIFY_ORDER","CANCEL_ORDER"}:
         record_gateway_command_failure(payload,gateway_session);return
     if event_type=="session.disconnected":
         reason=str(payload.get("error") or "IBKR connection lost")
@@ -762,7 +770,7 @@ def _sync_event_page(client, gateway_session, connection_generation):
             continue  # a backlog tick: too old for a live bar, and the sender is past it
         event_type=str(event.get("event_type") or "")
         order_event=event_type.startswith("order.") or event_type.startswith("execution.") or event_type in {
-            "command.place_order.completed","command.modify_order.completed",
+            "command.place_order.completed","command.place_option_order.completed","command.modify_order.completed",
             "command.cancel_order.completed","command.failed","snapshot.open_orders",
             "snapshot.completed_orders","snapshot.executions",
         }

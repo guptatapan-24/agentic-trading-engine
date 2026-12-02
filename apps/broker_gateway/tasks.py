@@ -18,6 +18,7 @@ from .services import (
     inspect_gateway_session,
     provision_session,
     record_provision_failure,
+    synchronize_local_finflock_broker,
     synchronize_local_paper_gateway,
 )
 
@@ -40,7 +41,15 @@ def provision_broker_session(self, session_id):
 @shared_task
 def monitor_broker_sessions():
     deployment = managed_broker_deployment_configuration()
-    if not deployment["available"]:
+    # IBKR and Zerodha children need different images; either one being configured keeps the monitor running,
+    # and sessions of a broker whose deployment is incomplete are skipped below.
+    broker_available = {
+        BrokerGatewaySession.Broker.IBKR: deployment["available"],
+        BrokerGatewaySession.Broker.ZERODHA: managed_broker_deployment_configuration(
+            BrokerGatewaySession.Broker.ZERODHA
+        )["available"],
+    }
+    if not any(broker_available.values()):
         return managed_broker_disabled_task_result(deployment)
 
     now = timezone.now()
@@ -85,7 +94,13 @@ def monitor_broker_sessions():
     local_name=str(getattr(settings,"LOCAL_PAPER_GATEWAY_CONTAINER_NAME","") or "")
     if local_name:
         sessions=sessions.exclude(child_container_name=local_name)
+    local_finflock_name=str(getattr(settings,"LOCAL_FINFLOCK_BROKER_CONTAINER_NAME","") or "")
+    if local_finflock_name and str(getattr(settings,"LOCAL_FINFLOCK_BROKER_URL","") or "").strip():
+        sessions=sessions.exclude(child_container_name=local_finflock_name)
     for session in sessions.order_by("created_at"):
+        if not broker_available.get(session.broker, False):
+            results[str(session.pk)] = f"{session.status}+BROKER_NOT_CONFIGURED"
+            continue
         try:
             results[str(session.pk)] = inspect_gateway_session(session).status
         except QCHError as exc:
@@ -128,10 +143,19 @@ def monitor_broker_sessions():
 @shared_task
 def sync_broker_events():
     local=synchronize_local_paper_gateway()
+    try:
+        local_finflock=synchronize_local_finflock_broker()
+        local_finflock_status=local_finflock.status if local_finflock else "disabled"
+    except Exception as exc:  # noqa: BLE001 -- the static Zerodha child must not stop the IBKR and managed sync
+        logger.warning("broker_gateway stage=local_finflock_sync_failed error=%s", str(exc)[:300])
+        local_finflock=None
+        local_finflock_status="ERROR"
     managed=monitor_broker_sessions()
     return {
         "local_paper_session_id":str(local.pk) if local else None,
         "local_paper_status":local.status if local else "disabled",
+        "local_finflock_session_id":str(local_finflock.pk) if local_finflock else None,
+        "local_finflock_status":local_finflock_status,
         "managed":managed,
     }
 

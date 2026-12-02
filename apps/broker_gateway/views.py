@@ -1,16 +1,19 @@
 import json
-from datetime import timedelta
-from urllib.parse import quote
+import logging
+from datetime import datetime, timedelta, timezone as dt_timezone
+from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.http import HttpResponseRedirect
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.core.views import method_guard, response
 
-from .client import GatewayClient, GatewayError
+from .client import GatewayClient, GatewayCommandRejected, GatewayError
 from .configuration import (
     ManagedBrokerGatewayUnavailable,
     managed_broker_deployment_configuration,
@@ -25,8 +28,20 @@ from .crypto import (
 )
 from .models import BrokerGatewaySession, BrokerGatewaySessionSecret, normalize_broker_mode
 from .qch import QCHBrokerClient, QCHError
-from .services import container_name_for, delete_session, temporary_secret_expiry
+from .services import container_name_for, default_initial_capital, delete_session, temporary_secret_expiry
 from .tasks import provision_broker_session
+from .zerodha import (
+    ZerodhaLoginError,
+    build_login_url,
+    exchange_request_token,
+    push_kite_token,
+    store_kite_token,
+    try_push_kite_token,
+    validate_login_state,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 CONTAINER_CONFIGURATION_FIELDS = {
@@ -88,14 +103,69 @@ def _reject_container_configuration(payload):
         raise ValueError("The Gateway image and registry authentication are configured by the server")
 
 
-def _managed_broker_preflight():
-    configuration = managed_broker_deployment_configuration()
+def _managed_broker_preflight(broker="IBKR"):
+    configuration = managed_broker_deployment_configuration(broker)
     if configuration["available"]:
         return None
-    return response(status=503, error=managed_broker_unavailable_error(configuration))
+    return response(status=503, error=managed_broker_unavailable_error(configuration, broker=broker))
+
+
+def _requested_broker(payload):
+    value = str(payload.get("broker") or BrokerGatewaySession.Broker.IBKR).strip().upper()
+    if value not in BrokerGatewaySession.Broker.values:
+        raise ValueError("broker must be IBKR or ZERODHA")
+    return value
+
+
+def _initial_capital(value):
+    if value is None or value == "":
+        return default_initial_capital()
+    if isinstance(value, bool):
+        raise ValueError("initial_capital must be a positive amount in INR")
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise ValueError("initial_capital must be a positive amount in INR") from None
+    if not amount.is_finite() or amount <= 0 or amount >= Decimal("1e17"):
+        raise ValueError("initial_capital must be a positive amount in INR")
+    return amount.quantize(Decimal("0.01"))
+
+
+def _create_zerodha_session(request, payload):
+    """POST broker-sessions/ with broker ZERODHA: {display_name, mode, initial_capital}; no username or password."""
+    if {"username", "password"} & set(payload):
+        raise ValueError("Zerodha sessions take no username or password: log in with Zerodha after creating it")
+    unavailable = _managed_broker_preflight(BrokerGatewaySession.Broker.ZERODHA)
+    if unavailable:
+        return unavailable
+    display_name = _bounded(payload.get("display_name") or "Zerodha session", "display_name", 128)
+    mode = normalize_broker_mode(payload.get("mode"))
+    if mode == BrokerGatewaySession.Mode.LIVE and not settings.ALLOW_LIVE_TRADING:
+        raise ValueError("Live Zerodha sessions require ALLOW_LIVE_TRADING=true")
+    initial_capital = _initial_capital(payload.get("initial_capital"))
+    with transaction.atomic():
+        session = BrokerGatewaySession(
+            broker=BrokerGatewaySession.Broker.ZERODHA,
+            display_name=display_name,
+            username_hint="zerodha",
+            mode=mode,
+            market_data_type=BrokerGatewaySession.MarketDataType.LIVE,
+            initial_capital=initial_capital,
+            encrypted_gateway_token=encrypt_secret(generate_service_token()),
+            # Unused for Zerodha (no remote desktop); the column is required.
+            encrypted_novnc_password=encrypt_secret(generate_novnc_password()),
+            child_container_name="pending",
+        )
+        session.child_container_name = container_name_for(session.pk, BrokerGatewaySession.Broker.ZERODHA)
+        session.full_clean()
+        session.save()
+        transaction.on_commit(lambda: provision_broker_session.delay(str(session.pk)))
+    return response(serialize_session(request, session, include_accounts=True), status=202)
 
 
 def _public_novnc_url(request, session):
+    if session.broker == session.Broker.ZERODHA:
+        return None
     if not session.child_container_name or session.status in {session.Status.STOPPING, session.Status.DELETED}:
         return None
     token, _ = issue_novnc_access_token(session.pk)
@@ -138,6 +208,7 @@ def serialize_session(request, session, *, include_accounts=False):
     accounts = _account_rows(session) if include_accounts else None
     result = {
         "id": str(session.pk),
+        "broker": session.broker,
         "display_name": session.display_name,
         "username_hint": session.username_hint,
         "mode": session.mode,
@@ -155,8 +226,17 @@ def serialize_session(request, session, *, include_accounts=False):
         "connected_at": session.connected_at,
         "last_checked_at": session.last_checked_at,
         "deleted_at": session.deleted_at,
-        "needs_novnc": session.mode == session.Mode.LIVE and session.status != session.Status.CONNECTED,
+        "needs_novnc": (
+            session.broker == session.Broker.IBKR
+            and session.mode == session.Mode.LIVE
+            and session.status != session.Status.CONNECTED
+        ),
         "novnc_url": _public_novnc_url(request, session),
+        # Zerodha (zerodha.md section 5.2). The Kite access token itself is never serialized.
+        "initial_capital": session.initial_capital,
+        "zerodha_user_id": session.zerodha_user_id,
+        "zerodha_token_expires_at": session.zerodha_token_expires_at,
+        "needs_zerodha_login": session.needs_zerodha_login,
     }
     if include_accounts:
         result["accounts"] = accounts
@@ -185,11 +265,20 @@ def sessions(request, session_id=None, action=None):
                 queryset = queryset.exclude(status=BrokerGatewaySession.Status.DELETED)
             return response([serialize_session(request, item) for item in queryset])
         if session_id is None:
+            try:
+                broker = _requested_broker(_payload(request))
+            except ValueError:  # includes invalid JSON; reported below, after the IBKR preflight as before
+                broker = BrokerGatewaySession.Broker.IBKR
+            if broker == BrokerGatewaySession.Broker.ZERODHA:
+                payload = _payload(request)
+                _reject_container_configuration(payload)
+                return _create_zerodha_session(request, payload)
             unavailable = _managed_broker_preflight()
             if unavailable:
                 return unavailable
             payload = _payload(request)
             _reject_container_configuration(payload)
+            _requested_broker(payload)
             display_name = _bounded(payload.get("display_name") or "IBKR session", "display_name", 128)
             username = _bounded(payload.get("username"), "username", 128)
             password = _bounded(payload.get("password"), "password", 512)
@@ -230,6 +319,8 @@ def sessions(request, session_id=None, action=None):
             session.refresh_from_db()
             return response({"session": serialize_session(request, session), "gateway_command": command}, status=202)
         if action == "credentials":
+            if session.broker == session.Broker.ZERODHA:
+                raise ValueError("Zerodha sessions have no credentials: use the Zerodha login instead")
             unavailable = _managed_broker_preflight()
             if unavailable:
                 return unavailable
@@ -273,7 +364,7 @@ def sessions(request, session_id=None, action=None):
                 transaction.on_commit(lambda: provision_broker_session.delay(str(session.pk)))
             return response(serialize_session(request, session, include_accounts=True), status=202)
         if request.method == "DELETE":
-            unavailable = _managed_broker_preflight()
+            unavailable = _managed_broker_preflight(session.broker)
             if unavailable:
                 return unavailable
             session, removed = delete_session(session.pk)
@@ -290,8 +381,173 @@ def sessions(request, session_id=None, action=None):
     except (ValueError, ValidationError) as exc:
         return response(status=400, error={"code": "BROKER_SESSION_INVALID", "message": str(exc), "details": {}})
     except ManagedBrokerGatewayUnavailable as exc:
-        return response(status=503, error=managed_broker_unavailable_error(exc.configuration))
+        return response(status=503, error=managed_broker_unavailable_error(exc.configuration, broker=exc.broker))
     except QCHError as exc:
         return response(status=503, error={"code": "QCH_UNAVAILABLE", "message": str(exc), "details": {}})
     except GatewayError as exc:
         return response(status=503, error={"code": "BROKER_SESSION_UNAVAILABLE", "message": str(exc), "details": {}})
+
+
+# --- Zerodha login and FinFlock Broker proxies (zerodha.md sections 4 and 5.2) ---------------------------------------
+
+def _error(status, code, message, details=None):
+    return response(status=status, error={"code": code, "message": message, "details": details or {}})
+
+
+def _zerodha_session(session_id):
+    session = BrokerGatewaySession.objects.get(pk=session_id)
+    if session.broker != session.Broker.ZERODHA:
+        raise ValueError("This endpoint is only for Zerodha sessions")
+    if session.status in {session.Status.STOPPING, session.Status.DELETED} or session.deleted_at:
+        raise ValueError("Deleted or stopping sessions cannot be used")
+    return session
+
+
+def _zerodha_view(handler):
+    def view(request, session_id, *args, **kwargs):
+        try:
+            return handler(request, _zerodha_session(session_id), *args, **kwargs)
+        except BrokerGatewaySession.DoesNotExist:
+            return _error(404, "BROKER_SESSION_NOT_FOUND", "Broker session was not found")
+        except json.JSONDecodeError:
+            return _error(400, "INVALID_JSON", "Request body must be valid JSON")
+        except ZerodhaLoginError as exc:
+            return _error(exc.http_status, exc.code, str(exc))
+        except (ValueError, ValidationError) as exc:
+            return _error(400, "BROKER_SESSION_INVALID", str(exc))
+        except GatewayCommandRejected as exc:
+            status = exc.http_status if exc.http_status and 400 <= exc.http_status < 500 else 409
+            return _error(status, exc.code, str(exc), exc.details)
+        except GatewayError as exc:
+            return _error(503, "BROKER_SESSION_UNAVAILABLE", str(exc))
+    view.__name__ = handler.__name__
+    return csrf_exempt(view)
+
+
+@_zerodha_view
+def zerodha_login_url(request, session):
+    """GET broker-sessions/<uuid>/zerodha/login-url/ -> {login_url, expires_at}."""
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    login_url, expires_at = build_login_url(session)
+    return response({
+        "login_url": login_url,
+        "expires_at": datetime.fromtimestamp(expires_at, tz=dt_timezone.utc),
+    })
+
+
+def _login_redirect(outcome, *, session_id=None, reason=None, fallback_status=200):
+    """302 to ZERODHA_LOGIN_SUCCESS_REDIRECT with ?zerodha_login=ok|error&session=<uuid>[&reason=<CODE>]."""
+    target = str(getattr(settings, "ZERODHA_LOGIN_SUCCESS_REDIRECT", "") or "").strip()
+    params = {"zerodha_login": outcome}
+    if session_id:
+        params["session"] = str(session_id)
+    if reason:
+        params["reason"] = reason
+    if not target:
+        # No Frontend configured: answer in the envelope instead of redirecting.
+        if outcome == "ok":
+            return response(params)
+        return _error(fallback_status, reason or "ZERODHA_LOGIN_FAILED", "Zerodha login failed", params)
+    parts = urlsplit(target)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in params]
+    query.extend(params.items())
+    return HttpResponseRedirect(urlunsplit(parts._replace(query=urlencode(query))))
+
+
+def zerodha_callback(request):
+    """GET broker/zerodha/callback/?request_token=..&status=success&state=.. (browser redirect from Kite).
+
+    Exempt from the API login gate (apps/core/middleware.py): it arrives as a top-level redirect from
+    kite.zerodha.com, and the signed, 10-minute `state` issued by the login-url endpoint (which does require a
+    logged-in user) authenticates it and binds it to exactly one session. The request_token is single use and only
+    exchangeable with our API secret.
+    """
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    try:
+        session_id = validate_login_state(request.GET.get("state"))
+    except ZerodhaLoginError as exc:
+        logger.warning("zerodha_login stage=callback_rejected reason=%s", exc.code)
+        return _login_redirect("error", reason=exc.code, fallback_status=400)
+    try:
+        session = _zerodha_session(session_id)
+    except (BrokerGatewaySession.DoesNotExist, ValueError):
+        return _login_redirect("error", session_id=session_id, reason="BROKER_SESSION_NOT_FOUND", fallback_status=404)
+    if str(request.GET.get("status") or "").lower() != "success":
+        return _login_redirect("error", session_id=session_id, reason="LOGIN_NOT_COMPLETED", fallback_status=400)
+    try:
+        result = exchange_request_token(request.GET.get("request_token"))
+    except ZerodhaLoginError as exc:
+        return _login_redirect("error", session_id=session_id, reason=exc.code, fallback_status=exc.http_status)
+    session = store_kite_token(session.pk, user_id=result["user_id"], access_token=result["access_token"])
+    logger.info("zerodha_login stage=token_stored session_id=%s", session.pk)
+    if session.internal_base_url:
+        # Best effort: a child that is not up yet gets the token from the session monitor. A child bound to a
+        # different Kite user refuses it (409 KITE_USER_MISMATCH): that login must not stay stored for this session.
+        try:
+            push_kite_token(session)
+        except GatewayCommandRejected as exc:
+            if exc.code == "KITE_USER_MISMATCH":
+                BrokerGatewaySession.objects.filter(pk=session.pk).update(
+                    encrypted_kite_access_token="", zerodha_token_expires_at=None, updated_at=timezone.now()
+                )
+                logger.warning("zerodha_login stage=token_push_refused session_id=%s reason=%s", session.pk, exc.code)
+                return _login_redirect("error", session_id=session.pk, reason=exc.code, fallback_status=409)
+            logger.warning("zerodha_login stage=token_push_failed session_id=%s error_code=%s", session.pk, exc.code)
+        except (GatewayError, ZerodhaLoginError) as exc:
+            logger.warning(
+                "zerodha_login stage=token_push_failed session_id=%s error_code=%s",
+                session.pk, getattr(exc, "code", type(exc).__name__),
+            )
+    return _login_redirect("ok", session_id=session.pk)
+
+
+def _required_idempotency_key(request):
+    key = str(request.headers.get("Idempotency-Key") or "").strip()
+    if not key:
+        return None, _error(400, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required")
+    if len(key) > 128:
+        return None, _error(400, "IDEMPOTENCY_KEY_INVALID", "Idempotency-Key cannot exceed 128 characters")
+    return key, None
+
+
+def _amount(value, field, *, allow_negative=False):
+    if value is None or value == "" or isinstance(value, bool):
+        raise ValueError(f"{field} is required")
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"{field} must be a number") from None
+    if not amount.is_finite() or amount == 0 or (amount < 0 and not allow_negative) or abs(amount) >= Decimal("1e17"):
+        raise ValueError(f"{field} must be a {'non-zero' if allow_negative else 'positive'} amount in INR")
+    return amount.quantize(Decimal("0.01"))
+
+
+@_zerodha_view
+def finflock(request, session, action):
+    """Proxies to the session's FinFlock Broker: account (GET), reset and capital (POST, Idempotency-Key)."""
+    if action == "account":
+        invalid = method_guard(request, "GET")
+        if invalid:
+            return invalid
+        return response(GatewayClient(session).finflock_account())
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    key, missing = _required_idempotency_key(request)
+    if missing:
+        return missing
+    if session.mode != session.Mode.PAPER:
+        raise ValueError("The FinFlock virtual account can only be changed on paper sessions")
+    payload = _payload(request)
+    client = GatewayClient(session)
+    if action == "reset":
+        capital = _amount(payload.get("initial_capital", session.initial_capital), "initial_capital")
+        result = client.finflock_reset({"initial_capital": str(capital)}, f"finflock-reset:{key}")
+        BrokerGatewaySession.objects.filter(pk=session.pk).update(initial_capital=capital, updated_at=timezone.now())
+        return response(result)
+    amount = _amount(payload.get("amount"), "amount", allow_negative=True)
+    return response(client.finflock_capital({"amount": str(amount)}, f"finflock-capital:{key}"))

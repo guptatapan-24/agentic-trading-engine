@@ -32,7 +32,7 @@ GATE_LABELS = {
     "NO_LIQUID_STRUCTURE": "Liquidity",
     "UNSUPPORTED_PROVIDER": "Chain provider",
     "NO_ELIGIBLE_STRUCTURE": "IV / POP / EV / TQS",
-    "NO_IBKR_STRUCTURE": "IBKR contracts",
+    "NO_IBKR_STRUCTURE": "Broker contracts",
     "EXPIRY_ALREADY_ENTERED": "One entry per expiry",
 }
 
@@ -399,7 +399,7 @@ def _job_row(job):
         "orders": [],
         "target_count": 0,
         "reason": (
-            f"Entry selected; waiting for executable IBKR quotes on every leg ({message})"
+            f"Entry selected; waiting for executable broker quotes on every leg ({message})"
             if waiting_quotes else f"Bar not evaluated: {message}"
         ),
         "reason_details": [f"Attempt {job.attempt_count}", f"Job status {job.status}"],

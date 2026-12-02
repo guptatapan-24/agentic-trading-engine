@@ -5,6 +5,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from apps.broker_gateway.client import GatewayClient,GatewayError
+from apps.market_data.primary import GATEWAY_PROVIDERS,session_provider
 from apps.strategies.models import StrategyInstance
 from apps.strategies.plugins import get_plugin
 from .models import MarketDataConsumerLease,MarketDataSubscription
@@ -100,7 +101,7 @@ def _cancel_stale_gateway_subscription(client,subscription_key,command_key,subsc
 
 def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,connection_generation=None,gateway_session=None):
     contract=getattr(instrument,"broker_contract",None)
-    if not contract:raise ValueError("Instrument does not have a qualified IBKR contract")
+    if not contract:raise ValueError("Instrument does not have a qualified broker contract")
     gateway_session=gateway_session or getattr(gateway,"gateway_session",None)
     instances,history,lease_count=subscription_demand(instrument,timeframe,gateway_session)
     count=len(instances)+lease_count
@@ -139,7 +140,9 @@ def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,
                 )
                 return subscription
             subscription.request_id=uuid.uuid4();subscription.provider_generation=uuid.uuid4()
-            subscription.active_provider="IBKR";subscription.fallback_state="PRIMARY";subscription.fallback_reason=""
+            provider=session_provider(gateway_session)
+            subscription.primary_provider=provider
+            subscription.active_provider=provider;subscription.fallback_state="PRIMARY";subscription.fallback_reason=""
             subscription.state="SUBSCRIBING";subscription.requested_at=timezone.now()
             subscription.gateway_connection_generation=generation
             subscription.save()
@@ -149,7 +152,7 @@ def reconcile_market_subscription(instrument,timeframe,gateway=None,force=False,
                 "asset_class":instrument.asset_class,"exchange":instrument.exchange,
                 "primary_exchange":contract.primary_exchange,
                 "currency":instrument.currency,"timeframe":timeframe,"historical_bars":history,
-                "provider":"IBKR","provider_generation":str(subscription.provider_generation)}
+                "provider":provider,"provider_generation":str(subscription.provider_generation)}
             command_key=f"market-subscribe:{session_key}:{subscription.pk}:{subscription.request_id}";action="subscribe"
         elif subscription.state!="INACTIVE" or subscription.consumer_count:
             subscription.request_id=uuid.uuid4();subscription.state="CANCELLING";subscription.requested_at=timezone.now();subscription.save()
@@ -243,7 +246,7 @@ def restore_market_subscriptions(gateway=None,gateway_session=None):
             continue
         stalled=bool(
             current and current.consumer_count and not reconnected
-            and current.state=="SUBSCRIBING" and current.active_provider=="IBKR"
+            and current.state=="SUBSCRIBING" and current.active_provider in GATEWAY_PROVIDERS
             and since_request is not None and since_request>=stall_seconds
             and (current.last_event_at is None or current.last_event_at<current.requested_at)
         )

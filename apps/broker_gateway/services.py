@@ -14,7 +14,11 @@ from apps.execution.modes import normalize_gateway_mode
 from apps.portfolios.models import TradingPortfolio
 
 from .client import GatewayClient, GatewayError
-from .configuration import configured_gateway_image, require_managed_broker_deployment
+from .configuration import (
+    configured_finflock_broker_image,
+    configured_gateway_image,
+    require_managed_broker_deployment,
+)
 from .crypto import decrypt_secret, encrypt_secret
 from .models import (
     BrokerGatewaySession,
@@ -32,8 +36,30 @@ RUNNING_CONTAINER_STATES = {"RUNNING", "STARTED", "UP", "HEALTHY"}
 EXITED_CONTAINER_STATES = {"EXITED", "DEAD", "FAILED", "STOPPED", "REMOVED"}
 
 
-def container_name_for(session_id):
+def container_name_for(session_id, broker="IBKR"):
+    if str(broker or "").upper() == BrokerGatewaySession.Broker.ZERODHA:
+        prefix = str(getattr(settings, "FINFLOCK_BROKER_CONTAINER_PREFIX", "") or "zerodha-finflock-broker").strip()
+        name = f"{prefix}-{str(session_id).replace('-', '')}"
+        if not CONTAINER_NAME_RE.fullmatch(name):
+            raise ValueError("FINFLOCK_BROKER_CONTAINER_PREFIX produces an invalid container name")
+        return name
     return f"trading-engine-ibkr-{str(session_id).replace('-', '')}"
+
+
+def default_account_alias(account_id, gateway_session=None):
+    """Alias for a newly seen account: "IBKR <id>", or for Zerodha sessions "FinFlock Paper <id>" / "Zerodha <id>"."""
+    account_id = account_id or "UNKNOWN"
+    if gateway_session is not None and gateway_session.broker == BrokerGatewaySession.Broker.ZERODHA:
+        if gateway_session.mode == BrokerGatewaySession.Mode.PAPER:
+            return f"FinFlock Paper {account_id}"[:128]
+        return f"Zerodha {account_id}"[:128]
+    return f"IBKR {account_id}"[:128]
+
+
+def default_initial_capital():
+    from decimal import Decimal
+
+    return Decimal(str(getattr(settings, "FINFLOCK_DEFAULT_INITIAL_CAPITAL_INR", "") or "1000000"))
 
 
 def temporary_secret_expiry():
@@ -85,6 +111,39 @@ def gateway_environment(session, username, password, gateway_token, novnc_passwo
         "GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS": str(
             settings.GATEWAY_IBKR_REQUEST_TIMEOUT_QUALIFY_SECONDS
         ),
+    }
+
+
+def finflock_database_environment(session):
+    if not settings.FINFLOCK_BROKER_POSTGRES_HOST:
+        return {}
+    return {
+        "POSTGRES_HOST": settings.FINFLOCK_BROKER_POSTGRES_HOST,
+        "POSTGRES_PORT": settings.FINFLOCK_BROKER_POSTGRES_PORT,
+        # One database per session, like the IBKR children: each child owns its virtual account.
+        "POSTGRES_DB": f"{settings.FINFLOCK_BROKER_POSTGRES_DB}_{session.pk.hex}",
+        "POSTGRES_USER": settings.FINFLOCK_BROKER_POSTGRES_USER,
+        "POSTGRES_PASSWORD": settings.FINFLOCK_BROKER_POSTGRES_PASSWORD,
+    }
+
+
+def finflock_environment(session, gateway_token):
+    """Environment of a FinFlock Broker child. KITE_API_SECRET is never sent: the Backend exchanges the token."""
+    capital = session.initial_capital if session.initial_capital is not None else default_initial_capital()
+    holidays = getattr(settings, "NSE_TRADING_HOLIDAYS", []) or []
+    if not isinstance(holidays, str):
+        holidays = ",".join(str(item) for item in holidays)
+    return {
+        **finflock_database_environment(session),
+        # Ephemeral, like the IBKR children: only in the QCH create request and the child process.
+        "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),
+        "GATEWAY_SERVICE_TOKEN": gateway_token,
+        "BROKER_ADAPTER": "finflock",
+        "FINFLOCK_MODE": session.mode,
+        "FINFLOCK_INITIAL_CAPITAL": str(capital),
+        "KITE_API_KEY": str(getattr(settings, "KITE_API_KEY", "") or ""),
+        "NSE_TRADING_HOLIDAYS": holidays,
+        "PORT": "8080",
     }
 
 
@@ -221,7 +280,7 @@ def synchronize_accounts(session, client, account_rows=None, summary_rows=None):
             seen.add(account_id)
             alias = "" if isinstance(row, str) else str(row.get("alias") or "")[:128]
             account, _ = BrokerAccount.objects.get_or_create(
-                account_id=account_id, defaults={"alias": alias or f"IBKR {account_id}"}
+                account_id=account_id, defaults={"alias": alias or default_account_alias(account_id, session)}
             )
             if alias and account.alias != alias:
                 account.alias = alias
@@ -364,8 +423,115 @@ def synchronize_local_paper_gateway():
         raise GatewayError("Local paper Gateway synchronization failed") from exc
 
 
+def synchronize_local_finflock_broker():
+    """Bind and synchronize the static docker-compose FinFlock Broker (paper only) without QCH.
+
+    Mirrors synchronize_local_paper_gateway for Zerodha: one ZERODHA paper session whose child is the compose
+    service at LOCAL_FINFLOCK_BROKER_URL. The Kite token is pushed again whenever the child waits for a login.
+    """
+    base_url = str(getattr(settings, "LOCAL_FINFLOCK_BROKER_URL", "") or "").strip()
+    token = str(getattr(settings, "LOCAL_FINFLOCK_BROKER_SERVICE_TOKEN", "") or "").strip()
+    child_name = str(getattr(settings, "LOCAL_FINFLOCK_BROKER_CONTAINER_NAME", "finflock-broker") or "").strip()
+    if not base_url or not token:
+        return None
+    if settings.ALLOW_LIVE_TRADING:
+        raise ValueError("The local FinFlock Broker requires ALLOW_LIVE_TRADING=false")
+    if not CONTAINER_NAME_RE.fullmatch(child_name):
+        raise ValueError("LOCAL_FINFLOCK_BROKER_CONTAINER_NAME is invalid")
+    if child_name not in base_url:
+        raise ValueError("LOCAL_FINFLOCK_BROKER_URL must use the configured container name")
+    session = BrokerGatewaySession.objects.filter(child_container_name=child_name).first()
+    if session is None:
+        session = BrokerGatewaySession.objects.create(
+            broker=BrokerGatewaySession.Broker.ZERODHA,
+            display_name="Local FinFlock Broker (paper)",
+            username_hint="zerodha",
+            mode=BrokerGatewaySession.Mode.PAPER,
+            status=BrokerGatewaySession.Status.STARTING,
+            child_container_id=child_name,
+            child_container_name=child_name,
+            internal_base_url=base_url,
+            encrypted_gateway_token=encrypt_secret(token),
+            # Unused for Zerodha (no remote desktop); the column is required.
+            encrypted_novnc_password=encrypt_secret(secrets.token_urlsafe(12)),
+            initial_capital=default_initial_capital(),
+            commands_enabled=False,
+            provisioned_at=timezone.now(),
+        )
+    else:
+        if session.mode != BrokerGatewaySession.Mode.PAPER or session.broker != BrokerGatewaySession.Broker.ZERODHA:
+            raise ValueError("The static local FinFlock Broker session must remain a Zerodha paper session")
+        try:
+            token_changed = decrypt_secret(session.encrypted_gateway_token) != token
+        except Exception:
+            token_changed = True
+        updates = {"child_container_id": child_name, "internal_base_url": base_url, "deleted_at": None}
+        if token_changed:
+            updates["encrypted_gateway_token"] = encrypt_secret(token)
+        BrokerGatewaySession.objects.filter(pk=session.pk).update(**updates)
+        session = BrokerGatewaySession.objects.get(pk=session.pk)
+    qch_state = {"name": child_name, "status": "STATIC_DOCKER_COMPOSE"}
+    try:
+        client = GatewayClient(session)
+        state = client.health() or {}
+        if normalize_gateway_mode(state.get("mode")) != BrokerGatewaySession.Mode.PAPER:
+            raise ValueError("The local FinFlock Broker did not report paper mode")
+        connected = bool(state.get("connected"))
+        status = BrokerGatewaySession.Status.CONNECTED
+        if connected:
+            synchronize_accounts(session, client)
+            from .sync import sync_events
+            sync_events(client, gateway_session=session, connection_generation=state.get("connection_generation"))
+        else:
+            status = zerodha_unconnected_status(session, state, client)
+        with transaction.atomic():
+            locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
+            locked.mark_checked(status=status, gateway_state=state, qch_state=qch_state)
+            locked.commands_enabled = connected
+            if connected:
+                locked.connected_at = locked.connected_at or timezone.now()
+            locked.lifecycle_version += 1
+            fields = [
+                "status", "last_gateway_state", "last_qch_state", "last_error",
+                "last_checked_at", "commands_enabled", "lifecycle_version", "updated_at",
+            ]
+            if connected:
+                fields.append("connected_at")
+            locked.save(update_fields=fields)
+        return BrokerGatewaySession.objects.get(pk=session.pk)
+    except Exception as exc:
+        with transaction.atomic():
+            locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
+            locked.mark_checked(status=locked.Status.DISCONNECTED, qch_state=qch_state, error=str(exc))
+            locked.commands_enabled = False
+            locked.save(update_fields=[
+                "status", "last_qch_state", "last_error", "last_checked_at", "commands_enabled", "updated_at",
+            ])
+        if isinstance(exc, (GatewayError, ValueError)):
+            raise
+        raise GatewayError("Local FinFlock Broker synchronization failed") from exc
+
+
+def zerodha_unconnected_status(session, state, client):
+    """Status of a Zerodha child that is up but not connected.
+
+    No Kite token (or an expired one) means the user must log in: WAITING_FOR_LOGIN. A child that restarted and
+    waits for a login while the Backend still holds a valid token gets the token again and is STARTING; a child
+    that is not waiting for a login is DISCONNECTED (for example its ticker dropped).
+    """
+    from .zerodha import child_waiting_for_login, try_push_kite_token
+
+    if not session.has_valid_kite_token():
+        return BrokerGatewaySession.Status.WAITING_FOR_LOGIN
+    if child_waiting_for_login(session, state):
+        if try_push_kite_token(session, client=client):
+            return BrokerGatewaySession.Status.STARTING
+        return BrokerGatewaySession.Status.WAITING_FOR_LOGIN
+    return BrokerGatewaySession.Status.DISCONNECTED
+
+
 def inspect_gateway_session(session, *, qch_client=None, container=None, synchronize=True):
-    require_managed_broker_deployment()
+    require_managed_broker_deployment(session.broker)
     qch = qch_client or QCHBrokerClient()
     if container is None:
         container = qch.find_by_name(session.child_container_name)
@@ -467,11 +633,15 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
                 ])
                 return locked
         connected = bool(state.get("connected"))
-        if not connected:
-            _log_child_diagnostics(session, client)
-        status = session.Status.CONNECTED if connected else (
-            session.Status.WAITING_FOR_2FA if session.mode == session.Mode.LIVE else session.Status.WAITING_FOR_LOGIN
-        )
+        if session.broker == session.Broker.ZERODHA:
+            # No 2FA dialog and no noVNC for Zerodha: the login is the Kite redirect (zerodha.md section 4).
+            status = session.Status.CONNECTED if connected else zerodha_unconnected_status(session, state, client)
+        else:
+            if not connected:
+                _log_child_diagnostics(session, client)
+            status = session.Status.CONNECTED if connected else (
+                session.Status.WAITING_FOR_2FA if session.mode == session.Mode.LIVE else session.Status.WAITING_FOR_LOGIN
+            )
         if synchronize and connected:
             synchronize_accounts(session, client)
             from .sync import sync_events
@@ -498,7 +668,10 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
     except GatewayError as exc:
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
-            status = locked.Status.WAITING_FOR_2FA if locked.mode == locked.Mode.LIVE else locked.Status.WAITING_FOR_LOGIN
+            if locked.broker == locked.Broker.ZERODHA:
+                status = locked.Status.WAITING_FOR_LOGIN if locked.needs_zerodha_login else locked.Status.DISCONNECTED
+            else:
+                status = locked.Status.WAITING_FOR_2FA if locked.mode == locked.Mode.LIVE else locked.Status.WAITING_FOR_LOGIN
             locked.mark_checked(status=status, qch_state=_container_state(container), error=str(exc))
             locked.commands_enabled = False
             locked.save(update_fields=[
@@ -507,8 +680,18 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
             return locked
 
 
+def _session_broker(session_id):
+    return (
+        BrokerGatewaySession.objects.filter(pk=session_id).values_list("broker", flat=True).first()
+        or BrokerGatewaySession.Broker.IBKR
+    )
+
+
 def provision_session(session_id, *, qch_client=None, sleep=time.sleep):
-    require_managed_broker_deployment()
+    broker = _session_broker(session_id)
+    require_managed_broker_deployment(broker)
+    if broker == BrokerGatewaySession.Broker.ZERODHA:
+        return _provision_finflock_session(session_id, qch_client=qch_client, sleep=sleep)
     try:
         configured_image = configured_gateway_image()
         qch = qch_client or QCHBrokerClient()
@@ -576,8 +759,52 @@ def provision_session(session_id, *, qch_client=None, sleep=time.sleep):
         return record_provision_failure(session_id, exc, final=True)
 
 
+def _provision_finflock_session(session_id, *, qch_client=None, sleep=time.sleep):
+    """Create (or adopt) the FinFlock Broker child of a Zerodha session. There are no user credentials to consume."""
+    try:
+        configured_image = configured_finflock_broker_image()
+        qch = qch_client or QCHBrokerClient()
+        session = BrokerGatewaySession.objects.get(pk=session_id)
+        if session.status in {session.Status.STOPPING, session.Status.DELETED}:
+            return session.status
+        existing = qch.find_by_name(session.child_container_name)
+        if existing is None:
+            gateway_token = decrypt_secret(session.encrypted_gateway_token)
+            try:
+                network = str(settings.QCH_SUBCONTAINER_NETWORK or "").strip() or None
+                existing = qch.create_container(
+                    name=session.child_container_name,
+                    image=configured_image,
+                    env=finflock_environment(session, gateway_token),
+                    network=network,
+                )
+            except QCHError as exc:
+                # A timed-out create can still have succeeded: resolve the expected name before any retry.
+                if not exc.retryable:
+                    raise
+                existing = qch.find_by_name(session.child_container_name)
+                if existing is None:
+                    raise exc
+        session = _adopt_container(session_id, existing)
+        deadline = time.monotonic() + max(0, float(settings.BROKER_SESSION_START_TIMEOUT_SECONDS))
+        container = existing
+        while True:
+            session = inspect_gateway_session(session, qch_client=qch, container=container, synchronize=False)
+            if session.status not in {session.Status.STARTING} or time.monotonic() >= deadline:
+                return session.status
+            sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            container = None
+    except QCHError as exc:
+        record_provision_failure(session_id, exc, final=not exc.retryable)
+        if exc.retryable:
+            raise
+        return BrokerGatewaySession.Status.ERROR
+    except Exception as exc:
+        return record_provision_failure(session_id, exc, final=True)
+
+
 def delete_session(session_id, *, qch_client=None):
-    require_managed_broker_deployment()
+    require_managed_broker_deployment(_session_broker(session_id))
     with transaction.atomic():
         session = BrokerGatewaySession.objects.select_for_update().get(pk=session_id)
         if session.status == session.Status.DELETED:
@@ -615,9 +842,12 @@ def delete_session(session_id, *, qch_client=None):
         session.last_checked_at = timezone.now()
         session.last_error = ""
         session.lifecycle_version += 1
+        # A deleted session keeps no Kite access token.
+        session.encrypted_kite_access_token = ""
+        session.zerodha_token_expires_at = None
         session.save(update_fields=[
             "status", "commands_enabled", "deleted_at", "last_checked_at", "last_error",
-            "lifecycle_version", "updated_at",
+            "lifecycle_version", "updated_at", "encrypted_kite_access_token", "zerodha_token_expires_at",
         ])
         BrokerGatewaySessionSecret.objects.filter(session=session).delete()
         BrokerSessionAccount.objects.filter(session=session).update(available=False)

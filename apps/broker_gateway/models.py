@@ -15,6 +15,11 @@ def normalize_broker_mode(value):
 
 
 class BrokerGatewaySession(models.Model):
+    class Broker(models.TextChoices):
+        IBKR = "IBKR", "Interactive Brokers"
+        # Zerodha (Kite Connect) through a FinFlock Broker child; see zerodha.md.
+        ZERODHA = "ZERODHA", "Zerodha"
+
     class Mode(models.TextChoices):
         PAPER = "paper", "Paper"
         LIVE = "live", "Live"
@@ -36,6 +41,7 @@ class BrokerGatewaySession(models.Model):
         DELETED = "DELETED", "Deleted"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    broker = models.CharField(max_length=16, choices=Broker.choices, default=Broker.IBKR, db_default=Broker.IBKR)
     display_name = models.CharField(max_length=128)
     username_hint = models.CharField(max_length=128)
     mode = models.CharField(max_length=8, choices=Mode.choices)
@@ -62,6 +68,13 @@ class BrokerGatewaySession(models.Model):
     last_checked_at = models.DateTimeField(null=True, blank=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     lifecycle_version = models.PositiveBigIntegerField(default=1)
+    # Zerodha sessions only. The FinFlock paper account starts with this capital (INR).
+    initial_capital = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    # The Kite login that last authorised this session (daily login, zerodha.md section 4).
+    zerodha_user_id = models.CharField(max_length=64, blank=True, default="", db_default="")
+    # Kite access token, Fernet-encrypted with BROKER_SESSION_ENCRYPTION_KEY. Never serialized or logged.
+    encrypted_kite_access_token = models.TextField(blank=True, default="", db_default="")
+    zerodha_token_expires_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [
@@ -76,10 +89,27 @@ class BrokerGatewaySession(models.Model):
 
     def save(self, *args, **kwargs):
         self.mode = normalize_broker_mode(self.mode)
-        if self.mode == self.Mode.LIVE:
-            # The child refuses to start a live Gateway on delayed data.
+        if self.mode == self.Mode.LIVE or self.broker == self.Broker.ZERODHA:
+            # The child refuses to start a live Gateway on delayed data, and
+            # FinFlock Broker always runs on live Kite prices.
             self.market_data_type = self.MarketDataType.LIVE
         return super().save(*args, **kwargs)
+
+    @property
+    def is_zerodha(self):
+        return self.broker == self.Broker.ZERODHA
+
+    def has_valid_kite_token(self, now=None):
+        return bool(
+            self.is_zerodha
+            and self.encrypted_kite_access_token
+            and self.zerodha_token_expires_at
+            and self.zerodha_token_expires_at > (now or timezone.now())
+        )
+
+    @property
+    def needs_zerodha_login(self):
+        return self.is_zerodha and not self.has_valid_kite_token()
 
     @property
     def is_active(self):

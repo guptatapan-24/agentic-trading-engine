@@ -2,6 +2,8 @@ from django.db import models
 from django.utils import timezone
 import uuid
 
+from apps.market_data.primary import primary_provider as default_primary_provider
+
 
 class MarketDataSubscription(models.Model):
     STATES=[(x,x) for x in ["PENDING","SUBSCRIBING","ACTIVE","DEGRADED","ERROR","CANCELLING","INACTIVE"]]
@@ -20,8 +22,10 @@ class MarketDataSubscription(models.Model):
     requested_at=models.DateTimeField(null=True,blank=True)
     last_event_at=models.DateTimeField(null=True,blank=True)
     last_error=models.TextField(blank=True)
-    primary_provider=models.CharField(max_length=16,default="IBKR")
-    active_provider=models.CharField(max_length=16,default="IBKR")
+    # Set from the gateway session on every subscribe (KITE for a Zerodha session, IBKR for an IB Gateway session);
+    # the default is the deployment's MARKET_DATA_PRIMARY_PROVIDER.
+    primary_provider=models.CharField(max_length=16,default=default_primary_provider)
+    active_provider=models.CharField(max_length=16,default=default_primary_provider)
     fallback_state=models.CharField(max_length=24,default="PRIMARY")
     fallback_reason=models.CharField(max_length=64,blank=True)
     provider_generation=models.UUIDField(default=uuid.uuid4)
@@ -207,6 +211,11 @@ class InstrumentMarketState(models.Model):
     reference_price_source = models.CharField(max_length=64, blank=True)
     market_data_type = models.CharField(max_length=16, choices=[("LIVE", "LIVE"), ("DELAYED", "DELAYED")], default="LIVE")
     provider_generation = models.UUIDField(null=True, blank=True)
+    # The latest executable option quote seen through the gateway (chain, exit gate or leg marks). Only used to price
+    # a marketable limit order (OPTION_MARKETABLE_LIMIT_BAND_PCT); never a reference price.
+    quote_bid = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    quote_ask = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
+    quote_observed_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def is_usable(self, at=None):
@@ -223,6 +232,7 @@ class InstrumentMarketState(models.Model):
         source = str(self.reference_price_source or "").strip().lower()
         if source in {
             "ibkr_historical",
+            "kite_historical",
             "finnhub_historical",
             "historical",
             "warmup",

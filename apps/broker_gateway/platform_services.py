@@ -35,7 +35,14 @@ class ServiceSpec:
 
 
 def service_names(prefix=None):
-    prefix = prefix or getattr(settings, "PLATFORM_SERVICE_PREFIX", "finflock")
+    # The Zerodha deployment runs its own sub-containers: zerodha-kafka, zerodha-flink-jobmanager, ...
+    # (zerodha.md section 8). PLATFORM_SERVICE_PREFIX is the older name of the same setting.
+    prefix = (
+        prefix
+        or getattr(settings, "PLATFORM_SERVICES_NAME_PREFIX", "")
+        or getattr(settings, "PLATFORM_SERVICE_PREFIX", "")
+        or "zerodha"
+    )
     return {"kafka": f"{prefix}-kafka", "jobmanager": f"{prefix}-flink-jobmanager", "taskmanager": f"{prefix}-flink-taskmanager"}
 
 

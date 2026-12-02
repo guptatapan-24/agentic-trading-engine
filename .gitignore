@@ -46,3 +46,7 @@ CLAUDE_*.md
 
 # Local-only copy of the ingestion secrets (never commit)
 .nfo-ingest.env
+
+# Zerodha: local secrets file and any saved Kite session (never commit)
+zerodha.env
+*.kite_session*

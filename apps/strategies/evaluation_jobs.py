@@ -518,6 +518,7 @@ def execute_strategy_evaluation_job(job_id):
             from apps.broker_gateway.client import GatewayError
             from apps.market_data.dhan_options import DhanOptionsError
             from apps.market_data.ibkr_options import IBKROptionDataUnavailable
+            from apps.market_data.primary import option_chain_provider
             from apps.strategies.option_execution import prepare_option_context
             try:
                 payload["option_context"] = prepare_option_context(
@@ -527,7 +528,7 @@ def execute_strategy_evaluation_job(job_id):
                     legs = payload["option_context"].get("legs") or []
                     raise OptionQuoteInputPending(
                         payload["option_context"].get("reason")
-                        or "Selected option contracts are waiting for executable IBKR quotes",
+                        or "Selected option contracts are waiting for executable broker quotes",
                         details={
                             "input_kind": "OPTION_QUOTES",
                             "selection_snapshot_id": payload["option_context"].get("selection_snapshot_id"),
@@ -535,7 +536,7 @@ def execute_strategy_evaluation_job(job_id):
                         },
                     )
             except IBKROptionDataUnavailable as exc:
-                raise RetryableInfrastructureError(str(exc), details={"provider": "IBKR"}) from exc
+                raise RetryableInfrastructureError(str(exc), details={"provider": option_chain_provider()}) from exc
             except DhanOptionsError as exc:
                 error_class = RetryableInfrastructureError if exc.retryable else InvalidConfigurationError
                 raise error_class(str(exc), details={"provider": "DHAN"}) from exc
@@ -543,7 +544,7 @@ def execute_strategy_evaluation_job(job_id):
                 error_class = RetryableInfrastructureError if exc.retryable else InvalidConfigurationError
                 raise error_class(
                     str(exc),
-                    details={"provider": "IBKR", "gateway_code": exc.code, **exc.details},
+                    details={"provider": option_chain_provider(), "gateway_code": exc.code, **exc.details},
                 ) from exc
         try:
             run = evaluate_instance(

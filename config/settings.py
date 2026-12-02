@@ -815,3 +815,46 @@ if SCORECARD_ENABLED:
         "scorecard-tick": {"task": "apps.scorecard.tasks.tick", "schedule": 300.0},
         "scorecard-calendar-sync": {"task": "apps.scorecard.tasks.calendar_sync", "schedule": 21600.0},
     })
+
+
+# ---------------------------------------------------------------------------
+# Zerodha (Kite Connect) and FinFlock Broker (see zerodha.md).
+# FinFlock Broker is a per-session child service with the same HTTP contract as the IBKR gateway. In PAPER it is
+# the broker (virtual account, fills on live Kite prices, Zerodha charges); in LIVE it routes to Zerodha.
+# KITE_API_KEY / KITE_API_SECRET are secrets: set them in the deployment environment, never in .env.example.
+# ---------------------------------------------------------------------------
+KITE_API_KEY = os.getenv("KITE_API_KEY", "").strip()
+KITE_API_SECRET = os.getenv("KITE_API_SECRET", "").strip()
+KITE_LOGIN_URL = os.getenv("KITE_LOGIN_URL", "https://kite.zerodha.com/connect/login").strip()
+KITE_API_ROOT = os.getenv("KITE_API_ROOT", "https://api.kite.trade").rstrip("/")
+# Where the browser lands after the Zerodha login callback (the Frontend's Broker Sessions page).
+ZERODHA_LOGIN_SUCCESS_REDIRECT = os.getenv("ZERODHA_LOGIN_SUCCESS_REDIRECT", "").strip()
+FINFLOCK_BROKER_IMAGE = os.getenv("FINFLOCK_BROKER_IMAGE", "").strip()
+FINFLOCK_BROKER_CONTAINER_PREFIX = os.getenv("FINFLOCK_BROKER_CONTAINER_PREFIX", "zerodha-finflock-broker").strip()
+FINFLOCK_BROKER_POSTGRES_HOST = os.getenv("FINFLOCK_BROKER_POSTGRES_HOST", "").strip()
+FINFLOCK_BROKER_POSTGRES_PORT = os.getenv("FINFLOCK_BROKER_POSTGRES_PORT", "5432").strip()
+FINFLOCK_BROKER_POSTGRES_DB = os.getenv("FINFLOCK_BROKER_POSTGRES_DB", "zerodha_finflock_broker").strip()
+FINFLOCK_BROKER_POSTGRES_USER = os.getenv("FINFLOCK_BROKER_POSTGRES_USER", "").strip()
+FINFLOCK_BROKER_POSTGRES_PASSWORD = os.getenv("FINFLOCK_BROKER_POSTGRES_PASSWORD", "")
+FINFLOCK_DEFAULT_INITIAL_CAPITAL_INR = os.getenv("FINFLOCK_DEFAULT_INITIAL_CAPITAL_INR", "1000000").strip()
+# Static FinFlock Broker for local runs (docker-compose), like LOCAL_PAPER_GATEWAY_URL for IBKR.
+LOCAL_FINFLOCK_BROKER_URL = os.getenv("LOCAL_FINFLOCK_BROKER_URL", "").strip()
+# Market data provider that live bars and warm-up come from: KITE (through FinFlock Broker) or IBKR.
+MARKET_DATA_PRIMARY_PROVIDER = os.getenv("MARKET_DATA_PRIMARY_PROVIDER", "KITE").strip().upper()
+# Account defaults for an NSE deployment.
+DEFAULT_ACCOUNT_CURRENCY = os.getenv("DEFAULT_ACCOUNT_CURRENCY", "INR").strip().upper()
+DEFAULT_INSTRUMENT_EXCHANGE = os.getenv("DEFAULT_INSTRUMENT_EXCHANGE", "NSE").strip().upper()
+
+
+# Zerodha login: lifetime of the signed `state` in the Kite login URL, and the Kite HTTP timeout.
+ZERODHA_LOGIN_STATE_TTL_SECONDS = int(os.getenv("ZERODHA_LOGIN_STATE_TTL_SECONDS", "600"))
+KITE_HTTP_TIMEOUT_SECONDS = float(os.getenv("KITE_HTTP_TIMEOUT_SECONDS", "10"))
+# Static local FinFlock Broker (docker-compose.options.yml): its service token and container name.
+LOCAL_FINFLOCK_BROKER_SERVICE_TOKEN = os.getenv("LOCAL_FINFLOCK_BROKER_SERVICE_TOKEN", "").strip()
+LOCAL_FINFLOCK_BROKER_CONTAINER_NAME = os.getenv("LOCAL_FINFLOCK_BROKER_CONTAINER_NAME", "finflock-broker").strip()
+# Name prefix of the Kafka/Flink QCH sub-containers (apps/broker_gateway/platform_services.py).
+PLATFORM_SERVICES_NAME_PREFIX = os.getenv("PLATFORM_SERVICES_NAME_PREFIX", "zerodha").strip()
+# Option orders on Zerodha sessions: MKT becomes a protected LIMIT (buy ask*(1+band), sell bid*(1-band), tick-rounded).
+OPTION_MARKETABLE_LIMIT_BAND_PCT = float(os.getenv("OPTION_MARKETABLE_LIMIT_BAND_PCT", "2"))
+OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS = int(os.getenv("OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS", "120"))
+OPTION_MARKETABLE_LIMIT_ALWAYS = os.getenv("OPTION_MARKETABLE_LIMIT_ALWAYS", "false").lower() == "true"

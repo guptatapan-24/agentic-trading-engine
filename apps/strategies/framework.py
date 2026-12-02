@@ -64,7 +64,10 @@ def current_version(instance):
 
 def create_instance(*, name, definition_key, portfolio, timeframe, parameters, target_configuration,
                     instrument_id=None, ticker=None, risk_policy=None, order_policy=None, execution_mode=None,
-                    exchange="SMART", currency="USD", primary_exchange=None, qualify=True, gateway=None, asset_class="STK"):
+                    exchange=None, currency=None, primary_exchange=None, qualify=True, gateway=None, asset_class="STK"):
+    from apps.instruments.defaults import default_currency, default_exchange
+    exchange = exchange or default_exchange()
+    currency = currency or default_currency()
     definition = StrategyDefinition.objects.get(key=definition_key.upper(), enabled=True)
     plugin = get_plugin(definition)
     if timeframe not in definition.supported_timeframes:
@@ -85,7 +88,7 @@ def create_instance(*, name, definition_key, portfolio, timeframe, parameters, t
         if (result.get("asset_class") != instrument.asset_class
                 or result.get("symbol") != instrument.symbol
                 or result.get("currency") != instrument.currency):
-            raise ValueError("IBKR qualified a different underlying than requested")
+            raise ValueError("The broker qualified a different underlying than requested")
         contract = record_qualified_contract(instrument, result)
     mode = require_portfolio_execution_mode(
         portfolio,
@@ -95,7 +98,7 @@ def create_instance(*, name, definition_key, portfolio, timeframe, parameters, t
         instance = StrategyInstance.objects.create(name=name, definition=definition, portfolio=portfolio, instrument=instrument,
             timeframe=timeframe, parameters=parameters, target_configuration=target_configuration or {}, risk_policy=risk_policy,
             order_policy=order_policy, execution_mode=mode, enabled=False, state="DISABLED",
-            block_reason="IBKR contract qualification pending" if not contract else "")
+            block_reason="Broker contract qualification pending" if not contract else "")
         version = _create_version(instance)
         StrategyAllocation.objects.create(strategy_instance=instance, portfolio=portfolio,
             weight=Decimal(str((target_configuration or {}).get("capital_share", 1))),
@@ -148,7 +151,7 @@ def update_instance(instance, changes):
         instance.first_evaluation_completed_at=None
         instance.execution_active_at=None
     if "instrument" in changes and not hasattr(instance.instrument,"broker_contract"):
-        instance.enabled=False;instance.state="BLOCKED";instance.block_reason="Instrument does not have a qualified IBKR contract"
+        instance.enabled=False;instance.state="BLOCKED";instance.block_reason="Instrument does not have a qualified broker contract"
     instance.clean();instance.save()
     if "target_configuration" in changes:
         StrategyAllocation.objects.filter(strategy_instance=instance, portfolio=instance.portfolio).update(
@@ -290,7 +293,7 @@ def _validate_activation(instance):
             )
     contract=getattr(instance.instrument,"broker_contract",None)
     if not contract or not contract.conid:
-        raise StrategyActivationError("Instrument does not have a qualified IBKR contract")
+        raise StrategyActivationError("Instrument does not have a qualified broker contract")
     session=instance.portfolio.gateway_session
     if session is None:
         raise StrategyActivationError("Portfolio does not have a broker Gateway session")
@@ -330,9 +333,11 @@ def _validate_activation(instance):
         raise StrategyActivationError("Strategy definition is disabled")
     plugin=get_plugin(instance.definition)
     plugin.validate_configuration(instance.parameters,instance.target_configuration)
-    if plugin.requires_option_context and settings.OPTION_CHAIN_PROVIDER not in {"IBKR", "DHAN"}:
-        raise StrategyActivationError("OPTION_CHAIN_PROVIDER must be IBKR or DHAN")
-    if plugin.requires_option_context and settings.OPTION_CHAIN_PROVIDER == "DHAN":
+    from apps.market_data.primary import GATEWAY_OPTION_CHAIN_PROVIDERS, option_chain_provider
+    chain_provider = option_chain_provider()
+    if plugin.requires_option_context and chain_provider not in {*GATEWAY_OPTION_CHAIN_PROVIDERS, "DHAN"}:
+        raise StrategyActivationError("OPTION_CHAIN_PROVIDER must be IBKR, KITE or DHAN")
+    if plugin.requires_option_context and chain_provider == "DHAN":
         if not getattr(settings,"DHAN_OPTIONS_ENABLED",False):
             raise StrategyActivationError("Dhan automatic option data is disabled")
         if not getattr(settings,"DHAN_CLIENT_ID","") or not getattr(settings,"DHAN_ACCESS_TOKEN",""):

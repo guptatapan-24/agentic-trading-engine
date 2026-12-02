@@ -15,7 +15,10 @@ def _api_prefixes():
 class ApiLoginRequiredMiddleware:
     """
     Every /api/v1/ request needs a logged-in account (any active user),
-    except the login/sign-up endpoints under /api/v1/auth/.
+    except the login/sign-up endpoints under /api/v1/auth/ and the Zerodha
+    login callback: Kite redirects the browser there top-level, and the
+    callback is authenticated by its signed, short-lived `state` (issued only
+    to a logged-in user by broker-sessions/<uuid>/zerodha/login-url/).
 
     Paths outside /api/v1 (/healthz used by the container health check,
     /readyz, /metrics, the root page) are not touched. Workers, schedulers
@@ -24,6 +27,7 @@ class ApiLoginRequiredMiddleware:
     """
 
     PUBLIC_API_PATHS = ("auth/",)
+    PUBLIC_API_EXACT_PATHS = frozenset({"broker/zerodha/callback/"})
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -34,6 +38,7 @@ class ApiLoginRequiredMiddleware:
             if (
                 relative is not None
                 and not relative.startswith(self.PUBLIC_API_PATHS)
+                and relative not in self.PUBLIC_API_EXACT_PATHS
                 and not (getattr(request, "user", None) and request.user.is_authenticated)
             ):
                 return JsonResponse(

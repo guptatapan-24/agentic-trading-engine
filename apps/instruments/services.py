@@ -1,29 +1,18 @@
 import hashlib
 import json
+import logging
 from datetime import datetime
 from decimal import Decimal
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from apps.broker_gateway.client import GatewayClient, GatewaySessionUnavailable
 from apps.audit.models import OutboxEvent
+from .defaults import (  # noqa: F401 -- re-exported: callers import the calendar map from here
+    TRADING_CALENDAR_BY_EXCHANGE, default_currency, default_exchange, default_option_exchange, trading_calendar_for,
+)
 from .models import BrokerContract, Instrument, OptionContract
 
-
-TRADING_CALENDAR_BY_EXCHANGE = {
-    "NSE": "XNSE",
-    "XNSE": "XNSE",
-    "BSE": "XBOM",
-    "BOM": "XBOM",
-    "XBOM": "XBOM",
-}
-
-
-def trading_calendar_for(exchange, primary_exchange="", currency=""):
-    for value in (primary_exchange, exchange):
-        normalized = str(value or "").strip().upper()
-        if normalized in TRADING_CALENDAR_BY_EXCHANGE:
-            return TRADING_CALENDAR_BY_EXCHANGE[normalized]
-    return "XNSE" if str(currency or "").strip().upper() == "INR" else "XNYS"
+logger = logging.getLogger(__name__)
 
 
 def _gateway(gateway=None,gateway_session=None):
@@ -65,7 +54,7 @@ def _expiration(row):
     try:
         return datetime.strptime(compact, "%Y%m%d").date()
     except ValueError as exc:
-        raise ValueError(f"Invalid option expiration returned by IBKR: {raw}") from exc
+        raise ValueError(f"Invalid option expiration returned by the broker: {raw}") from exc
 
 
 def _option_values(row):
@@ -75,13 +64,13 @@ def _option_values(row):
     right = _right(row)
     strike = _value(row, "strike", default=None)
     if not expiration or right not in {"C", "P"} or strike in (None, ""):
-        raise ValueError("IBKR option contract is missing expiration, strike, or call/put right")
+        raise ValueError("The broker option contract is missing expiration, strike, or call/put right")
     raw_multiplier = _value(row, "multiplier", default=None)
     if raw_multiplier in (None, ""):
-        raise ValueError("IBKR option contract is missing its multiplier")
+        raise ValueError("The broker option contract is missing its multiplier")
     multiplier = Decimal(str(raw_multiplier))
     if multiplier <= 0:
-        raise ValueError("IBKR option contract multiplier must be positive")
+        raise ValueError("The broker option contract multiplier must be positive")
     return {
         "expiration": expiration,
         "strike": Decimal(str(strike)),
@@ -120,39 +109,39 @@ def _validate_qualified_selection(requested, result):
     requested_conid = int(_value(requested, "conid", "conId", default=0))
     result_conid = int(_value(result, "conid", "conId", default=0))
     if not requested_conid or result_conid != requested_conid:
-        raise ValueError("IBKR qualified a different contract than the selected conId")
+        raise ValueError("The broker qualified a different contract than the selected conId")
     requested_class = _asset_class(requested)
     result_class = _asset_class(result)
     if requested_class and result_class != requested_class:
-        raise ValueError("IBKR qualified a different security type than the selected contract")
+        raise ValueError("The broker qualified a different security type than the selected contract")
     if requested_class == "OPT":
         expected = _option_values(requested)
         actual = _option_values(result)
         for field in ("expiration", "strike", "right", "multiplier", "trading_class"):
             if expected[field] != actual[field]:
-                raise ValueError(f"IBKR qualified an option with a different {field}")
+                raise ValueError(f"The broker qualified an option with a different {field}")
     requested_currency = str(_value(requested, "currency")).upper()
     result_currency = str(_value(result, "currency")).upper()
     if requested_currency and result_currency != requested_currency:
-        raise ValueError("IBKR qualified a contract in a different currency")
+        raise ValueError("The broker qualified a contract in a different currency")
 
 
 def _validate_qualified_option(requested, result):
     if _asset_class(result) != "OPT":
-        raise ValueError("IBKR did not qualify an option contract")
+        raise ValueError("The broker did not qualify an option contract")
     expected = _option_values({**requested, "asset_class": "OPT"})
     actual = _option_values(result)
     for field in ("expiration", "strike", "right", "multiplier", "trading_class"):
         if expected[field] != actual[field]:
-            raise ValueError(f"IBKR qualified an option with a different {field}")
+            raise ValueError(f"The broker qualified an option with a different {field}")
     requested_underlying = expected["underlying_conid"]
     if requested_underlying and actual["underlying_conid"] != requested_underlying:
-        raise ValueError("IBKR qualified an option for a different underlying")
+        raise ValueError("The broker qualified an option for a different underlying")
     requested_currency = str(_value(requested, "currency")).upper()
     if requested_currency and str(_value(result, "currency")).upper() != requested_currency:
-        raise ValueError("IBKR qualified an option in a different currency")
+        raise ValueError("The broker qualified an option in a different currency")
     if int(_value(result, "conid", "conId", default=0)) <= 0:
-        raise ValueError("IBKR qualified option has no conId")
+        raise ValueError("The broker qualified option has no conId")
 
 
 def search_broker_instruments(query, gateway=None, gateway_session=None, *, asset_classes=None,
@@ -192,7 +181,7 @@ def search_broker_instruments(query, gateway=None, gateway_session=None, *, asse
 def option_chain(*, underlying_instrument, gateway=None, gateway_session=None):
     contract = getattr(underlying_instrument, "broker_contract", None)
     if not contract or not contract.conid:
-        raise ValueError("Qualify the underlying IBKR contract before loading its option chain")
+        raise ValueError("Qualify the underlying broker contract before loading its option chain")
     if underlying_instrument.asset_class not in {"STK", "IND"}:
         raise ValueError("Option-chain underlying must be a stock or index")
     payload = {
@@ -218,7 +207,7 @@ def option_chain(*, underlying_instrument, gateway=None, gateway_session=None):
             "strikes": [str(value) for value in strikes],
         })
     if not chains:
-        raise ValueError("IBKR returned no usable option-chain definitions for this underlying")
+        raise ValueError("The broker returned no usable option-chain definitions for this underlying")
     return {"underlying": _contract_row({
         "conid": contract.conid,"symbol": underlying_instrument.symbol,
         "local_symbol": contract.local_symbol,"asset_class": underlying_instrument.asset_class,
@@ -235,7 +224,7 @@ def qualify_option_contract(*, underlying_instrument, expiration, strike, right,
         raise ValueError("The underlying contract must be qualified first")
     requested = {
         "symbol": underlying_instrument.symbol,"asset_class": "OPT",
-        "exchange": exchange or "SMART","currency": underlying_instrument.currency,
+        "exchange": exchange or default_option_exchange(),"currency": underlying_instrument.currency,
         "expiration": expiration,"strike": strike,"right": right,"multiplier": multiplier,
         "trading_class": trading_class,"underlying_conid": underlying.conid,
     }
@@ -247,11 +236,12 @@ def qualify_option_contract(*, underlying_instrument, expiration, strike, right,
     if existing:
         instrument = existing.instrument
         if instrument.asset_class != "OPT":
-            raise ValueError("IBKR option conId is already assigned to a non-option instrument")
+            raise ValueError("The broker option conId is already assigned to a non-option instrument")
     else:
         local_symbol = str(_value(result,"local_symbol","localSymbol",default=f"OPT-{conid}")).upper()
         instrument = Instrument.objects.create(
-            symbol=local_symbol,asset_class="OPT",exchange=str(_value(result,"exchange",default=exchange or "SMART")),
+            symbol=local_symbol,asset_class="OPT",
+            exchange=str(_value(result,"exchange",default=exchange or default_option_exchange())),
             primary_exchange=str(_value(result,"primary_exchange","primaryExchange")),
             currency=str(_value(result,"currency",default=underlying_instrument.currency)),
             multiplier=Decimal(str(_value(result,"multiplier"))),lot_size=1,fractional_support=False,
@@ -297,11 +287,13 @@ def publish_instrument_registry(contract, *, force=False):
     return event
 
 
-def resolve_instrument(*, instrument_id=None, ticker=None, asset_class="STK", exchange="SMART", currency="USD",
+def resolve_instrument(*, instrument_id=None, ticker=None, asset_class="STK", exchange=None, currency=None,
                        primary_exchange=None, conid=None, local_symbol=None, description=None, qualify=True, gateway=None,
                        gateway_session=None, expiration=None, strike=None, right=None, multiplier=None,
                        trading_class=None, underlying_conid=None):
-    """Resolve operator input to a canonical instrument and qualified IBKR contract."""
+    """Resolve operator input to a canonical instrument and qualified broker contract."""
+    exchange = exchange or default_exchange()
+    currency = currency or default_currency()
     selected_contract=BrokerContract.objects.select_related("instrument").filter(conid=int(conid)).first() if conid else None
     if selected_contract:
         if qualify:
@@ -363,7 +355,7 @@ def resolve_instrument(*, instrument_id=None, ticker=None, asset_class="STK", ex
 @transaction.atomic
 def record_qualified_contract(instrument, result):
     if not result.get("conid"):
-        raise ValueError("IBKR qualification result has no conId")
+        raise ValueError("The broker qualification result has no conId")
     previous=BrokerContract.objects.filter(instrument=instrument).values(
         "conid","primary_exchange","local_symbol").first()
     contract=BrokerContract.objects.update_or_create(instrument=instrument, defaults={"conid":int(result["conid"]),
@@ -372,7 +364,7 @@ def record_qualified_contract(instrument, result):
     option_values=_option_values(result)
     if instrument.asset_class=="OPT":
         if option_values is None:
-            raise ValueError("IBKR qualified contract is not an option")
+            raise ValueError("The broker qualified contract is not an option")
         recorded=OptionContract.objects.filter(instrument=instrument).first()
         if recorded is not None:
             # Position, execution and order rows describe the contract without
@@ -411,13 +403,13 @@ def record_qualified_contract(instrument, result):
         if minimum is not None and increment is not None:
             minimum, increment = Decimal(str(minimum)), Decimal(str(increment))
             if not minimum.is_finite() or not increment.is_finite() or minimum <= 0 or increment <= 0:
-                raise ValueError("IBKR option minimum size and size increment must be positive")
+                raise ValueError("The broker option minimum size and size increment must be positive")
             instrument.lot_size = (minimum / increment).to_integral_value(rounding=ROUND_CEILING) * increment
             updates.append("lot_size")
         if result.get("min_tick") is not None:
             tick = Decimal(str(result["min_tick"]))
             if not tick.is_finite() or tick <= 0:
-                raise ValueError("IBKR option minimum tick must be positive")
+                raise ValueError("The broker option minimum tick must be positive")
             instrument.min_tick = tick
             updates.append("min_tick")
     if primary_exchange and instrument.primary_exchange != primary_exchange:
@@ -428,10 +420,81 @@ def record_qualified_contract(instrument, result):
         instrument.save(update_fields=[*updates,"updated_at"] if hasattr(instrument,"updated_at") else updates)
     publish_instrument_registry(contract)
     from .models import InstrumentProviderMapping
+    record_kite_mapping(instrument,contract,result)
     mapping,_=InstrumentProviderMapping.objects.get_or_create(instrument=instrument,provider="FINNHUB")
     identity=(contract.conid,contract.primary_exchange,contract.local_symbol)
     if previous and identity!=(previous["conid"],previous["primary_exchange"],previous["local_symbol"]):
         mapping.status="PENDING";mapping.verification_method="";mapping.verified_at=None
-        mapping.last_error="IBKR contract identity changed; Finnhub mapping must be reverified"
+        mapping.last_error="Broker contract identity changed; Finnhub mapping must be reverified"
         mapping.save(update_fields=["status","verification_method","verified_at","last_error","updated_at"])
     return contract
+
+
+def _kite_token(result):
+    for name in ("kite_instrument_token", "instrument_token"):
+        value = result.get(name)
+        if value in (None, ""):
+            continue
+        try:
+            token = int(value)
+        except (TypeError, ValueError):
+            continue
+        if token > 0:
+            return token
+    return None
+
+
+def record_kite_mapping(instrument, contract, result):
+    """Record the Kite identity of a FinFlock Broker contract row (provider KITE).
+
+    FinFlock reports a stable int63 `conid` (sha256 of "KITE:<exchange>:<tradingsymbol>") and carries Kite's
+    `instrument_token` as `kite_instrument_token`. The token is not the conid (Kite reuses option tokens after
+    expiry), so it is kept here, with the tradingsymbol, lot size and tick, for diagnostics and reconciliation.
+    Rows without a token (IBKR) are ignored. A clash on the verified symbol (a reused tradingsymbol still
+    verified for an expired instrument) leaves the row AMBIGUOUS instead of failing the qualification.
+    """
+    from .models import InstrumentProviderMapping
+
+    token = _kite_token(result)
+    if token is None:
+        return None
+    exchange = str(_value(result, "exchange", default=instrument.exchange)).upper()
+    tradingsymbol = str(_value(
+        result, "tradingsymbol", "kite_tradingsymbol", "local_symbol", "localSymbol", default=contract.local_symbol,
+    ))
+    metadata = {
+        "instrument_token": token,
+        "exchange": exchange,
+        "tradingsymbol": tradingsymbol,
+        "conid": contract.conid,
+    }
+    for source, target in (
+        ("lot_size", "lot_size"), ("kite_lot_size", "lot_size"), ("min_size", "min_size"),
+        ("size_increment", "size_increment"), ("min_tick", "tick_size"), ("tick_size", "tick_size"),
+        ("trading_class", "name"), ("freeze_quantity", "freeze_quantity"), ("segment", "segment"),
+    ):
+        value = result.get(source)
+        if value not in (None, "") and target not in metadata:
+            metadata[target] = str(value)
+    defaults = {
+        "provider_symbol": tradingsymbol[:96], "provider_exchange": exchange[:128],
+        "currency": str(_value(result, "currency", default=instrument.currency))[:8],
+        "status": "VERIFIED", "verification_method": "AUTOMATIC", "metadata": metadata,
+        "verified_at": timezone.now(), "last_error": "",
+    }
+    try:
+        with transaction.atomic():
+            mapping, _ = InstrumentProviderMapping.objects.update_or_create(
+                instrument=instrument, provider="KITE", defaults=defaults,
+            )
+    except IntegrityError:
+        logger.warning(
+            "instrument stage=kite_mapping_conflict instrument_id=%s tradingsymbol=%s token=%s",
+            instrument.pk, tradingsymbol, token,
+        )
+        mapping, _ = InstrumentProviderMapping.objects.update_or_create(
+            instrument=instrument, provider="KITE",
+            defaults={**defaults, "status": "AMBIGUOUS", "verification_method": "", "verified_at": None,
+                      "last_error": "Kite tradingsymbol is already verified for another instrument"},
+        )
+    return mapping

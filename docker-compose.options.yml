@@ -174,6 +174,25 @@ services:
       timeout: 5s
       retries: 5
       start_period: 300s
+  finflock-broker:
+    # FinFlock Broker (Zerodha paper; zerodha.md), built from gateway/finflock_broker. Same /api/v1 contract as the
+    # IBKR gateway. Paper only here: virtual account, fills on live Kite prices. KITE_API_SECRET is never given to
+    # it: log in through the Backend's "Login with Zerodha", which pushes the access token to this service.
+    build: {context: ./gateway/finflock_broker}
+    image: ${FINFLOCK_BROKER_LOCAL_IMAGE:-finflock-broker:local}
+    environment:
+      DJANGO_SECRET_KEY: ${LOCAL_DJANGO_SECRET:?Set LOCAL_DJANGO_SECRET}
+      GATEWAY_SERVICE_TOKEN: ${LOCAL_GATEWAY_TOKEN:?Set LOCAL_GATEWAY_TOKEN}
+      ALLOWED_HOSTS: "*"
+      BROKER_ADAPTER: finflock
+      FINFLOCK_MODE: paper
+      FINFLOCK_INITIAL_CAPITAL: ${FINFLOCK_DEFAULT_INITIAL_CAPITAL_INR:-1000000}
+      KITE_API_KEY: ${KITE_API_KEY:-}
+      PORT: 8080
+    ports: ["127.0.0.1:18083:8080"]
+    volumes: ["options_finflock:/data"]
+    restart: unless-stopped
+    logging: *default-logging
   backend:
     image: finflock-trading-engine:options-local
     platform: linux/amd64
@@ -221,6 +240,14 @@ services:
       LOCAL_PAPER_GATEWAY_SERVICE_TOKEN: ${LOCAL_GATEWAY_TOKEN}
       LOCAL_PAPER_GATEWAY_NOVNC_PASSWORD: ${LOCAL_NOVNC_PASSWORD}
       BROKER_SESSION_ENCRYPTION_KEY: ${LOCAL_ENCRYPTION_KEY:?Set LOCAL_ENCRYPTION_KEY}
+      # Static local Zerodha paper session (FinFlock Broker above). The Kite key and secret come from your shell or
+      # an untracked env file (e.g. zerodha.env), never from this file.
+      LOCAL_FINFLOCK_BROKER_URL: http://finflock-broker:8080/api/v1
+      LOCAL_FINFLOCK_BROKER_SERVICE_TOKEN: ${LOCAL_GATEWAY_TOKEN}
+      LOCAL_FINFLOCK_BROKER_CONTAINER_NAME: finflock-broker
+      KITE_API_KEY: ${KITE_API_KEY:-}
+      KITE_API_SECRET: ${KITE_API_SECRET:-}
+      ZERODHA_LOGIN_SUCCESS_REDIRECT: ${ZERODHA_LOGIN_SUCCESS_REDIRECT:-}
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -228,6 +255,7 @@ services:
       flink-jobmanager: {condition: service_healthy}
       flink-taskmanager: {condition: service_started}
       paper-ibkr-gateway: {condition: service_healthy}
+      finflock-broker: {condition: service_started}
     ports: ["127.0.0.1:18000:8000"]
     restart: unless-stopped
     logging: *default-logging
@@ -237,3 +265,4 @@ volumes:
   options_kafka:
   options_postgres:
   options_gateway:
+  options_finflock:

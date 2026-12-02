@@ -56,22 +56,49 @@ def _effective_value(name):
     return getattr(settings, name, "")
 
 
-def managed_broker_deployment_configuration():
-    """Return non-secret availability metadata for managed IB Gateway sessions."""
+def _broker_key(broker):
+    return "ZERODHA" if str(broker or "IBKR").strip().upper() == "ZERODHA" else "IBKR"
+
+
+def configured_finflock_broker_image():
+    """The FinFlock Broker child image (Zerodha sessions), validated like IBKR_GATEWAY_IMAGE."""
+    configured = str(_effective_value("FINFLOCK_BROKER_IMAGE") or "")
+    if not configured.strip():
+        raise GatewayImageConfigurationError(
+            "FINFLOCK_BROKER_IMAGE is not set: build gateway/finflock_broker, push it and set the image reference"
+        )
+    if "\r" in configured or "\n" in configured:
+        raise GatewayImageConfigurationError("FINFLOCK_BROKER_IMAGE contains an invalid line break")
+    try:
+        return parse_docker_hub_image_reference(configured)
+    except GatewayImageConfigurationError as exc:
+        raise GatewayImageConfigurationError(str(exc).replace("IBKR_GATEWAY_IMAGE", "FINFLOCK_BROKER_IMAGE")) from None
+
+
+def managed_broker_deployment_configuration(broker="IBKR"):
+    """Return non-secret availability metadata for managed broker sessions.
+
+    IBKR sessions need IBKR_GATEWAY_IMAGE; Zerodha sessions need FINFLOCK_BROKER_IMAGE instead.
+    """
+    broker = _broker_key(broker)
+    image_name = "FINFLOCK_BROKER_IMAGE" if broker == "ZERODHA" else "IBKR_GATEWAY_IMAGE"
     required = {
         "BROKER_SESSION_ENCRYPTION_KEY": _effective_value("BROKER_SESSION_ENCRYPTION_KEY"),
-        "IBKR_GATEWAY_IMAGE": _effective_value("IBKR_GATEWAY_IMAGE"),
+        image_name: _effective_value(image_name),
         "QCH_APP_ID": _effective_value("QCH_APP_ID"),
         "QCH_API_HOST": _effective_value("QCH_API_HOST"),
         "QCH_SERVICE_TOKEN": _effective_value("QCH_SERVICE_TOKEN"),
     }
     missing = sorted(name for name, value in required.items() if not str(value or "").strip())
     invalid = []
-    if str(required["IBKR_GATEWAY_IMAGE"] or "").strip():
+    if str(required[image_name] or "").strip():
         try:
-            configured_gateway_image()
+            if broker == "ZERODHA":
+                configured_finflock_broker_image()
+            else:
+                configured_gateway_image()
         except GatewayImageConfigurationError:
-            invalid.append("IBKR_GATEWAY_IMAGE")
+            invalid.append(image_name)
     encryption_key = str(required["BROKER_SESSION_ENCRYPTION_KEY"] or "").strip().casefold()
     if encryption_key in EXAMPLE_ENCRYPTION_KEYS:
         invalid.append("BROKER_SESSION_ENCRYPTION_KEY")
@@ -86,26 +113,31 @@ def managed_broker_deployment_configuration():
     }
 
 
+def _unavailable_message(broker):
+    if _broker_key(broker) == "ZERODHA":
+        return "Managed FinFlock Broker is unavailable because its configuration is incomplete."
+    return "Managed IB Gateway is unavailable because QCH configuration is incomplete."
+
+
 class ManagedBrokerGatewayUnavailable(RuntimeError):
-    def __init__(self, configuration=None):
-        self.configuration = configuration or managed_broker_deployment_configuration()
-        super().__init__(
-            "Managed IB Gateway is unavailable because QCH configuration is incomplete."
-        )
+    def __init__(self, configuration=None, broker="IBKR"):
+        self.broker = _broker_key(broker)
+        self.configuration = configuration or managed_broker_deployment_configuration(self.broker)
+        super().__init__(_unavailable_message(self.broker))
 
 
-def require_managed_broker_deployment():
-    configuration = managed_broker_deployment_configuration()
+def require_managed_broker_deployment(broker="IBKR"):
+    configuration = managed_broker_deployment_configuration(broker)
     if not configuration["available"]:
-        raise ManagedBrokerGatewayUnavailable(configuration)
+        raise ManagedBrokerGatewayUnavailable(configuration, broker=broker)
     return configuration
 
 
-def managed_broker_unavailable_error(configuration=None):
-    configuration = configuration or managed_broker_deployment_configuration()
+def managed_broker_unavailable_error(configuration=None, broker="IBKR"):
+    configuration = configuration or managed_broker_deployment_configuration(broker)
     return {
         "code": "BROKER_GATEWAY_NOT_CONFIGURED",
-        "message": "Managed IB Gateway is unavailable because QCH configuration is incomplete.",
+        "message": _unavailable_message(broker),
         "details": {
             "missing": configuration["missing"],
             "invalid": configuration["invalid"],

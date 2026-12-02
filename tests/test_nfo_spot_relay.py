@@ -231,6 +231,12 @@ def test_session_resolution_requires_exactly_one_connected_paper_session(setting
         nfo_spot.resolve_session()   # a live session is never chosen implicitly
     paper = make("gw-paper")
     assert nfo_spot.resolve_session().pk == paper.pk
+    zerodha = make("ff-paper", broker=S.Broker.ZERODHA)
+    assert nfo_spot.resolve_session().pk == paper.pk   # a Zerodha / FinFlock paper session is never the spot source
+    settings.NFO_SPOT_GATEWAY_SESSION_ID = str(zerodha.pk)
+    with pytest.raises(SpotError):
+        nfo_spot.resolve_session()                     # not even when pinned
+    settings.NFO_SPOT_GATEWAY_SESSION_ID = ""
     make("gw-paper-2")
     with pytest.raises(SpotError) as info:
         nfo_spot.resolve_session()
