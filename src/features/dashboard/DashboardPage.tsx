@@ -37,7 +37,7 @@ export function DashboardPage() {
     {summary.isError && <ErrorState title="Some dashboard data may be stale" error={summary.error} onRetry={() => void summary.refetch()} compact />}
     <section className="operating-strip" aria-label="Operating status">
       <div><span>Portfolio mode</span><StatusBadge status={data.mode || 'UNKNOWN'} /></div>
-      <div><span>IBKR</span><StatusBadge status={data.gateway?.connected ? 'CONNECTED' : 'DISCONNECTED'} /></div>
+      <div><span>Broker</span><StatusBadge status={data.gateway?.connected ? 'CONNECTED' : 'DISCONNECTED'} /></div>
       <div><span>Reconciliation</span><StatusBadge status={data.reconciliation_status} /></div>
       <div><span>Portfolio</span><strong>{data.portfolio?.name || 'Not selected'}</strong></div>
     </section>

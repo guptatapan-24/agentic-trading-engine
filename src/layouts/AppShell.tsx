@@ -1,5 +1,5 @@
 import {useIsFetching, useQuery, useQueryClient} from '@tanstack/react-query'
-import {Activity, BookOpen, Bot, ChevronRight, ClipboardList, Filter, Gauge, Lightbulb, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, UserRound, X} from 'lucide-react'
+import {Activity, BookOpen, Bot, ChevronRight, ClipboardList, Filter, Gauge, Lightbulb, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Server, ServerCog, Target, UserRound, Wallet, X} from 'lucide-react'
 import {NavLink, Outlet, useLocation, useNavigate} from 'react-router-dom'
 import {authSessionQuery, logOut} from '../features/auth/session'
 import {queries} from '../api/queries'
@@ -19,7 +19,8 @@ const navigation = [
   ]},
   {label: 'Operations', items: [
     {to: '/activity', label: 'Orders & Activity', icon: Activity},
-    {to: '/ibkr-sessions', label: 'IBKR Sessions', icon: Server},
+    {to: '/broker-sessions', label: 'Broker Sessions', icon: Server},
+    {to: '/broker-console', label: 'Broker Console', icon: Wallet},
     {to: '/intelligence', label: 'Intelligence', icon: Lightbulb},
     {to: '/system', label: 'System', icon: ServerCog},
   ]},

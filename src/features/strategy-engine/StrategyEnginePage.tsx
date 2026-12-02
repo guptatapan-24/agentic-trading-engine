@@ -98,13 +98,13 @@ function ConnectDialog({onClose, onDone}: {onClose: () => void; onDone: () => vo
   return <div className="dialog-layer" role="presentation">
     <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="se-connect-title">
       <header><div><h2 id="se-connect-title">Connect IBKR</h2>
-        <p>The engine requests its own data through an existing IBKR gateway session. It never logs in or restarts the gateway; do that on the IBKR Sessions page.</p></div></header>
+        <p>The engine requests its own data through an existing IBKR gateway session. It never logs in or restarts the gateway; do that on the Broker Sessions page.</p></div></header>
       {sessions.isLoading && <Skeleton lines={3} />}
       {sessions.data && <div className="se-session-list">
         <label><input type="radio" name="se-session" checked={chosen === ''} onChange={() => setChosen('')} /> Automatic (the only connected session with commands enabled){!sessions.data.selected && ' · current'}</label>
         {sessions.data.sessions.map((x) => <label key={x.id}><input type="radio" name="se-session" checked={chosen === x.id} onChange={() => setChosen(x.id)} />
           {' '}{x.name} · {x.mode} · {x.status} · data {x.market_data_type}{x.commands_enabled ? '' : ' · commands disabled'}{sessions.data!.selected === x.id && ' · current'}</label>)}
-        {!sessions.data.sessions.length && <p className="se-muted">No IBKR gateway session exists. Create one on the IBKR Sessions page.</p>}
+        {!sessions.data.sessions.length && <p className="se-muted">No IBKR gateway session exists. Create one on the Broker Sessions page.</p>}
       </div>}
       {connect.error && <div className="se-note se-note-critical">{(connect.error as Error).message}</div>}
       <footer><button type="button" className="button-secondary" onClick={onClose}>Close</button>

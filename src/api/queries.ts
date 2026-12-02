@@ -1,5 +1,5 @@
 import {queryOptions} from '@tanstack/react-query'
-import {request, withQuery} from './client'
+import {mutationOptions, request, withQuery} from './client'
 import type {
   AllocationPolicy,
   AllocationRun,
@@ -42,6 +42,8 @@ import type {
   PortfolioBuilderReadiness,
   RecommendationBatch,
   ExecutionDiagnostics,
+  FinflockAccount,
+  ZerodhaLoginUrl,
 } from './types'
 
 const POLL_INTERVAL = 15_000
@@ -59,6 +61,15 @@ export const queries = {
     queryFn: () => request<BrokerSessionAccount[]>(`broker-sessions/${sessionId}/accounts/`),
     enabled: Boolean(sessionId),
     refetchInterval: 5_000,
+  }),
+  /** FinFlock Broker virtual account of a Zerodha session; polled every 5 s while the page is visible. */
+  finflockAccount: (sessionId?: string | null) => queryOptions({
+    queryKey: ['finflock-account', sessionId ?? 'none'],
+    queryFn: () => request<FinflockAccount>(`broker-sessions/${sessionId}/finflock/account/`),
+    enabled: Boolean(sessionId),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   }),
   system: () => queryOptions({
     queryKey: ['system'],
@@ -306,4 +317,14 @@ export const queries = {
     enabled: Boolean(batchId),
     refetchInterval: (query) => ['QUEUED', 'RUNNING'].includes(query.state.data?.status || '') ? 1_000 : false,
   }),
+}
+
+/** Broker-session commands. Money-moving FinFlock commands carry an Idempotency-Key so a retried request cannot apply twice. */
+export const brokerSessionCommands = {
+  zerodhaLoginUrl: (sessionId: string) =>
+    request<ZerodhaLoginUrl>(`broker-sessions/${sessionId}/zerodha/login-url/`),
+  finflockReset: (sessionId: string, initialCapital: string, idempotencyKey?: string) =>
+    request<unknown>(`broker-sessions/${sessionId}/finflock/reset/`, mutationOptions('POST', {initial_capital: initialCapital}, true, idempotencyKey)),
+  finflockCapital: (sessionId: string, amount: string, idempotencyKey?: string) =>
+    request<unknown>(`broker-sessions/${sessionId}/finflock/capital/`, mutationOptions('POST', {amount}, true, idempotencyKey)),
 }

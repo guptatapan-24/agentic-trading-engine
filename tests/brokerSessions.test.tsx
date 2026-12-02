@@ -49,7 +49,11 @@ afterEach(()=>vi.unstubAllGlobals())
 
 test('starts and manages multiple paper/live sessions without persisting passwords',async()=>{
   const user=userEvent.setup();render(<App />)
-  expect(await screen.findByRole('heading',{name:'IBKR Sessions'})).toBeInTheDocument()
+  // The old /ibkr-sessions path redirects to the broker-neutral page.
+  expect(await screen.findByRole('heading',{name:'Broker Sessions'})).toBeInTheDocument()
+  await waitFor(()=>expect(window.location.pathname).toBe('/broker-sessions'))
+  expect(screen.getByLabelText('Broker')).toHaveValue('ZERODHA')
+  await user.selectOptions(screen.getByLabelText('Broker'),'IBKR')
   expect(screen.getAllByRole('radio')).toHaveLength(4)
   expect(await screen.findByRole('heading',{name:'Paper alpha'})).toBeInTheDocument()
   expect(screen.getByRole('heading',{name:'Live beta'})).toBeInTheDocument()
@@ -85,6 +89,7 @@ test('starts and manages multiple paper/live sessions without persisting passwor
 test('asks whether the login has market-data subscriptions and sends the answer',async()=>{
   const user=userEvent.setup();render(<App />)
   expect(await screen.findByRole('heading',{name:'Paper alpha'})).toBeInTheDocument()
+  await user.selectOptions(screen.getByLabelText('Broker'),'IBKR')
   expect(within(screen.getByRole('heading',{name:'Paper alpha'}).closest('article')!).getByText('Delayed')).toBeInTheDocument()
   expect(within(screen.getByRole('heading',{name:'Live beta'}).closest('article')!).getByText('Real-time')).toBeInTheDocument()
 
@@ -114,10 +119,11 @@ test('keeps sessions viewable and blocks creation when managed Gateway configura
     missing:['IBKR_GATEWAY_IMAGE','QCH_API_HOST','QCH_SERVICE_TOKEN'],
     invalid:[],
   }
-  render(<App />)
+  const user=userEvent.setup();render(<App />)
 
   expect(await screen.findByRole('heading',{name:'Paper alpha'})).toBeInTheDocument()
   expect(screen.getByRole('heading',{name:'Live beta'})).toBeInTheDocument()
+  await user.selectOptions(screen.getByLabelText('Broker'),'IBKR')
   const message=await screen.findByRole('status')
   expect(message).toHaveTextContent('Managed IB Gateway session creation is unavailable.')
   expect(message).toHaveTextContent('IBKR_GATEWAY_IMAGE, QCH_API_HOST, QCH_SERVICE_TOKEN')

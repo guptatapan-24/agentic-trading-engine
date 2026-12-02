@@ -10,12 +10,17 @@ import type {
 } from '../../api/types'
 import {StatusBadge, formatMoney, formatNumber} from '../../components/ui'
 import {executionModeForSession} from '../../executionMode'
+import {brokerLabel, sessionBroker} from '../../brokers'
+import type {BrokerKind} from '../../api/types'
 import {
   buildManualOrderPayload,
   estimateManualOrderNotional,
   initialManualOrderDraft,
   manualOrderBlockingReasons,
   manualOrderResultKind,
+  MANUAL_ORDER_TYPES,
+  orderTypeLabel,
+  timeInForceOptions,
   orderTypeNeedsLimitPrice,
   orderTypeNeedsStopPrice,
   validateManualOrderDraft,
@@ -73,6 +78,8 @@ export function ManualOrderTicket({
   const instrument = instruments.find((item) => item.id === Number(draft.instrumentId)) || null
   const position = positions.find((item) => item.instrument_id === instrument?.id)
   const executionMode = executionModeForSession(session)
+  const broker = sessionBroker(session)
+  const allowedTimeInForce = timeInForceOptions(broker)
   const requiresLiveReference = draft.orderType === 'MKT' || draft.orderType === 'STP'
   const readyQuote = quote && quote.instrument_id === instrument?.id && quote.execution_usable ? quote : null
   const quoteReady = readyQuote !== null
@@ -85,6 +92,10 @@ export function ManualOrderTicket({
   const trustedReferencePrice = readyQuote?.reference_price ?? null
   const estimatedNotional = estimateManualOrderNotional(draft, trustedReferencePrice, instrument?.multiplier ?? 1)
   const busy = pending || polling
+
+  useEffect(() => {
+    if (!allowedTimeInForce.includes(draft.timeInForce)) setDraft((current) => ({...current, timeInForce: 'DAY'}))
+  }, [broker])
 
   useEffect(() => {
     if (!selectedInstrumentId) return
@@ -122,7 +133,7 @@ export function ManualOrderTicket({
   }
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const nextErrors = validateManualOrderDraft(draft, instruments)
+    const nextErrors = validateManualOrderDraft(draft, instruments, broker)
     setValidationErrors(nextErrors)
     if (Object.keys(nextErrors).length || blockers.length || busy) return
     setConfirmation({...draft})
@@ -140,7 +151,7 @@ export function ManualOrderTicket({
       <ContextValue label="Account" value={account?.account_id || 'Not selected'} detail={account?.alias} />
       <ContextValue label="Portfolio" value={portfolio?.name || 'Not selected'} />
     </div>
-    {session?.mode === 'live' && <div className="inline-warning manual-live-warning"><AlertTriangle /><div><strong>{allowLiveTrading ? 'LIVE order warning' : 'LIVE routing blocked'}</strong><p>{allowLiveTrading ? `This order will route to the live IBKR account through ${session.display_name}. Review every confirmation detail.` : 'ALLOW_LIVE_TRADING is disabled. The backend will reject Live execution.'}</p></div></div>}
+    {session?.mode === 'live' && <div className="inline-warning manual-live-warning"><AlertTriangle /><div><strong>{allowLiveTrading ? 'LIVE order warning' : 'LIVE routing blocked'}</strong><p>{allowLiveTrading ? `This order will route to the live ${brokerLabel(broker)} account through ${session.display_name}. Review every confirmation detail.` : 'ALLOW_LIVE_TRADING is disabled. The backend will reject Live execution.'}</p></div></div>}
     {blockers.length > 0 && <div className="manual-order-blockers" role="status"><strong>Submission unavailable</strong><ul>{blockers.map((reason) => <li key={reason}>{reason}</li>)}</ul></div>}
     <form className="form-grid four-columns manual-order-form" onSubmit={submit} noValidate>
       <label>Instrument
@@ -165,7 +176,7 @@ export function ManualOrderTicket({
         {validationErrors.side && <span className="field-error">{validationErrors.side}</span>}
       </label>
       <label>Order type
-        <select aria-label="Order type" value={draft.orderType} onChange={(event) => changeOrderType(event.target.value as ManualOrderType)} aria-invalid={Boolean(validationErrors.orderType)}><option>MKT</option><option>LMT</option><option>STP</option><option>STP_LMT</option></select>
+        <select aria-label="Order type" value={draft.orderType} onChange={(event) => changeOrderType(event.target.value as ManualOrderType)} aria-invalid={Boolean(validationErrors.orderType)}>{MANUAL_ORDER_TYPES.map((type) => <option key={type} value={type}>{orderTypeLabel(type, broker)}</option>)}</select>
         {validationErrors.orderType && <span className="field-error">{validationErrors.orderType}</span>}
       </label>
       <label>Quantity
@@ -182,7 +193,7 @@ export function ManualOrderTicket({
         {validationErrors.limitPrice && <span className="field-error">{validationErrors.limitPrice}</span>}
       </label>}
       <label>Time in force
-        <select aria-label="Time in force" value={draft.timeInForce} onChange={(event) => update('timeInForce', event.target.value as ManualOrderDraft['timeInForce'])} aria-invalid={Boolean(validationErrors.timeInForce)}><option>DAY</option><option>GTC</option></select>
+        <select aria-label="Time in force" value={draft.timeInForce} onChange={(event) => update('timeInForce', event.target.value as ManualOrderDraft['timeInForce'])} aria-invalid={Boolean(validationErrors.timeInForce)}>{allowedTimeInForce.map((value) => <option key={value}>{value}</option>)}</select>
         {validationErrors.timeInForce && <span className="field-error">{validationErrors.timeInForce}</span>}
       </label>
       <div className="manual-order-estimate">
@@ -201,6 +212,7 @@ export function ManualOrderTicket({
       instrument={instruments.find((item) => item.id === Number(confirmation.instrumentId)) || null}
       sessionName={session?.display_name || 'Not selected'}
       mode={executionMode}
+      broker={broker}
       accountName={account?.account_id || 'Not selected'}
       portfolioName={portfolio?.name || 'Not selected'}
       referencePrice={trustedReferencePrice}
@@ -209,7 +221,7 @@ export function ManualOrderTicket({
       onClose={() => setConfirmation(null)}
       onConfirm={confirm}
     />}
-    {result?.confirmation?.required && <IbkrWarningConfirmation
+    {broker === 'IBKR' && result?.confirmation?.required && <IbkrWarningConfirmation
       warning={result.confirmation}
       pending={warningDecisionPending === true}
       onCancel={() => onWarningDecision?.(false)}
@@ -253,6 +265,7 @@ function ManualOrderConfirmation({
   instrument,
   sessionName,
   mode,
+  broker,
   accountName,
   portfolioName,
   referencePrice,
@@ -265,6 +278,7 @@ function ManualOrderConfirmation({
   instrument: Instrument | null
   sessionName: string
   mode: ExecutionMode
+  broker: BrokerKind
   accountName: string
   portfolioName: string
   referencePrice?: string | number | null
@@ -281,7 +295,7 @@ function ManualOrderConfirmation({
     ['Instrument', instrument ? `${instrument.symbol} · ${instrument.exchange}` : 'Not selected'],
     ['Side', draft.side],
     ['Quantity', draft.quantity],
-    ['Order type', draft.orderType],
+    ['Order type', orderTypeLabel(draft.orderType, broker)],
     ...(orderTypeNeedsStopPrice(draft.orderType) ? [['Stop price', draft.stopPrice]] : []),
     ...(orderTypeNeedsLimitPrice(draft.orderType) ? [['Limit price', draft.limitPrice]] : []),
     ['Price details', draft.orderType === 'MKT'
@@ -291,7 +305,7 @@ function ManualOrderConfirmation({
         : `Limit ${formatMoney(draft.limitPrice, instrument?.currency)}${draft.orderType === 'STP_LMT' ? ` · stop ${formatMoney(draft.stopPrice, instrument?.currency)}` : ''}`],
     ['Time in force', draft.timeInForce],
     ['Estimated notional', estimatedNotional === null ? 'Not available' : formatMoney(estimatedNotional, instrument?.currency)],
-  ], [accountName, draft, estimatedNotional, instrument, mode, portfolioName, referencePrice, sessionName])
+  ], [accountName, broker, draft, estimatedNotional, instrument, mode, portfolioName, referencePrice, sessionName])
   return <div className="dialog-layer" role="presentation">
     <div className="confirm-dialog manual-order-confirmation" role="dialog" aria-modal="true" aria-labelledby="manual-order-confirm-title">
       <header><AlertTriangle /><div><h2 id="manual-order-confirm-title">Confirm {mode} manual order</h2><p>Review the exact order routed through risk, OMS, and the selected Gateway.</p></div><button type="button" className="icon-button" aria-label="Close manual order confirmation" onClick={onClose}><X /></button></header>

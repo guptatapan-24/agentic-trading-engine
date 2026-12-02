@@ -1,5 +1,6 @@
 import type {
   BrokerAccount,
+  BrokerKind,
   BrokerGatewaySession,
   BrokerSessionAccount,
   Instrument,
@@ -47,6 +48,25 @@ export const initialManualOrderDraft: ManualOrderDraft = {
   timeInForce: 'DAY',
 }
 
+export const MANUAL_ORDER_TYPES: readonly ManualOrderType[] = ['MKT', 'LMT', 'STP', 'STP_LMT']
+
+const ZERODHA_ORDER_TYPE_LABELS: Record<ManualOrderType, string> = {
+  MKT: 'Market',
+  LMT: 'Limit',
+  STP: 'SL-M',
+  STP_LMT: 'SL',
+}
+
+/** The engine keeps IBKR order-type codes; a Zerodha session shows Kite's names for the same orders. */
+export function orderTypeLabel(orderType: ManualOrderType, broker: BrokerKind = 'IBKR') {
+  return broker === 'ZERODHA' ? ZERODHA_ORDER_TYPE_LABELS[orderType] ?? orderType : orderType
+}
+
+/** FinFlock Broker rejects GTC, so a Zerodha ticket offers DAY only. */
+export function timeInForceOptions(broker: BrokerKind = 'IBKR'): ManualOrderTimeInForce[] {
+  return broker === 'ZERODHA' ? ['DAY'] : ['DAY', 'GTC']
+}
+
 export const orderTypeNeedsLimitPrice = (orderType: ManualOrderType) =>
   orderType === 'LMT' || orderType === 'STP_LMT'
 
@@ -63,7 +83,7 @@ export function isPositiveBackendDecimal(value: string) {
   return significantInteger.length <= 16 && fractional.length <= 8
 }
 
-export function validateManualOrderDraft(draft: ManualOrderDraft, instruments: Instrument[]) {
+export function validateManualOrderDraft(draft: ManualOrderDraft, instruments: Instrument[], broker: BrokerKind = 'IBKR') {
   const errors: Record<string, string> = {}
   const instrumentId = Number(draft.instrumentId)
   const instrument = instruments.find((item) => item.id === instrumentId)
@@ -88,7 +108,9 @@ export function validateManualOrderDraft(draft: ManualOrderDraft, instruments: I
   if (orderTypeNeedsStopPrice(draft.orderType) && !isPositiveBackendDecimal(draft.stopPrice)) {
     errors.stopPrice = 'Enter a positive stop price with at most 8 decimal places.'
   }
-  if (!['DAY', 'GTC'].includes(draft.timeInForce)) errors.timeInForce = 'Time in force must be DAY or GTC.'
+  if (!timeInForceOptions(broker).includes(draft.timeInForce)) {
+    errors.timeInForce = broker === 'ZERODHA' ? 'Zerodha orders support DAY only.' : 'Time in force must be DAY or GTC.'
+  }
   return errors
 }
 

@@ -1,5 +1,5 @@
 import {lazy, Suspense} from 'react'
-import {Navigate, Route, Routes} from 'react-router-dom'
+import {Navigate, Route, Routes, useLocation} from 'react-router-dom'
 import {Skeleton} from '../components/ui'
 import {AppShell} from '../layouts/AppShell'
 import {NotFoundPage} from './NotFoundPage'
@@ -22,7 +22,14 @@ const ScorecardPage = lazy(() => import('../features/scorecard/ScorecardPage').t
 const StrategyEnginePage = lazy(() => import('../features/strategy-engine/StrategyEnginePage').then((module) => ({default: module.StrategyEnginePage})))
 const SystemPage = lazy(() => import('../features/system/SystemPage').then((module) => ({default: module.SystemPage})))
 const BrokerSessionsPage = lazy(() => import('../features/broker-sessions/BrokerSessionsPage').then((module) => ({default: module.BrokerSessionsPage})))
+const BrokerConsolePage = lazy(() => import('../features/broker-console/BrokerConsolePage').then((module) => ({default: module.BrokerConsolePage})))
+
+/** Keeps the query string (e.g. ?zerodha_login=ok&session=…) when the old IBKR path is used. */
+function LegacySessionsRedirect() {
+  const location = useLocation()
+  return <Navigate to={{pathname: '/broker-sessions', search: location.search}} replace />
+}
 
 export function AppRoutes() {
-  return <Suspense fallback={<Skeleton lines={6} height={420} />}><Routes><Route path="login" element={<LoginPage />} /><Route element={<RequireAuth><AppShell /></RequireAuth>}><Route index element={<Navigate to="/dashboard" replace />} /><Route path="dashboard" element={<DashboardPage />} /><Route path="strategies" element={<StrategiesPage />} /><Route path="strategies/new" element={<CreateStrategyPage />} /><Route path="strategies/:strategyId" element={<StrategyDetailPage />} /><Route path="portfolio-builder" element={<PortfolioBuilderPage />} /><Route path="portfolio" element={<PortfolioPage />} /><Route path="strategy-engine" element={<StrategyEnginePage />} /><Route path="trading/strategy-engine" element={<Navigate to="/strategy-engine" replace />} /><Route path="scorecard" element={<ScorecardPage />} /><Route path="trading/scorecard" element={<Navigate to="/scorecard" replace />} /><Route path="activity" element={<OrdersActivityPage />} /><Route path="ibkr-sessions" element={<BrokerSessionsPage />} /><Route path="intelligence" element={<Navigate to="/intelligence/episodes" replace />} /><Route path="intelligence/episodes" element={<EpisodesPage />} /><Route path="intelligence/episodes/:episodeId/report" element={<ReportPage />} /><Route path="intelligence/live" element={<LivePage />} /><Route path="intelligence/sessions" element={<SessionsPage />} /><Route path="intelligence/learning" element={<LearningPage />} /><Route path="system" element={<SystemPage />} /><Route path="*" element={<NotFoundPage />} /></Route></Routes></Suspense>
+  return <Suspense fallback={<Skeleton lines={6} height={420} />}><Routes><Route path="login" element={<LoginPage />} /><Route element={<RequireAuth><AppShell /></RequireAuth>}><Route index element={<Navigate to="/dashboard" replace />} /><Route path="dashboard" element={<DashboardPage />} /><Route path="strategies" element={<StrategiesPage />} /><Route path="strategies/new" element={<CreateStrategyPage />} /><Route path="strategies/:strategyId" element={<StrategyDetailPage />} /><Route path="portfolio-builder" element={<PortfolioBuilderPage />} /><Route path="portfolio" element={<PortfolioPage />} /><Route path="strategy-engine" element={<StrategyEnginePage />} /><Route path="trading/strategy-engine" element={<Navigate to="/strategy-engine" replace />} /><Route path="scorecard" element={<ScorecardPage />} /><Route path="trading/scorecard" element={<Navigate to="/scorecard" replace />} /><Route path="activity" element={<OrdersActivityPage />} /><Route path="broker-sessions" element={<BrokerSessionsPage />} /><Route path="ibkr-sessions" element={<LegacySessionsRedirect />} /><Route path="broker-console" element={<BrokerConsolePage />} /><Route path="intelligence" element={<Navigate to="/intelligence/episodes" replace />} /><Route path="intelligence/episodes" element={<EpisodesPage />} /><Route path="intelligence/episodes/:episodeId/report" element={<ReportPage />} /><Route path="intelligence/live" element={<LivePage />} /><Route path="intelligence/sessions" element={<SessionsPage />} /><Route path="intelligence/learning" element={<LearningPage />} /><Route path="system" element={<SystemPage />} /><Route path="*" element={<NotFoundPage />} /></Route></Routes></Suspense>
 }

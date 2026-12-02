@@ -5,9 +5,19 @@ export function toNumber(value: DecimalValue | undefined) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+/** Locale for a currency's digit grouping: rupees always use Indian lakh/crore grouping (₹10,00,000). */
+export function localeForCurrency(currency?: string | null) {
+  return currency?.toUpperCase() === 'INR' ? 'en-IN' : undefined
+}
+
 export function formatMoney(value: DecimalValue | undefined, currency = 'USD') {
   if (value === null || value === undefined || value === '') return '—'
-  return new Intl.NumberFormat(undefined, {style: 'currency', currency, maximumFractionDigits: 2}).format(toNumber(value))
+  const code = currency || 'USD'
+  return new Intl.NumberFormat(localeForCurrency(code), {style: 'currency', currency: code, maximumFractionDigits: 2}).format(toNumber(value))
+}
+
+export function formatInr(value: DecimalValue | undefined) {
+  return formatMoney(value, 'INR')
 }
 
 export function formatNumber(value: DecimalValue | undefined, maximumFractionDigits = 4) {

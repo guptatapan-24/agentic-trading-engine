@@ -86,7 +86,7 @@ export function CreateStrategyPage() {
   const validateStep = () => {
     let error = ''
     if (step === 0 && !draft.ticker.trim()) error = 'Enter a ticker before continuing.'
-    else if (step === 0 && !resolution?.conid) error = 'Select and qualify an exact IBKR contract before continuing.'
+    else if (step === 0 && !resolution?.conid) error = 'Select and qualify an exact broker contract before continuing.'
     if (step === 1 && (!draft.name.trim() || !draft.definitionKey || !draft.timeframe)) error = 'Choose a definition and timeframe, and name this instance.'
     if (step === 2 && definition && !catalogue) {
       const missing = (definition.parameter_schema.required || []).filter((key) => draft.parameters[key] === undefined || draft.parameters[key] === null || draft.parameters[key] === '')
@@ -106,7 +106,7 @@ export function CreateStrategyPage() {
     <PageHeader eyebrow="Strategies / New" title="Create a strategy" description={`Build for ${portfolio?.name || 'the selected portfolio'}. Execution mode comes from its assigned Gateway session${executionMode ? ` (${executionModeLabel(executionMode)})` : ''}.`} actions={<Link className="button-secondary" to="/strategies"><ArrowLeft />Back to strategies</Link>} />
     <ol className="wizard-steps" aria-label="Create strategy progress">{steps.map((label, index) => <li key={label} className={index === step ? 'active' : index < step ? 'complete' : ''}><span>{index < step ? <Check /> : index + 1}</span><strong>{label}</strong></li>)}</ol>
     <TerminalPanel id="create-strategy-wizard" className="wizard-panel" collapsible={false}>
-      {step === 0 && <div className="wizard-content"><div className="wizard-heading"><span>1</span><div><h2>Choose the instrument or option underlying</h2><p>Search IBKR by ticker or company name, then select and qualify the exact stock or index underlying through this portfolio&apos;s assigned Gateway.</p></div></div><BrokerInstrumentSearch value={draft.ticker} suggestions={instruments.data || []} autoFocus includeIndices portfolioId={selectedPortfolioId} gatewaySessionId={executionSession?.id} onValueChange={(ticker) => setDraft((current) => ({...current, ticker}))} onContractSelected={(contract) => setDraft((current) => ({...current, exchange: contract.exchange}))} onResolved={(value) => {setResolution(value); setValidation(null)}} /></div>}
+      {step === 0 && <div className="wizard-content"><div className="wizard-heading"><span>1</span><div><h2>Choose the instrument or option underlying</h2><p>Search the broker by ticker or company name, then select and qualify the exact stock or index underlying through this portfolio&apos;s assigned Gateway.</p></div></div><BrokerInstrumentSearch value={draft.ticker} suggestions={instruments.data || []} autoFocus includeIndices portfolioId={selectedPortfolioId} gatewaySessionId={executionSession?.id} onValueChange={(ticker) => setDraft((current) => ({...current, ticker}))} onContractSelected={(contract) => setDraft((current) => ({...current, exchange: contract.exchange}))} onResolved={(value) => {setResolution(value); setValidation(null)}} /></div>}
       {step === 1 && <WizardDefinition draft={draft} setDraft={setDraft} definitions={definitions.data || []} definition={definition} onDefinition={selectDefinition} />}
       {step === 2 && (catalogue
         ? <WizardRiskProfile catalogue={catalogue} value={selectedProfile} onChange={(riskProfile) => setDraft((current) => ({...current, riskProfile}))} />

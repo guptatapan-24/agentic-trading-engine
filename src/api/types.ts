@@ -43,6 +43,8 @@ export interface GatewayStatus {
 }
 
 export type BrokerSessionMode = 'paper' | 'live'
+/** Which broker a gateway session talks to. Rows from an older Backend carry no field and are IBKR. */
+export type BrokerKind = 'IBKR' | 'ZERODHA'
 /** What the IBKR login is entitled to; the child requests exactly this type. */
 export type BrokerMarketDataType = 'LIVE' | 'DELAYED'
 export type BrokerSessionStatus = 'CREATING' | 'STARTING' | 'WAITING_FOR_LOGIN' | 'WAITING_FOR_2FA' | 'CONNECTED' | 'DISCONNECTED' | 'LOGIN_FAILED' | 'ERROR' | 'STOPPING' | 'DELETED'
@@ -76,6 +78,75 @@ export interface BrokerGatewaySession {
   market_data_type: BrokerMarketDataType
   accounts?: BrokerSessionAccount[]
   default_portfolio_id?: number | null
+  broker?: BrokerKind
+  /** Paper starting capital (INR decimal string) for Zerodha / FinFlock sessions. */
+  initial_capital?: string | null
+  zerodha_user_id?: string | null
+  zerodha_token_expires_at?: string | null
+  needs_zerodha_login?: boolean
+}
+
+export interface ZerodhaLoginUrl {
+  login_url: string
+}
+
+export interface FinflockPosition {
+  symbol: string
+  local_symbol: string
+  exchange: string
+  quantity: DecimalValue
+  average_cost: DecimalValue
+  market_price: DecimalValue
+  unrealised_pnl: DecimalValue
+  realised_pnl: DecimalValue
+  product: string
+}
+
+export interface FinflockCharges {
+  brokerage: DecimalValue
+  stt: DecimalValue
+  exchange_txn: DecimalValue
+  sebi: DecimalValue
+  stamp_duty: DecimalValue
+  gst: DecimalValue
+}
+
+export interface FinflockFill {
+  execution_id: string
+  symbol: string
+  side: string
+  quantity: DecimalValue
+  price: DecimalValue
+  executed_at: string
+  commission: DecimalValue
+  charges?: Partial<FinflockCharges> | null
+}
+
+export interface FinflockLedgerEntry {
+  at: string
+  kind: string
+  amount: DecimalValue
+  balance: DecimalValue
+  reference: string
+  note: string
+}
+
+export interface FinflockAccount {
+  account_id: string
+  mode: BrokerSessionMode
+  currency: string
+  initial_capital: DecimalValue
+  cash: DecimalValue
+  available_funds: DecimalValue
+  margin_used: DecimalValue
+  realised_pnl: DecimalValue
+  unrealised_pnl: DecimalValue
+  charges_today: DecimalValue
+  charges_total: DecimalValue
+  net_liquidation: DecimalValue
+  positions: FinflockPosition[]
+  recent_fills: FinflockFill[]
+  ledger: FinflockLedgerEntry[]
 }
 
 export interface BrokerAccount {
