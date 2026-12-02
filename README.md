@@ -19,7 +19,7 @@ All feature routes are lazy-loaded while the terminal shell remains mounted.
 
 ## Zerodha deployment
 
-This branch targets the Zerodha deployment: the Vite/nginx base path is `/zerodha_trading_engine_frontend/` and the default `BACKEND_API_URL` is `https://qfsplatform.com/zerodha_trading_engine_backend/api/v1` (Dockerfile, `public/runtime-config.js`, the entrypoint default and `.env.example` agree). The Backend's `ZERODHA_LOGIN_SUCCESS_REDIRECT` should point at `<frontend>/broker-sessions`; the page reads `?zerodha_login=ok|error&session=<uuid>`. INR amounts render as ₹ with Indian digit grouping.
+This branch targets the Zerodha deployment: the Vite/nginx base path is `/qfsplatform/zerodha_trading_engine_frontend/` and the default `BACKEND_API_URL` is `https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1` (Dockerfile, `public/runtime-config.js`, the entrypoint default and `.env.example` agree). The Backend's `ZERODHA_LOGIN_SUCCESS_REDIRECT` should point at `<frontend>/broker-sessions`; the page reads `?zerodha_login=ok|error&session=<uuid>`. INR amounts render as ₹ with Indian digit grouping.
 
 ## Terminal shell and preferences
 
@@ -56,10 +56,10 @@ npm run build
 
 `npm test` runs Vitest and React Testing Library coverage for routes, workflows, responsive shell state, persisted panels, chart normalization, and safety controls. `npm run build` runs TypeScript project compilation before creating the Vite production bundle.
 
-The production Docker build defaults to the normalized Vite base `/zerodha_trading_engine_frontend/`; React Router reads Vite's resulting `BASE_URL`, so router and asset paths cannot diverge. A real process-level `VITE_APP_BASE_PATH` build override is supported for non-QFS builds. Local Vite uses the relative `/api/v1` client path and proxies it to `http://localhost:8000`.
+The production Docker build defaults to the normalized Vite base `/qfsplatform/zerodha_trading_engine_frontend/`; React Router reads Vite's resulting `BASE_URL`, so router and asset paths cannot diverge. A real process-level `VITE_APP_BASE_PATH` build override is supported for non-QFS builds. Local Vite uses the relative `/api/v1` client path and proxies it to `http://localhost:8000`.
 
-Run `docker build -t trading-engine-frontend .` from this directory. The image builds from `Frontend` alone and contains no `.env`. At container start, the validated single-line HTTP(S) `BACKEND_API_URL` generates uncached `runtime-config.js`; production uses `https://qfsplatform.com/zerodha_trading_engine_backend/api/v1`. Values containing whitespace, line breaks, quotes, or other unsafe JavaScript characters stop container startup.
+Run `docker build -t trading-engine-frontend .` from this directory. The image builds from `Frontend` alone and contains no `.env`. At container start, the validated single-line HTTP(S) `BACKEND_API_URL` generates uncached `runtime-config.js`; production uses `https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1`. Values containing whitespace, line breaks, quotes, or other unsafe JavaScript characters stop container startup.
 
-Nginx listens on `${PORT:-5173}`, permanently redirects the exact `/zerodha_trading_engine_frontend` path to `/zerodha_trading_engine_frontend/`, and serves assets, lazy chunks, health, runtime configuration, and SPA deep links whether QFS preserves the prefix or strips it. It does not proxy an API path or use Docker DNS. Managed noVNC links always come from the Backend session API.
+Nginx listens on `${PORT:-5173}`, permanently redirects the exact `/qfsplatform/zerodha_trading_engine_frontend` path to `/qfsplatform/zerodha_trading_engine_frontend/`, and serves assets, lazy chunks, health, runtime configuration, and SPA deep links whether QFS preserves the prefix or strips it. It does not proxy an API path or use Docker DNS. Managed noVNC links always come from the Backend session API.
 
 The Frontend and Backend are the only public QFS applications. The Gateway source directory builds a private child image and supplies no Frontend deployment variables.

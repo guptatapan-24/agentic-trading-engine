@@ -1,6 +1,6 @@
 FROM node:22-alpine AS build
 WORKDIR /app
-ARG VITE_APP_BASE_PATH=/zerodha_trading_engine_frontend/
+ARG VITE_APP_BASE_PATH=/qfsplatform/zerodha_trading_engine_frontend/
 ENV VITE_APP_BASE_PATH=$VITE_APP_BASE_PATH
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -9,7 +9,7 @@ RUN npm run build
 
 FROM nginx:1.27-alpine
 ENV PORT=8000 \
-    BACKEND_API_URL=https://qfsplatform.com/zerodha_trading_engine_backend/api/v1
+    BACKEND_API_URL=https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY runtime-config.template.js /etc/trading-engine/runtime-config.template.js

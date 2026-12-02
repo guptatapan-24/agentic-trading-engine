@@ -9,7 +9,7 @@ function normalizeBase(value: string) {
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const defaultBase = mode === 'production' ? '/zerodha_trading_engine_frontend/' : '/'
+  const defaultBase = mode === 'production' ? '/qfsplatform/zerodha_trading_engine_frontend/' : '/'
   const configuredBase = process.env.VITE_APP_BASE_PATH || env.VITE_APP_BASE_PATH || defaultBase
   const base = mode === 'test' ? '/' : normalizeBase(configuredBase)
   return {

@@ -20,13 +20,13 @@ if ((dockerfile + environmentExample + viteConfig).includes(obsoleteApiVariable)
 if (dockerfile.includes('http://backend:8000') || environmentExample.includes('http://backend:8000')) {
   throw new Error('Frontend production configuration uses Docker DNS')
 }
-if (!nginx.includes('location = /zerodha_trading_engine_frontend { return 301 /zerodha_trading_engine_frontend/; }')) {
+if (!nginx.includes('location = /qfsplatform/zerodha_trading_engine_frontend { return 301 /qfsplatform/zerodha_trading_engine_frontend/; }')) {
   throw new Error('Exact Frontend base-path redirect is missing')
 }
 if (!nginx.includes('absolute_redirect off;')) {
   throw new Error('Frontend redirects must not expose the container port')
 }
-if (!nginx.includes('^/zerodha_trading_engine_frontend/(.*)$') || !nginx.includes('location / { try_files')) {
+if (!nginx.includes('^/qfsplatform/zerodha_trading_engine_frontend/(.*)$') || !nginx.includes('location / { try_files')) {
   throw new Error('Prefix-preserved and prefix-stripped SPA fallbacks are required')
 }
 if (!nginx.includes('Cache-Control "no-store"')) {
@@ -35,7 +35,7 @@ if (!nginx.includes('Cache-Control "no-store"')) {
 if (!entrypoint.includes("^https?://") || !entrypoint.includes('single-line HTTP or HTTPS URL')) {
   throw new Error('Runtime Backend URL validation is missing')
 }
-if (!environmentExample.includes('BACKEND_API_URL=https://qfsplatform.com/zerodha_trading_engine_backend/api/v1')) {
+if (!environmentExample.includes('BACKEND_API_URL=https://finflockqfsplatform.cloud/qfsplatform/zerodha_trading_engine_backend/api/v1')) {
   throw new Error('Frontend QFS Backend URL is missing')
 }
 if (!viteConfig.includes('process.env.VITE_APP_BASE_PATH')) {
