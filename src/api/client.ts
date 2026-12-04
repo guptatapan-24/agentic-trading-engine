@@ -1,6 +1,8 @@
 import type {ApiEnvelope} from './types'
 
-const configuredBase = window.__TRADING_ENGINE_CONFIG__?.apiBaseUrl || '/api/v1'
+// The dev server (npm run dev) always uses its own /api/v1 proxy; public/runtime-config.js holds the hosted Backend URL,
+// which the browser would block (CORS) from localhost. Production builds read the runtime config.
+const configuredBase = (import.meta.env.DEV ? '' : window.__TRADING_ENGINE_CONFIG__?.apiBaseUrl) || '/api/v1'
 export const API_BASE_URL = configuredBase.replace(/\/$/, '')
 
 export class ApiError extends Error {

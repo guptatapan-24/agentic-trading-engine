@@ -1,4 +1,4 @@
-import {mutationOptions, request, withQuery} from '../../api/client'
+import {API_BASE_URL, mutationOptions, request, withQuery} from '../../api/client'
 import type {CalendarDay, InstanceDetail, Settings, Summary, TodayRow} from './types'
 
 const BASE = 'scorecard'
@@ -18,6 +18,6 @@ export function post<T = unknown>(path: string, payload: Record<string, unknown>
 }
 
 export function downloadUrl(key: string, kind: 'trades' | 'equity', asOf: string, mode: string) {
-  const base = (window.__TRADING_ENGINE_CONFIG__?.apiBaseUrl || '/api/v1').replace(/\/$/, '')
+  const base = API_BASE_URL
   return `${base}/${BASE}/instance/${encodeURIComponent(key)}/${kind}/?format=csv&as_of=${asOf}&mode=${mode}`
 }
