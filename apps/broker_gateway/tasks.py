@@ -102,7 +102,7 @@ def monitor_broker_sessions():
             results[str(session.pk)] = f"{session.status}+BROKER_NOT_CONFIGURED"
             continue
         try:
-            results[str(session.pk)] = inspect_gateway_session(session).status
+            results[str(session.pk)] = inspect_gateway_session(session, recreate_missing=True).status
         except QCHError as exc:
             if exc.retryable:
                 # The observation failed, not the session. Overwriting a live

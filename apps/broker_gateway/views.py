@@ -28,7 +28,13 @@ from .crypto import (
 )
 from .models import BrokerGatewaySession, BrokerGatewaySessionSecret, normalize_broker_mode
 from .qch import QCHBrokerClient, QCHError
-from .services import container_name_for, default_initial_capital, delete_session, temporary_secret_expiry
+from .services import (
+    container_name_for,
+    default_initial_capital,
+    delete_session,
+    recover_missing_child,
+    temporary_secret_expiry,
+)
 from .tasks import provision_broker_session
 from .zerodha import (
     ZerodhaLoginError,
@@ -246,6 +252,26 @@ def serialize_session(request, session, *, include_accounts=False):
     return result
 
 
+def _reconnect_missing_child(request, session):
+    """Answer a reconnect whose child container is gone, or None to reconnect as usual.
+
+    A reconnect is a command to the child itself, so it cannot help once QCH
+    has removed the child (for example on an app redeploy). A Zerodha child is
+    recreated instead (202); an IBKR session needs its credentials again (409).
+    """
+    outcome, session = recover_missing_child(session)
+    if outcome == "PRESENT":
+        return None
+    if outcome == BrokerGatewaySession.Status.LOGIN_FAILED:
+        return _error(
+            409,
+            "BROKER_CONTAINER_MISSING",
+            "The IBKR gateway container no longer exists. Re-enter credentials to start a new one.",
+            {"session": serialize_session(request, session)},
+        )
+    return response({"session": serialize_session(request, session), "recreating_container": True}, status=202)
+
+
 @csrf_exempt
 def sessions(request, session_id=None, action=None):
     if session_id is None:
@@ -312,6 +338,9 @@ def sessions(request, session_id=None, action=None):
         if action == "accounts":
             return response(_account_rows(session))
         if action == "reconnect":
+            missing = _reconnect_missing_child(request, session)
+            if missing is not None:
+                return missing
             command = GatewayClient(session, purpose="reconnect").reconnect()
             BrokerGatewaySession.objects.filter(pk=session.pk).update(
                 status=BrokerGatewaySession.Status.STARTING, last_error="", last_checked_at=timezone.now()

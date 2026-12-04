@@ -2,7 +2,7 @@ import logging
 import re
 import secrets
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import requests
 from django.conf import settings
@@ -530,7 +530,150 @@ def zerodha_unconnected_status(session, state, client):
     return BrokerGatewaySession.Status.DISCONNECTED
 
 
-def inspect_gateway_session(session, *, qch_client=None, container=None, synchronize=True):
+MISSING_CONTAINER_STATUS = "MISSING"
+
+
+def _missing_child_state(session, *, recreate_requested_at=None):
+    state = {"name": session.child_container_name, "status": MISSING_CONTAINER_STATUS}
+    if recreate_requested_at:
+        state["recreate_requested_at"] = recreate_requested_at
+    return state
+
+
+def _recreate_recently_requested(session, now):
+    """True while an earlier recreation of this child is inside its cooldown.
+
+    The marker lives in last_qch_state: provisioning replaces it with the new
+    container's state on success, and record_provision_failure leaves it in
+    place, so a child that cannot be recreated is retried once per cooldown
+    rather than on every monitor tick.
+    """
+    state = session.last_qch_state or {}
+    if state.get("status") != MISSING_CONTAINER_STATUS or not state.get("recreate_requested_at"):
+        return False
+    try:
+        requested_at = datetime.fromisoformat(str(state["recreate_requested_at"]))
+    except ValueError:
+        return False
+    cooldown = max(0, int(getattr(settings, "BROKER_SESSION_RECREATE_COOLDOWN_SECONDS", 300)))
+    return now - requested_at < timedelta(seconds=cooldown)
+
+
+def _handle_missing_child(session, *, recreate):
+    """Record a child that QCH no longer lists and that does not answer /healthz.
+
+    QCH removes an app's sub-containers when the app is redeployed or
+    restarted, and nothing else brings them back. With `recreate` (the session
+    monitor), a Zerodha child is provisioned again: it holds no login state and
+    the Backend pushes the stored Kite token to the new child. An IBKR child
+    cannot be: its credentials were single-use and are gone, so the session
+    moves to LOGIN_FAILED and asks for them again. Without `recreate` the
+    session goes to ERROR, as before. Either way last_qch_state says MISSING,
+    so the UI stops showing the RUNNING state recorded before the child left.
+    """
+    now = timezone.now()
+    container_name = session.child_container_name
+    enqueue = False
+    with transaction.atomic():
+        locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
+        if locked.status in {locked.Status.STOPPING, locked.Status.DELETED}:
+            return locked
+        auto_recreate = recreate and bool(getattr(settings, "BROKER_SESSION_AUTO_RECREATE", True))
+        qch_state = _missing_child_state(locked)
+        if auto_recreate and locked.broker == locked.Broker.ZERODHA:
+            if _recreate_recently_requested(locked, now):
+                # A recreation is already in flight or failed recently: keep its
+                # marker, and keep STARTING/CREATING while it may still succeed.
+                qch_state = dict(locked.last_qch_state)
+                status = (
+                    locked.status
+                    if locked.status in {locked.Status.STARTING, locked.Status.CREATING}
+                    else locked.Status.ERROR
+                )
+                error = (
+                    f"QCH listed no child container named {container_name!r}; "
+                    "recreating it was requested recently and has not succeeded yet"
+                )
+            else:
+                qch_state = _missing_child_state(locked, recreate_requested_at=now.isoformat())
+                status = locked.Status.STARTING if locked.provisioned_at else locked.Status.CREATING
+                error = (
+                    f"QCH listed no child container named {container_name!r}, "
+                    "and it did not answer /healthz; recreating it"
+                )
+                enqueue = True
+        elif auto_recreate and locked.broker == locked.Broker.IBKR:
+            status = locked.Status.LOGIN_FAILED
+            error = (
+                f"QCH listed no child container named {container_name!r}, and it did not answer /healthz. "
+                "IBKR credentials are not kept after login: re-enter credentials to start a new gateway"
+            )
+        else:
+            status = locked.Status.ERROR
+            error = (
+                "QCH listed no child container named "
+                f"{container_name!r}, and it did not answer /healthz"
+            )
+        locked.mark_checked(status=status, qch_state=qch_state, error=error)
+        locked.commands_enabled = False
+        locked.lifecycle_version += 1
+        locked.save(update_fields=[
+            "status", "commands_enabled", "last_qch_state", "last_error", "last_checked_at",
+            "lifecycle_version", "updated_at",
+        ])
+        if enqueue:
+            from .tasks import provision_broker_session
+
+            session_id = str(locked.pk)
+            transaction.on_commit(lambda: provision_broker_session.delay(session_id))
+    if enqueue:
+        logger.warning(
+            "broker_gateway stage=qch_child_recreate_requested session_id=%s container=%s",
+            session.pk, container_name,
+        )
+    return locked
+
+
+def is_static_local_session(session):
+    """The docker-compose children that run without QCH (never listed by it)."""
+    names = set()
+    local_paper = str(getattr(settings, "LOCAL_PAPER_GATEWAY_CONTAINER_NAME", "") or "")
+    if local_paper:
+        names.add(local_paper)
+    local_finflock = str(getattr(settings, "LOCAL_FINFLOCK_BROKER_CONTAINER_NAME", "") or "")
+    if local_finflock and str(getattr(settings, "LOCAL_FINFLOCK_BROKER_URL", "") or "").strip():
+        names.add(local_finflock)
+    return session.child_container_name in names
+
+
+def recover_missing_child(session, *, qch_client=None):
+    """Before a reconnect: make sure the child the command goes to still exists.
+
+    Returns PRESENT when the child is listed, answers /healthz, or cannot be
+    checked (static local children, a broker without a QCH deployment, or a
+    failed listing: the reconnect then proceeds exactly as before). Returns the
+    refreshed session's status otherwise: STARTING/CREATING when a Zerodha child
+    is being recreated, LOGIN_FAILED when an IBKR child needs credentials again.
+    """
+    from .configuration import managed_broker_deployment_configuration
+
+    if is_static_local_session(session):
+        return "PRESENT", session
+    if not managed_broker_deployment_configuration(session.broker)["available"]:
+        return "PRESENT", session
+    try:
+        qch = qch_client or QCHBrokerClient()
+        if qch.find_by_name(session.child_container_name) is not None:
+            return "PRESENT", session
+    except QCHError:
+        return "PRESENT", session
+    if _child_answers_healthz(session):
+        return "PRESENT", session
+    locked = _handle_missing_child(session, recreate=True)
+    return locked.status, locked
+
+
+def inspect_gateway_session(session, *, qch_client=None, container=None, synchronize=True, recreate_missing=False):
     require_managed_broker_deployment(session.broker)
     qch = qch_client or QCHBrokerClient()
     if container is None:
@@ -552,22 +695,7 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
             "broker_gateway stage=qch_child_missing session_id=%s expected=%s healthz=unreachable",
             session.pk, session.child_container_name,
         )
-        with transaction.atomic():
-            locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
-            if locked.status not in {locked.Status.STOPPING, locked.Status.DELETED}:
-                locked.mark_checked(
-                    status=locked.Status.ERROR,
-                    error=(
-                        "QCH listed no child container named "
-                        f"{session.child_container_name!r}, and it did not answer /healthz"
-                    ),
-                )
-                locked.commands_enabled = False
-                locked.lifecycle_version += 1
-                locked.save(update_fields=[
-                    "status", "commands_enabled", "last_error", "last_checked_at", "lifecycle_version", "updated_at"
-                ])
-            return locked
+        return _handle_missing_child(session, recreate=recreate_missing)
     if container.status in EXITED_CONTAINER_STATES:
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)

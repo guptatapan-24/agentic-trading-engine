@@ -345,6 +345,13 @@ def gateway(request):
         if request.method == "POST":
             payload=json.loads(request.body or b"{}")
             session=BrokerGatewaySession.objects.get(pk=payload.get("session_id"))
+            from apps.broker_gateway.services import recover_missing_child
+            outcome,session=recover_missing_child(session)
+            if outcome==BrokerGatewaySession.Status.LOGIN_FAILED:
+                return response(status=409,error={"code":"BROKER_CONTAINER_MISSING","message":
+                    "The IBKR gateway container no longer exists. Re-enter credentials to start a new one.","details":{}})
+            if outcome!="PRESENT":
+                return response({"recreating_container":True,"session_id":str(session.pk),"status":session.status},status=202)
             return response(GatewayClient(session,purpose="reconnect").reconnect())
         sessions=BrokerGatewaySession.objects.exclude(status__in=[BrokerGatewaySession.Status.STOPPING,
             BrokerGatewaySession.Status.DELETED]).order_by("created_at")

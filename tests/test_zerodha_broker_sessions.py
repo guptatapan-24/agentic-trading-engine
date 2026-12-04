@@ -593,3 +593,113 @@ def test_finflock_409s_pass_through_unchanged(client):
     result = client.get(f"/api/v1/broker-sessions/{session.pk}/finflock/account/")
     assert result.status_code == 409
     assert result.json()["error"] == {"code": "ACCOUNT_NOT_READY", "message": "Log in with Zerodha first", "details": {"x": 1}}
+
+
+# --- a child container removed by QCH (for example on an app redeploy) ------------------------------------------------
+
+def _unreachable(*args, **kwargs):
+    import requests
+
+    raise requests.ConnectionError("no such host")
+
+
+def test_monitor_recreates_a_missing_zerodha_child_once_per_cooldown(monkeypatch, django_capture_on_commit_callbacks):
+    from apps.broker_gateway.tasks import monitor_broker_sessions
+
+    session = make_zerodha_session(status="CONNECTED", token=ACCESS_TOKEN)
+    session.provisioned_at = timezone.now() - timedelta(hours=4)
+    session.last_qch_state = {"id": "old", "name": session.child_container_name, "status": "RUNNING"}
+    session.save(update_fields=["provisioned_at", "last_qch_state"])
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH())
+    queued = []
+    monkeypatch.setattr("apps.broker_gateway.tasks.provision_broker_session.delay", queued.append)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        first = monitor_broker_sessions()
+    session.refresh_from_db()
+    assert first[str(session.pk)] == BrokerGatewaySession.Status.STARTING
+    assert queued == [str(session.pk)]
+    assert session.last_qch_state["status"] == "MISSING"
+    assert "recreate_requested_at" in session.last_qch_state
+    assert session.commands_enabled is False
+
+    # The next tick, while the recreation is still in flight, neither queues another one nor drops STARTING.
+    with django_capture_on_commit_callbacks(execute=True):
+        second = monitor_broker_sessions()
+    session.refresh_from_db()
+    assert second[str(session.pk)] == BrokerGatewaySession.Status.STARTING
+    assert queued == [str(session.pk)]
+
+    # Once the cooldown has passed, a session still missing its child is recreated again.
+    state = dict(session.last_qch_state)
+    state["recreate_requested_at"] = (timezone.now() - timedelta(minutes=10)).isoformat()
+    session.status = BrokerGatewaySession.Status.ERROR
+    session.last_qch_state = state
+    session.save(update_fields=["status", "last_qch_state"])
+    with django_capture_on_commit_callbacks(execute=True):
+        monitor_broker_sessions()
+    assert queued == [str(session.pk), str(session.pk)]
+
+
+def test_monitor_does_not_recreate_when_auto_recreate_is_off(monkeypatch, settings, django_capture_on_commit_callbacks):
+    from apps.broker_gateway.tasks import monitor_broker_sessions
+
+    settings.BROKER_SESSION_AUTO_RECREATE = False
+    session = make_zerodha_session(status="CONNECTED", token=ACCESS_TOKEN)
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH())
+    queued = []
+    monkeypatch.setattr("apps.broker_gateway.tasks.provision_broker_session.delay", queued.append)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        monitor_broker_sessions()
+
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.ERROR
+    assert session.last_qch_state["status"] == "MISSING"
+    assert queued == []
+
+
+def test_recreated_zerodha_child_is_provisioned_and_gets_the_stored_kite_token(monkeypatch):
+    session = make_zerodha_session(status="STARTING", token=ACCESS_TOKEN)
+    session.provisioned_at = timezone.now() - timedelta(hours=4)
+    session.last_qch_state = {"name": session.child_container_name, "status": "MISSING",
+                              "recreate_requested_at": timezone.now().isoformat()}
+    session.save(update_fields=["provisioned_at", "last_qch_state"])
+    qch = FakeQCH()
+    pushed = []
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", lambda *a, **k: Answer())
+    monkeypatch.setattr(GatewayClient, "health", lambda self: {"connected": False, "mode": "paper"})
+    monkeypatch.setattr("apps.broker_gateway.zerodha.child_waiting_for_login", lambda session, state: True)
+    monkeypatch.setattr("apps.broker_gateway.zerodha.try_push_kite_token",
+                        lambda session, client=None: pushed.append(session.pk) or True)
+
+    assert provision_session(session.pk, qch_client=qch) == BrokerGatewaySession.Status.STARTING
+
+    session.refresh_from_db()
+    assert [item["name"] for item in qch.created] == [session.child_container_name]
+    assert session.last_qch_state["status"] == "RUNNING"
+    assert pushed == [session.pk]
+
+
+def test_reconnect_of_a_zerodha_session_whose_child_is_gone_recreates_it(client, monkeypatch,
+                                                                         django_capture_on_commit_callbacks):
+    session = make_zerodha_session(status="CONNECTED", token=ACCESS_TOKEN)
+    session.provisioned_at = timezone.now()
+    session.save(update_fields=["provisioned_at"])
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH())
+    monkeypatch.setattr(GatewayClient, "reconnect", lambda self: pytest.fail("reconnect sent to a missing child"))
+    queued = []
+    monkeypatch.setattr("apps.broker_gateway.tasks.provision_broker_session.delay", queued.append)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        answer = client.post(f"/api/v1/broker-sessions/{session.pk}/reconnect/", data="{}",
+                             content_type="application/json")
+
+    assert answer.status_code == 202
+    assert answer.json()["data"]["recreating_container"] is True
+    assert queued == [str(session.pk)]
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.STARTING

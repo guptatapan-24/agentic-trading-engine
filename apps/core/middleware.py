@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import logging
+
 from django.conf import settings
 from django.http import JsonResponse
+
+logger = logging.getLogger(__name__)
 
 
 def _api_prefixes():
@@ -104,3 +108,43 @@ class ApiSlashCompatibilityMiddleware:
                 request.path = f"{request.path}/"
 
         return self.get_response(request)
+
+class ApiExceptionMiddleware:
+    """
+    Answer an unhandled exception in an /api/v1/ view with the API envelope
+    instead of Django's HTML error page, which the frontend can only report as
+    "Backend returned an unreadable response (500)".
+
+    A broker child that cannot be reached (for example one that QCH removed on
+    a redeploy) becomes 503 BROKER_SESSION_UNAVAILABLE, a QCH failure 503
+    QCH_UNAVAILABLE, and anything else 500 INTERNAL_ERROR. The exception is
+    logged with its traceback; its message is not returned for the 500 case.
+    Paths outside /api/v1 keep Django's default handling.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_exception(self, request, exception):
+        if ApiLoginRequiredMiddleware._api_relative_path(request.path_info) is None:
+            return None
+        from apps.broker_gateway.client import GatewayError
+        from apps.broker_gateway.qch import QCHError
+
+        if isinstance(exception, GatewayError):
+            status, code, message = 503, "BROKER_SESSION_UNAVAILABLE", str(exception) or "Broker session is unavailable"
+        elif isinstance(exception, QCHError):
+            status, code, message = 503, "QCH_UNAVAILABLE", str(exception) or "QCH is unavailable"
+        else:
+            status, code, message = 500, "INTERNAL_ERROR", "The server failed to handle this request"
+        logger.exception(
+            "api stage=unhandled_exception method=%s path=%s code=%s",
+            request.method, request.path_info, code,
+        )
+        return JsonResponse(
+            {"ok": False, "data": None, "error": {"code": code, "message": message, "details": {}}, "meta": {}},
+            status=status,
+        )

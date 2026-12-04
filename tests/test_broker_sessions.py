@@ -750,6 +750,8 @@ def test_reconnect_and_idempotent_delete_leave_other_session_intact(client, monk
     BrokerSessionAccount.objects.create(session=first, broker_account=account)
     TradingPortfolio.objects.create(name="Delete route", account=account, gateway_session=first)
     monkeypatch.setattr(GatewayClient, "reconnect", lambda self: {"command_id": 7, "status": "PENDING"})
+    listed = QCHContainer("opaque-delete-id", first.child_container_name, "RUNNING", {})
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH(existing=listed))
     reconnect = client.post(f"/api/v1/broker-sessions/{first.pk}/reconnect/", data="{}", content_type="application/json")
     assert reconnect.status_code == 202
     qch = FakeQCH()
@@ -1040,3 +1042,70 @@ def test_a_collection_404_is_retryable_while_a_container_404_is_not():
 
     # A 404 on one container really does mean that container is absent.
     assert client.delete_container("trading-engine-ibkr-abc") is False
+
+
+# --- a child container removed by QCH (for example on an app redeploy) ------------------------------------------------
+
+def _unreachable(*args, **kwargs):
+    raise requests.ConnectionError("no such host")
+
+
+def test_missing_child_records_missing_instead_of_the_old_running_state(monkeypatch):
+    session = make_session("Stale", status=BrokerGatewaySession.Status.CONNECTED)
+    session.last_qch_state = {"id": "old", "name": session.child_container_name, "status": "RUNNING"}
+    session.save(update_fields=["last_qch_state"])
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+
+    locked = inspect_gateway_session(session, qch_client=FakeQCH(existing=None))
+
+    assert locked.status == BrokerGatewaySession.Status.ERROR
+    assert locked.last_qch_state == {"name": session.child_container_name, "status": "MISSING"}
+    session.refresh_from_db()
+    assert session.last_qch_state["status"] == "MISSING"
+
+
+def test_monitor_asks_for_ibkr_credentials_again_when_the_child_is_gone(monkeypatch):
+    session = make_session("Gone", status=BrokerGatewaySession.Status.CONNECTED)
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH(existing=None))
+    queued = []
+    monkeypatch.setattr("apps.broker_gateway.tasks.provision_broker_session.delay", queued.append)
+
+    result = monitor_broker_sessions()
+
+    session.refresh_from_db()
+    assert result[str(session.pk)] == BrokerGatewaySession.Status.LOGIN_FAILED
+    assert session.status == BrokerGatewaySession.Status.LOGIN_FAILED
+    assert "re-enter credentials" in session.last_error
+    assert session.commands_enabled is False
+    assert queued == []
+
+
+def test_reconnect_of_an_ibkr_session_whose_child_is_gone_answers_409(client, monkeypatch):
+    session = make_session("Reconnect gone", status=BrokerGatewaySession.Status.CONNECTED)
+    monkeypatch.setattr("apps.broker_gateway.services.requests.get", _unreachable)
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: FakeQCH(existing=None))
+    monkeypatch.setattr(GatewayClient, "reconnect", lambda self: pytest.fail("reconnect sent to a missing child"))
+
+    answer = client.post(f"/api/v1/broker-sessions/{session.pk}/reconnect/", data="{}", content_type="application/json")
+
+    assert answer.status_code == 409
+    assert answer.json()["error"]["code"] == "BROKER_CONTAINER_MISSING"
+    session.refresh_from_db()
+    assert session.status == BrokerGatewaySession.Status.LOGIN_FAILED
+
+
+def test_reconnect_proceeds_when_the_qch_listing_fails(client, monkeypatch):
+    session = make_session("Listing down", status=BrokerGatewaySession.Status.CONNECTED)
+
+    class BrokenListing(FakeQCH):
+        def find_by_name(self, name):
+            raise QCHError("listing failed", retryable=True)
+
+    monkeypatch.setattr("apps.broker_gateway.services.QCHBrokerClient", lambda: BrokenListing())
+    monkeypatch.setattr(GatewayClient, "reconnect", lambda self: {"command_id": 9, "status": "PENDING"})
+
+    answer = client.post(f"/api/v1/broker-sessions/{session.pk}/reconnect/", data="{}", content_type="application/json")
+
+    assert answer.status_code == 202
+    assert answer.json()["data"]["gateway_command"]["command_id"] == 9

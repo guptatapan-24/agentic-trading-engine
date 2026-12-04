@@ -61,6 +61,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "apps.core.middleware.ApiLoginRequiredMiddleware",
+    "apps.core.middleware.ApiExceptionMiddleware",
 ]
 # Login for the web API (any active account; open sign-up). Health/metrics paths stay open.
 API_LOGIN_REQUIRED = os.getenv("API_LOGIN_REQUIRED", "true").lower() == "true"
@@ -374,6 +375,10 @@ BROKER_CREDENTIAL_TTL_SECONDS = int(os.getenv("BROKER_CREDENTIAL_TTL_SECONDS", "
 BROKER_SESSION_CREATING_STALE_SECONDS = int(os.getenv("BROKER_SESSION_CREATING_STALE_SECONDS", "60"))
 BROKER_SESSION_START_TIMEOUT_SECONDS = float(os.getenv("BROKER_SESSION_START_TIMEOUT_SECONDS", "45"))
 BROKER_SESSION_HEALTH_TIMEOUT_SECONDS = float(os.getenv("BROKER_SESSION_HEALTH_TIMEOUT_SECONDS", "5"))
+# A session whose child container QCH no longer lists (removed by an app redeploy or restart) is recreated by the
+# session monitor: Zerodha children automatically, IBKR sessions move to LOGIN_FAILED to ask for credentials again.
+BROKER_SESSION_AUTO_RECREATE = os.getenv("BROKER_SESSION_AUTO_RECREATE", "true").lower() == "true"
+BROKER_SESSION_RECREATE_COOLDOWN_SECONDS = int(os.getenv("BROKER_SESSION_RECREATE_COOLDOWN_SECONDS", "300"))
 NOVNC_ACCESS_TOKEN_TTL_SECONDS = int(os.getenv("NOVNC_ACCESS_TOKEN_TTL_SECONDS", "300"))
 NOVNC_PROXY_CONNECT_TIMEOUT_SECONDS = float(os.getenv("NOVNC_PROXY_CONNECT_TIMEOUT_SECONDS", "10"))
 NOVNC_PROXY_IDLE_TIMEOUT_SECONDS = float(os.getenv("NOVNC_PROXY_IDLE_TIMEOUT_SECONDS", "300"))
