@@ -24,6 +24,7 @@ from apps.instruments.services import (
     search_broker_instruments,
 )
 from apps.portfolios.models import TradingPortfolio
+from apps.market_data.primary import session_provider
 from .deletion import (
     StrategyDeletionError,
     audit_strategy_deletion_rejection,
@@ -432,7 +433,8 @@ def _instance(item, detail=False):
                 "engine_path":"RANKED_TEMPLATES",
                 "selector_trading_days":None,
                 "model_version":selection.model_version if selection else None,
-                "selection_provider":selection.provider if selection else settings.OPTION_CHAIN_PROVIDER,
+                "selection_provider":(selection.provider if selection else
+                    session_provider(getattr(item.portfolio,"gateway_session",None))),
                 "last_entry_check":entry_check,
                 "entry_threshold":item.parameters.get("rps_threshold"),
                 "iv_score_threshold":item.parameters.get("rps_iv_score_threshold"),

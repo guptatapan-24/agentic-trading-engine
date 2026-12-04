@@ -151,11 +151,15 @@ def apply_attributed_quantity(strategy_instance, portfolio, instrument, signed_q
     strategy_position,_=StrategyAttributedPosition.objects.select_for_update().get_or_create(
         strategy_instance=strategy_instance,portfolio=portfolio,instrument=instrument)
     prior=Decimal(strategy_position.quantity);updated=prior+signed_quantity
-    if signed_quantity>0 and updated>0:
-        strategy_position.average_cost=((Decimal(strategy_position.average_cost)*max(prior,Decimal(0)))+
-            price*signed_quantity)/updated
-    elif updated==0:
+    # Weighted average cost of the open position, long or short (a short leg of a credit structure carries its
+    # sale price: the exit gate derives the entry credit from it). Reducing keeps the cost; crossing zero restarts it.
+    if updated==0:
         strategy_position.average_cost=0
+    elif prior==0 or (prior>0)!=(updated>0):
+        strategy_position.average_cost=price
+    elif abs(updated)>abs(prior):
+        strategy_position.average_cost=((Decimal(strategy_position.average_cost)*abs(prior))+
+            price*abs(signed_quantity))/abs(updated)
     strategy_position.quantity=updated
     strategy_position.save(update_fields=["quantity","average_cost","updated_at"])
     return strategy_position
