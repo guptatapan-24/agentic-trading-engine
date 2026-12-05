@@ -80,6 +80,19 @@ ASGI_APPLICATION = "config.asgi.application"
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'db.sqlite3'}")
 DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=60)}
+# Web only (supervisord sets DB_POOL_MAX_SIZE for [program:web]): under ASGI every request thread kept its own
+# persistent connection and Django never closed them, so idle connections piled up until the role's limit was full.
+# The web process borrows from a capped pool instead. Celery workers and commands leave it unset and keep one
+# persistent connection per process or thread, exactly as before.
+DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "0") or 0)
+if DB_POOL_MAX_SIZE > 0 and DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    DATABASES["default"]["CONN_MAX_AGE"] = 0  # Django refuses persistent connections together with a pool.
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": 1,
+        "max_size": DB_POOL_MAX_SIZE,
+        "timeout": 10,  # seconds a request waits for a free connection before it fails
+        "max_idle": 300,  # close spare connections idle for 5 minutes, down to min_size
+    }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 # Unset, Django uses America/Chicago and also sets it as the process zone.
