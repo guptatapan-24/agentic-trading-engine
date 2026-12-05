@@ -88,6 +88,16 @@ describe('Zerodha login button visibility', () => {
     expect(showZerodhaLogin(null)).toBe(false)
   })
 
+  test('offers the login on a Zerodha session that is not connected, even with a valid token (after a redeploy)', () => {
+    const validToken = {...zerodhaPaper, needs_zerodha_login: false, zerodha_token_expires_at: '2026-12-06T00:30:00Z'}
+    for (const status of ['DISCONNECTED', 'ERROR', 'STARTING', 'CREATING', 'LOGIN_FAILED'] as const) {
+      expect(showZerodhaLogin({...validToken, status})).toBe(true)
+    }
+    for (const status of ['CONNECTED', 'STOPPING', 'DELETED'] as const) {
+      expect(showZerodhaLogin({...validToken, status})).toBe(false)
+    }
+  })
+
   test('labels the Kite token expiry in IST', () => {
     expect(zerodhaTokenExpiryLabel('2026-12-02T00:30:00Z', new Date(now))).toBe('valid until 06:00 IST (2 Dec)')
     expect(zerodhaTokenExpiryLabel('2026-12-01T00:30:00Z', new Date(now))).toBe('expired at 06:00 IST (1 Dec)')

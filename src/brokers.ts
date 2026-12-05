@@ -17,10 +17,17 @@ export function brokerLabel(broker: BrokerKind) {
   return broker === 'ZERODHA' ? 'Zerodha' : 'IBKR'
 }
 
-/** A Zerodha session needs the daily Kite login when the Backend says so or reports WAITING_FOR_LOGIN. */
+/** Statuses in which logging in again cannot help: the session works, or it is being removed. */
+const ZERODHA_NO_LOGIN_STATUSES = new Set(['CONNECTED', 'STOPPING', 'DELETED'])
+
+/**
+ * Offer "Login with Zerodha" when the daily Kite login is due, and also whenever the session is not connected
+ * (for example after a redeploy replaced its FinFlock container). Logging in again stores the token on the same
+ * session and hands it to the container, so a stuck session is recovered without deleting it and its strategies.
+ */
 export function showZerodhaLogin(session?: Pick<BrokerGatewaySession, 'broker' | 'status' | 'needs_zerodha_login' | 'deleted_at'> | null) {
   if (!session || !isZerodhaSession(session) || session.deleted_at) return false
-  return session.needs_zerodha_login === true || session.status === 'WAITING_FOR_LOGIN'
+  return session.needs_zerodha_login === true || !ZERODHA_NO_LOGIN_STATUSES.has(String(session.status))
 }
 
 const IST_TIME = new Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false})
