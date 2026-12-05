@@ -102,7 +102,7 @@ TokenException, on connect, on the ticker handshake or mid-session) is expired a
 | `GET /instruments/historical/<token>/<interval>` (3 req/s) | warm-up and history |
 | `POST /margins/basket?consider_positions=false` | F&O margin of the whole virtual book (spread benefit), what-if |
 
-Identity: `conid = sha256("KITE:"+exchange+":"+tradingsymbol)[:8] & 0x7FFF...`, `0 -> 1`; the Kite token is carried
+Identity: `conid = sha256("KITE:"+exchange+":"+tradingsymbol)[:8] & (2**53 - 1)` (low 53 bits, so a browser parses it exactly), `0 -> 1`; the Kite token is carried
 as `kite_instrument_token`. Engine `NIFTY50` (IND) = `NSE:NIFTY 50`, `BANKNIFTY` = `NSE:NIFTY BANK` (also
 FINNIFTY, MIDCPNIFTY, NIFTYNXT50, INDIAVIX, SENSEX, BANKEX). Options: exchange `NFO`, `trading_class` = Kite `name`,
 `local_symbol` = Kite `tradingsymbol`, `symbol` = the engine underlying (`NIFTY50`), `multiplier "1"`,

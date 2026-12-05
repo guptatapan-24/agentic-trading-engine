@@ -32,10 +32,15 @@ DERIVATIVE_EXCHANGE = {"NSE": "NFO", "BSE": "BFO"}
 UNDERLYING_EXCHANGE = {"NFO": "NSE", "BFO": "BSE"}
 
 
+#: Largest integer a browser holds exactly (JavaScript Number.MAX_SAFE_INTEGER, 2**53 - 1). The frontend parses
+#: conids as numbers, so a larger conid is rounded there and comes back as an unknown contract.
+MAX_SAFE_CONID = (1 << 53) - 1
+
+
 def kite_conid(exchange, tradingsymbol):
-    """Positive int63 from sha256("KITE:<exchange>:<tradingsymbol>"): first 8 bytes big-endian, 0 -> 1."""
+    """Positive int53 from sha256("KITE:<exchange>:<tradingsymbol>"): first 8 bytes big-endian, low 53 bits, 0 -> 1."""
     digest = hashlib.sha256(f"KITE:{str(exchange).upper()}:{tradingsymbol}".encode("utf-8")).digest()
-    value = int.from_bytes(digest[:8], "big") & 0x7FFFFFFFFFFFFFFF
+    value = int.from_bytes(digest[:8], "big") & MAX_SAFE_CONID
     return value or 1
 
 

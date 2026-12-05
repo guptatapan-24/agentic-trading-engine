@@ -82,7 +82,7 @@ Translation rules at the FinFlock boundary, so the engine needs no changes:
 
 | Topic | Rule |
 |---|---|
-| `conid` | Stable positive int63 from `sha256("KITE:" + exchange + ":" + tradingsymbol)`: first 8 bytes, big-endian, `& 0x7FFFFFFFFFFFFFFF`, and 0 → 1. The Kite `instrument_token` is carried as `kite_instrument_token` in contract rows. It is **not** used as the conid, because Kite reuses option tokens after expiry. |
+| `conid` | Stable positive int53 from `sha256("KITE:" + exchange + ":" + tradingsymbol)`: first 8 bytes, big-endian, `& (2**53 - 1)` (JavaScript parses JSON numbers as doubles, so a larger conid is rounded in the browser and no longer qualifies), and 0 → 1. The Kite `instrument_token` is carried as `kite_instrument_token` in contract rows. It is **not** used as the conid, because Kite reuses option tokens after expiry. |
 | Symbols | Engine symbol `NIFTY50` (IND) ↔ Kite `NSE:NIFTY 50` (token 256265); `BANKNIFTY` ↔ `NSE:NIFTY BANK`. Options: exchange `NFO`, `trading_class` = Kite `name` (e.g. `NIFTY`), `local_symbol` = Kite `tradingsymbol`. |
 | Quantity / lots | Must match what the engine already used with IBKR for NSE options (see `apps/instruments/services.py::record_qualified_contract`, `plugins/options.py`, risk collateral). FinFlock converts to Kite units internally and validates lot multiples and freeze quantities. |
 | Order types | MKT → MARKET (options: LIMIT with a market-protection band, like Kite), LMT → LIMIT, STP → SL-M (F&O: SL with a buffer), STP_LMT → SL. TIF DAY → DAY, GTC → rejected for now. |

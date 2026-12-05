@@ -30,11 +30,20 @@ def master():
 
 def test_conid_follows_the_contract_formula():
     digest = hashlib.sha256(b"KITE:NFO:NIFTY26DEC26000CE").digest()
-    expected = int.from_bytes(digest[:8], "big") & 0x7FFFFFFFFFFFFFFF
+    expected = int.from_bytes(digest[:8], "big") & (2 ** 53 - 1)
     assert kite_conid("NFO", "NIFTY26DEC26000CE") == expected
     assert kite_conid("nfo", "NIFTY26DEC26000CE") == expected  # exchange is upper-cased
-    assert 0 < expected < 2 ** 63
+    assert 0 < expected <= 2 ** 53 - 1
+    assert kite_conid("NSE", "NIFTY 50") == 5923452625865932  # pinned: a changed conid orphans stored contracts
     assert kite_conid("NSE", "NIFTY 50") != kite_conid("BSE", "NIFTY 50")
+
+
+def test_every_conid_survives_a_javascript_number(master):
+    """The frontend parses conids as JSON numbers: anything above 2**53 - 1 is rounded and no longer qualifies."""
+    conids = [inst.conid for inst in master.equities] + [
+        inst.conid for rows in master.derivatives.values() for inst in rows]
+    assert conids and all(0 < conid <= 2 ** 53 - 1 for conid in conids)
+    assert all(float(conid) == conid for conid in conids)
 
 
 def test_master_keeps_only_equity_and_fno_exchanges(master):

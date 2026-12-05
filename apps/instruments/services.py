@@ -447,7 +447,7 @@ def _kite_token(result):
 def record_kite_mapping(instrument, contract, result):
     """Record the Kite identity of a FinFlock Broker contract row (provider KITE).
 
-    FinFlock reports a stable int63 `conid` (sha256 of "KITE:<exchange>:<tradingsymbol>") and carries Kite's
+    FinFlock reports a stable int53 `conid` (sha256 of "KITE:<exchange>:<tradingsymbol>") and carries Kite's
     `instrument_token` as `kite_instrument_token`. The token is not the conid (Kite reuses option tokens after
     expiry), so it is kept here, with the tradingsymbol, lot size and tick, for diagnostics and reconciliation.
     Rows without a token (IBKR) are ignored. A clash on the verified symbol (a reused tradingsymbol still
