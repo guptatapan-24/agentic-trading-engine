@@ -79,14 +79,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'db.sqlite3'}")
-# Persistent connections are off by default. The web process runs Django under ASGI, where every request may run on a
-# different thread and each thread kept its own idle connection for CONN_MAX_AGE seconds; with ~18 worker processes
-# sharing one database role, that exhausted the role's connection limit ("too many connections for role"). Django's
-# documentation says to disable persistent connections under ASGI. Celery closes the connection after each task.
-DB_CONN_MAX_AGE = int(os.getenv("DB_CONN_MAX_AGE", "0"))
-DATABASES = {
-    "default": dj_database_url.parse(DATABASE_URL, conn_max_age=DB_CONN_MAX_AGE, conn_health_checks=DB_CONN_MAX_AGE > 0)
-}
+DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=60)}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 # Unset, Django uses America/Chicago and also sets it as the process zone.
