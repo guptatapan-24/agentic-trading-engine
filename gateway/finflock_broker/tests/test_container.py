@@ -34,3 +34,18 @@ def test_live_executor_is_gated():
     from broker.finflock.live import KiteLiveExecutor
     with pytest.raises(NotImplementedError, match="phase 4"):
         KiteLiveExecutor().place(None)
+
+
+def test_platform_injected_postgres_is_ignored(monkeypatch, capsys):
+    """The hosting platform injects POSTGRES_* (the app's shared database, which holds the IB Gateway child's
+    same-named tables) into every sub-container. Only FINFLOCK_POSTGRES_* may move the broker off SQLite."""
+    import ensure_database
+    for key, value in {"POSTGRES_HOST": "qch-postgres", "POSTGRES_DB": "shared", "POSTGRES_USER": "u",
+                       "POSTGRES_PASSWORD": "p"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("FINFLOCK_POSTGRES_HOST", raising=False)
+    ensure_database.ensure_database()
+    assert "using SQLite" in capsys.readouterr().out
+    settings_source = (Path(__file__).resolve().parents[1] / "config" / "settings.py").read_text(encoding="utf-8")
+    assert 'os.getenv("FINFLOCK_POSTGRES_HOST"' in settings_source
+    assert 'os.getenv("POSTGRES_HOST"' not in settings_source

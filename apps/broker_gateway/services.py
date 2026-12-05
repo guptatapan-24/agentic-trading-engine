@@ -118,12 +118,14 @@ def finflock_database_environment(session):
     if not settings.FINFLOCK_BROKER_POSTGRES_HOST:
         return {}
     return {
-        "POSTGRES_HOST": settings.FINFLOCK_BROKER_POSTGRES_HOST,
-        "POSTGRES_PORT": settings.FINFLOCK_BROKER_POSTGRES_PORT,
+        # FINFLOCK_POSTGRES_*, not POSTGRES_*: the platform injects its own POSTGRES_* (the app's shared
+        # database) into every sub-container, and the child must never fall into that one.
+        "FINFLOCK_POSTGRES_HOST": settings.FINFLOCK_BROKER_POSTGRES_HOST,
+        "FINFLOCK_POSTGRES_PORT": settings.FINFLOCK_BROKER_POSTGRES_PORT,
         # One database per session, like the IBKR children: each child owns its virtual account.
-        "POSTGRES_DB": f"{settings.FINFLOCK_BROKER_POSTGRES_DB}_{session.pk.hex}",
-        "POSTGRES_USER": settings.FINFLOCK_BROKER_POSTGRES_USER,
-        "POSTGRES_PASSWORD": settings.FINFLOCK_BROKER_POSTGRES_PASSWORD,
+        "FINFLOCK_POSTGRES_DB": f"{settings.FINFLOCK_BROKER_POSTGRES_DB}_{session.pk.hex}",
+        "FINFLOCK_POSTGRES_USER": settings.FINFLOCK_BROKER_POSTGRES_USER,
+        "FINFLOCK_POSTGRES_PASSWORD": settings.FINFLOCK_BROKER_POSTGRES_PASSWORD,
     }
 
 

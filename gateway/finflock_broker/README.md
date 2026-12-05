@@ -29,7 +29,7 @@ The plan and the contract are in `Backend/zerodha.md`; this file documents how t
 | `GATEWAY_SERVICE_TOKEN` | required | Bearer token for `/api/v1/*` |
 | `FINFLOCK_MODE` | `paper` | `paper` or `live` (`health.mode`; LIVE selects `KiteLiveExecutor`, which refuses until phase 4) |
 | `BROKER_ADAPTER` | `finflock` | `finflock`, or `mock` (the IBKR mock, command-plumbing tests only) |
-| `POSTGRES_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | unset | Postgres per session (created on first start); SQLite at `GATEWAY_DB_PATH` (`/data/finflock.sqlite3`) when unset |
+| `FINFLOCK_POSTGRES_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | unset | Postgres per session (created on first start; the platform's injected `POSTGRES_*` are ignored on purpose); SQLite at `GATEWAY_DB_PATH` (`/data/finflock.sqlite3`) when unset |
 | `FINFLOCK_CACHE_DIR` | `/data/kite` | instrument-master cache (one CSV per day) |
 | `FINFLOCK_INITIAL_CAPITAL` | `1000000` | starting INR capital of a new paper account |
 | `FINFLOCK_EQUITY_PRODUCT` | `CNC` | product for equity orders: `CNC` or `MIS` (F&O is always `NRML`) |

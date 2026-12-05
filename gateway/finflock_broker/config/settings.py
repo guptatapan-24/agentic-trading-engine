@@ -27,15 +27,18 @@ MIDDLEWARE = ["django.middleware.security.SecurityMiddleware", "django.middlewar
 ROOT_URLCONF = "config.urls"
 TEMPLATES = []
 WSGI_APPLICATION = "config.wsgi.application"
-# One database per broker session: Postgres when POSTGRES_HOST is set, SQLite otherwise (local runs, tests).
-if os.getenv("POSTGRES_HOST", "").strip():
+# One database per broker session: Postgres when FINFLOCK_POSTGRES_HOST is set, SQLite otherwise (local runs,
+# tests). Only the FINFLOCK_POSTGRES_* names the Backend sends are read: the hosting platform injects its own
+# POSTGRES_* into every sub-container, which points at the app's shared database, where the IB Gateway child's
+# tables (same app label, older schema) already sit.
+if os.getenv("FINFLOCK_POSTGRES_HOST", "").strip():
     DATABASES = {"default": {
         "ENGINE": "django.db.backends.postgresql",
-        "HOST": os.environ["POSTGRES_HOST"].strip(),
-        "PORT": os.getenv("POSTGRES_PORT", "5432"),
-        "NAME": required_environment("POSTGRES_DB"),
-        "USER": required_environment("POSTGRES_USER"),
-        "PASSWORD": required_environment("POSTGRES_PASSWORD"),
+        "HOST": os.environ["FINFLOCK_POSTGRES_HOST"].strip(),
+        "PORT": os.getenv("FINFLOCK_POSTGRES_PORT", "5432"),
+        "NAME": required_environment("FINFLOCK_POSTGRES_DB"),
+        "USER": required_environment("FINFLOCK_POSTGRES_USER"),
+        "PASSWORD": required_environment("FINFLOCK_POSTGRES_PASSWORD"),
         "CONN_MAX_AGE": 60,
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {"connect_timeout": 10},

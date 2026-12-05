@@ -236,13 +236,15 @@ def test_provisioning_builds_the_finflock_environment_without_secrets(monkeypatc
     assert set(env) == {
         "DJANGO_SECRET_KEY", "GATEWAY_SERVICE_TOKEN", "BROKER_ADAPTER", "FINFLOCK_MODE", "FINFLOCK_INITIAL_CAPITAL",
         "KITE_API_KEY", "NSE_TRADING_HOLIDAYS", "PORT",
-        "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
+        "FINFLOCK_POSTGRES_HOST", "FINFLOCK_POSTGRES_PORT", "FINFLOCK_POSTGRES_DB", "FINFLOCK_POSTGRES_USER",
+        "FINFLOCK_POSTGRES_PASSWORD",
     }
     assert env["BROKER_ADAPTER"] == "finflock" and env["FINFLOCK_MODE"] == "paper"
     assert env["FINFLOCK_INITIAL_CAPITAL"] == "500000.00" and env["KITE_API_KEY"] == "kite-key"
     assert env["NSE_TRADING_HOLIDAYS"] == "2026-12-25,2027-01-26"
     assert env["GATEWAY_SERVICE_TOKEN"] == "child-service-token"
-    assert env["POSTGRES_DB"] == f"zerodha_finflock_broker_{session.pk.hex}"
+    assert env["FINFLOCK_POSTGRES_DB"] == f"zerodha_finflock_broker_{session.pk.hex}"
+    assert not any(key.startswith("POSTGRES_") for key in env)
     assert KITE_SECRET not in json.dumps(created)
     assert not any(key.startswith(("IB_", "IBC_", "NOVNC", "GATEWAY_REMOTE")) for key in env)
     session.refresh_from_db()

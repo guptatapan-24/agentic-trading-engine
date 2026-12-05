@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create this Gateway's PostgreSQL database when it does not exist yet.
 
-Runs from entrypoint.sh before migrations. A no-op when POSTGRES_HOST is unset
+Runs from entrypoint.sh before migrations. A no-op when FINFLOCK_POSTGRES_HOST is unset
 (the SQLite path used for local runs and tests).
 """
 import os
@@ -18,28 +18,28 @@ load_dotenv(BASE_DIR / ".env", override=False)
 
 
 def ensure_database():
-    host = os.getenv("POSTGRES_HOST", "").strip()
+    host = os.getenv("FINFLOCK_POSTGRES_HOST", "").strip()
     if not host:
-        print("POSTGRES_HOST is not set; using SQLite.", flush=True)
+        print("FINFLOCK_POSTGRES_HOST is not set; using SQLite.", flush=True)
         return
 
     import psycopg
     from psycopg import sql
     from psycopg.errors import DuplicateDatabase
 
-    port = int(os.getenv("POSTGRES_PORT", "5432"))
-    name = os.getenv("POSTGRES_DB", "").strip()
-    user = os.getenv("POSTGRES_USER", "").strip()
-    password = os.getenv("POSTGRES_PASSWORD", "")
-    missing = [key for key, value in (("POSTGRES_DB", name), ("POSTGRES_USER", user), ("POSTGRES_PASSWORD", password)) if not value]
+    port = int(os.getenv("FINFLOCK_POSTGRES_PORT", "5432"))
+    name = os.getenv("FINFLOCK_POSTGRES_DB", "").strip()
+    user = os.getenv("FINFLOCK_POSTGRES_USER", "").strip()
+    password = os.getenv("FINFLOCK_POSTGRES_PASSWORD", "")
+    missing = [key for key, value in (("FINFLOCK_POSTGRES_DB", name), ("FINFLOCK_POSTGRES_USER", user), ("FINFLOCK_POSTGRES_PASSWORD", password)) if not value]
     if missing:
-        raise RuntimeError(f"{', '.join(missing)} must be set when POSTGRES_HOST is set")
+        raise RuntimeError(f"{', '.join(missing)} must be set when FINFLOCK_POSTGRES_HOST is set")
 
     max_attempts = int(os.getenv("DATABASE_BOOTSTRAP_MAX_ATTEMPTS", "30"))
     retry_seconds = float(os.getenv("DATABASE_BOOTSTRAP_RETRY_SECONDS", "2"))
     maintenance = {
         "host": host, "port": port, "user": user, "password": password,
-        "dbname": os.getenv("POSTGRES_MAINTENANCE_DB", "postgres"), "connect_timeout": 5,
+        "dbname": os.getenv("FINFLOCK_POSTGRES_MAINTENANCE_DB", "postgres"), "connect_timeout": 5,
     }
 
     for attempt in range(1, max_attempts + 1):

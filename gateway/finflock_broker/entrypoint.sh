@@ -15,7 +15,7 @@ mkdir -p /data "$FINFLOCK_CACHE_DIR"
 chown -R finflock:finflock /data
 
 envsubst '${PORT}' < /app/nginx.conf.template > /etc/nginx/nginx.conf
-# Creates the PostgreSQL database on first start (no-op without POSTGRES_HOST), then migrates.
+# Creates the PostgreSQL database on first start (no-op without FINFLOCK_POSTGRES_HOST), then migrates.
 su -s /bin/sh finflock -c 'cd /app && python ensure_database.py && python manage.py migrate --noinput'
 
 exec /usr/bin/supervisord -c /app/supervisord.conf
