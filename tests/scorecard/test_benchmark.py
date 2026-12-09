@@ -237,7 +237,13 @@ def test_sync_stores_closes_and_skips_todays_unfinished_bar(db, monkeypatch):
     assert list(ScBenchmarkClose.objects.order_by("date").values_list("date", "close")) == \
         [(date(2026, 12, 7), 25960.55), (date(2026, 12, 8), 25935.35)]
     SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])          # after the close
-    assert calls[1][1]["conid"] == 51497778 and calls[1][1]["duration"] == "1 M"
+    assert calls[1][1]["conid"] == 51497778 and calls[1][1]["duration"] == "1 Y"            # 2 closes: still a year
+    assert all("asset_class" not in p for _b, p in calls)        # deployed IBKR gateways reject the field
+    for i in range(SB.FULL_YEAR_CLOSES):
+        ScBenchmarkClose.objects.get_or_create(symbol="NIFTY50", date=date(2026, 1, 1) + timedelta(days=i),
+                                               defaults={"close": 25000.0, "source": "test"})
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
+    assert calls[2][1]["duration"] == "1 M"                                                  # a year stored: a month
     assert ScBenchmarkClose.objects.get(date=date(2026, 12, 9)).close == 25901.10
 
 

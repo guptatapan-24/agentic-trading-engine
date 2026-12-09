@@ -27,6 +27,8 @@ BENCHMARK_CURRENCY = "INR"
 WHAT_IF_CAPITALS = [100000, 250000, 500000, 1000000, 2500000]
 #: NIFTY 50 has been far above this level for decades; a reply below it is not the index (e.g. a mock adapter).
 PLAUSIBLE_MIN_CLOSE = 1000.0
+#: closes in the last 365 days below which a sync asks for a full year again (NSE has about 248 sessions a year)
+FULL_YEAR_CLOSES = 200
 
 
 # ------------------------------------------------------------------------------------------- NIFTY closes
@@ -43,7 +45,9 @@ def _ibkr_conid() -> int:
 
 def _request(broker: str) -> dict:
     conid = kite_conid("NSE", "NIFTY 50") if broker == "ZERODHA" else _ibkr_conid()
-    return {"conid": conid, "symbol": SYMBOL, "exchange": "NSE", "currency": "INR", "asset_class": "IND",
+    # No asset_class: the exact conid identifies the index on both gateways, and deployed IBKR gateways older than
+    # the CONTFUT change reject the field ("Unsupported historical-data fields: asset_class").
+    return {"conid": conid, "symbol": SYMBOL, "exchange": "NSE", "currency": "INR",
             "bar_size": "1 day", "what_to_show": "TRADES", "use_rth": True}
 
 
@@ -116,7 +120,8 @@ def _sync(now, sessions) -> dict:
     cal = Calendar()
     today = now.date()
     after_close = cal.is_trading_day(today) and now >= datetime.combine(today, cal.session_close(today)) + timedelta(minutes=15)
-    have = ScBenchmarkClose.objects.filter(symbol=SYMBOL).exists()
+    # A year until about a year of closes is stored (a few stray closes must not stop the backfill), then a month.
+    have = ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=today - timedelta(days=365)).count() >= FULL_YEAR_CLOSES
     errors = []
     for s in (sessions if sessions is not None else candidate_sessions()):
         broker = str(s.broker)

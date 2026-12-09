@@ -102,7 +102,7 @@ before this change have no per-leg marks; the page says so and still shows the t
   source).
 * Fetched through the strategies' own broker gateway session, one daily-bars request: Zerodha sessions ask Kite for
   `NSE:NIFTY 50` (the gateway's stable contract id for it); IBKR sessions ask for the pinned NIFTY 50 index contract
-  51497778 (the same one the NFO ingestion uses). The first fetch covers one year, later ones one month.
+  51497778 (the same one the NFO ingestion uses). A fetch covers one year until about a year of closes (200 in the last 365 days) is stored, then one month. The request carries no `asset_class`: the conid is enough, and older deployed IBKR gateways reject that field.
 * When: in the end-of-day scorecard job (after the close, outside the strategy window), before every manual
   run / Recompute, on "Fetch NIFTY closes", and every 30 minutes from beat (`scorecard-benchmark-sync`) which sends
   a request only when the last completed session's close is missing, so a fresh deployment fills itself in. Today's bar is kept only after the session close.
