@@ -70,3 +70,23 @@ test('recompute is per strategy and the detail shows the sheet sections', async 
   expect(screen.getByText('NIFTY26D1525900PE')).toBeInTheDocument()
   expect(screen.getAllByText('₹932.2').length).toBeGreaterThan(0)                  // running P&L = realised + open legs
 })
+
+test('week to date is the 7-day window and since-inception under 90 days is greyed, not a headline', async () => {
+  // Iron Condor 2 Test, 9 Dec 2026: Rs 897.60 on Rs 1 lakh; the first version annualised 2 days (410.80%)
+  const wtd = {...week, week: '2026-W50', start: '2026-12-08', end: '2026-12-09', reference: '2026-12-02', days: 7, trading_days: 5,
+    state: 'Week to date', window: 'Last 7 days', before_first_day: true, pnl: 897.6, return: 0.008976, cagr: 0.5935,
+    nifty_start: null, nifty_end: null, nifty_return: null, nifty_cagr: null, excess_return: null, cagr_difference: null, alpha: null}
+  const si2 = {...si, start: '2026-12-07', end: '2026-12-09', days: 2, pnl: 897.6, return: 0.008976, cagr: 4.108, status: 'Insufficient data',
+    indicative_only: true, nifty_cagr: null}
+  const original = summary.rows[0].report
+  ;(summary.rows[0] as {report: unknown}).report = {...report, capital: 100000, week: wtd, since_inception: si2}
+  setup()
+  await screen.findByText('NIFTY condor')
+  expect(screen.getByText(/12-02 → 12-09/)).toBeInTheDocument()
+  expect(screen.getByText(/Last 7 days \(week to date\) · 7 d/)).toBeInTheDocument()
+  expect(screen.getByText('59.35%').closest('td')!.className).toContain('sc-pos')
+  const incep = screen.getByText('410.80%').closest('td')!
+  expect(incep.className).toContain('sc-grey')
+  expect(incep.getAttribute('title')).toContain('2 days annualised')
+  summary.rows[0].report = original
+})

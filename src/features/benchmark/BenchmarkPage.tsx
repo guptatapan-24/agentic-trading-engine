@@ -22,10 +22,13 @@ function money(v: Num | undefined, currency = 'INR') {
 }
 const tone = (v: Num | undefined) => (v === null || v === undefined ? 'sc-grey' : v > 0 ? 'sc-pos' : v < 0 ? 'sc-neg' : '')
 const dt = (s: string | null | undefined) => (s ? s.slice(0, 16).replace('T', ' ') : '—')
+// Since-inception CAGR from a few days is a few days blown up to a year: grey, with the status on hover.
+const indicative = (si: {status: string; indicative_only?: boolean} | null | undefined) => Boolean(si && (si.indicative_only ?? si.status !== 'OK'))
+const weekLabel = (w: Week) => (w.window && w.window !== 'Week' ? `${w.window}${w.state === 'Week to date' ? ' (week to date)' : ''}` : w.state)
 
 const HELP = {
-  weekReturn: 'NAV at this week\'s last close ÷ NAV at the previous week\'s last close − 1 (time-weighted: added capital is not a return).',
-  weekCagr: 'The week\'s return annualised: (1 + r)^(365 / days) − 1, the analyst\'s CAGR formula. One week annualised swings hard; read it next to the plain return.',
+  weekReturn: 'Complete week: NAV at its last close ÷ NAV at the previous week\'s last close − 1. Week to date: the last 7 calendar days. Before the first trade the value is the capital (time-weighted: added capital is not a return).',
+  weekCagr: 'The 7-day return annualised: (1 + r)^(365 / 7) − 1, the analyst\'s CAGR formula. Never a part-week annualised. One week annualised swings hard; read it next to the plain return.',
   nifty: 'NIFTY 50 price index, close to close on the same dates as the strategy.',
   excess: 'Strategy return − NIFTY return over the same window.',
   cagrDiff: 'Strategy CAGR − NIFTY CAGR (the sheet\'s "Strategy CAGR minus NIFTY CAGR").',
@@ -113,7 +116,7 @@ function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onO
           <td><b>{r.name}</b><div className="sc-sub">{r.kind} · {r.instance_key}</div></td>
           <td className="sc-mono">{rep?.capital ? money(rep.capital, r.currency) : 'Not configured'}</td>
           {rep && rep.status === 'OK' ? <>
-            <td className="sc-mono">{w ? <>{w.start.slice(5)} → {w.end.slice(5)}<div className="sc-sub">{w.state}</div></> : '—'}</td>
+            <td className="sc-mono">{w ? <>{w.reference.slice(5)} → {w.end.slice(5)}<div className="sc-sub">{weekLabel(w)} · {w.days} d</div></> : '—'}</td>
             <td className={`sc-mono ${tone(w?.pnl)}`}>{money(w?.pnl, r.currency)}</td>
             <td className={`sc-mono ${tone(w?.return)}`}>{pct(w?.return)}</td>
             <td className={`sc-mono ${tone(w?.cagr)}`}>{pct(w?.cagr)}<sup title="One week annualised">*</sup></td>
@@ -122,8 +125,8 @@ function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onO
             <td className={`sc-mono ${tone(w?.excess_return)}`}>{pct(w?.excess_return)}</td>
             <td className={`sc-mono ${tone(w?.cagr_difference)}`}>{pp(w?.cagr_difference)}</td>
             <td className={`sc-mono ${tone(w?.alpha)}`}>{pct(w?.alpha)}</td>
-            <td className={`sc-mono ${tone(si?.cagr)}`} title={si?.status}>{pct(si?.cagr)}{si?.status !== 'OK' && <sup>*</sup>}</td>
-            <td className={`sc-mono ${tone(si?.nifty_cagr)}`}>{pct(si?.nifty_cagr)}</td>
+            <td className={`sc-mono ${indicative(si) ? 'sc-grey' : tone(si?.cagr)}`} title={`${si?.status} · ${si?.days} days annualised`}>{pct(si?.cagr)}{indicative(si) && <sup>*</sup>}</td>
+            <td className={`sc-mono ${indicative(si) ? 'sc-grey' : tone(si?.nifty_cagr)}`} title={si?.status}>{pct(si?.nifty_cagr)}</td>
             <td className={`sc-mono ${tone(a?.alpha_annual)}`} title={`${a?.status} · n = ${a?.n}`}>{pct(a?.alpha_annual)}{a?.status !== 'OK' && <sup>*</sup>}</td>
             <td className="sc-mono" title={`${a?.status} · n = ${a?.n}`}>{num(a?.beta)}</td>
             <td className="sc-sub">{si?.status}</td>
@@ -134,7 +137,7 @@ function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onO
           </td>
         </tr>
       })}</tbody></table></div>}
-    <p className="sc-muted">* Weekly CAGR is one week annualised and swings hard; since-inception CAGR and alpha carry the scorecard's data status (CAGR needs {'≥'} 90 days, alpha {'≥'} 60 daily returns to be "OK"). Hover for details.</p>
+    <p className="sc-muted">* Weekly CAGR is 7 days annualised and swings hard; since-inception CAGR and alpha carry the scorecard's data status (CAGR needs {'≥'} 90 days, alpha {'≥'} 60 daily returns to be "OK"). Hover for details.</p>
   </section>
 }
 
@@ -180,25 +183,25 @@ function Comparison({r}: {r: Report}) {
   const years = (d: number | undefined) => (d === undefined ? '—' : (d / 365).toFixed(4))
   const rows: [string, string, string, string?][] = [
     ['Window start (close)', si.start, w?.reference ?? '—'],
-    ['Window end (close)', si.end, w ? `${w.end} (${w.state})` : '—'],
+    ['Window end (close)', si.end, w ? `${w.end} (${weekLabel(w)})` : '—'],
     ['Days', String(si.days), w ? String(w.days) : '—'],
     ['Years (days / 365)', years(si.days), years(w?.days)],
     ['Strategy P&L (net of fees, open legs marked)', money(si.pnl, r.currency), money(w?.pnl, r.currency), 'Realised net of fees + open legs marked to market (cumulative P&L at the close)'],
     ['Strategy return', pct(si.return, 3), pct(w?.return, 3), HELP.weekReturn],
-    ['Strategy CAGR', pct(si.cagr), pct(w?.cagr), HELP.weekCagr],
+    ['Strategy CAGR', `${pct(si.cagr)}${indicative(si) ? ' (indicative)' : ''}`, pct(w?.cagr), HELP.weekCagr],
     ['NIFTY 50 start level', level(si.nifty_start), level(w?.nifty_start)],
     ['NIFTY 50 end level', level(si.nifty_end), level(w?.nifty_end)],
     ['NIFTY 50 return', pct(si.nifty_return, 3), pct(w?.nifty_return, 3)],
-    ['NIFTY 50 CAGR', pct(si.nifty_cagr), pct(w?.nifty_cagr)],
+    ['NIFTY 50 CAGR', `${pct(si.nifty_cagr)}${indicative(si) && si.nifty_cagr !== null ? ' (indicative)' : ''}`, pct(w?.nifty_cagr)],
     ['Excess return (strategy − NIFTY)', pct(si.excess_return, 3), pct(w?.excess_return, 3), HELP.excess],
     ['Strategy CAGR minus NIFTY CAGR', pp(si.cagr_difference), pp(w?.cagr_difference), HELP.cagrDiff],
-    ['CAGR status', si.status, 'One week annualised (indicative)'],
+    ['CAGR status', indicative(si) ? `${si.status}: ${si.days} days annualised, indicative only` : si.status, '7 days annualised (indicative)'],
   ]
   return <section className="panel sc-section">
     <h3>Strategy vs NIFTY 50</h3>
     <div className="sc-scroll"><table className="sc-table bm-compare"><thead><tr><th /><th>Since first fill</th><th>Latest week</th></tr></thead>
       <tbody>{rows.map(([label, a, b, help]) => <tr key={label}><td title={help}>{label}</td><td className="sc-mono">{a}</td><td className="sc-mono">{b}</td></tr>)}</tbody></table></div>
-    <p className="sc-muted">Same dates for both: every comparison is close to close. Since first fill starts at the close before the strategy's first trading day (the scorecard's starting point).</p>
+    <p className="sc-muted">Same dates for both: every comparison is close to close. Since first fill starts at the close before the strategy's first trading day (the scorecard's starting point). The latest week is always 7 calendar days; days before the first trade count at the capital (no P&L yet), as in the analyst's sheet.</p>
   </section>
 }
 
@@ -242,14 +245,14 @@ function Weeks({r}: {r: Report}) {
         <th title={HELP.weekAlpha}>Alpha (β-adj.)</th></tr></thead>
         <tbody>{weeks.map((w: Week) => <tr key={w.week}>
           <td>{w.week}</td><td className="sc-mono">{w.reference}</td><td className="sc-mono">{w.end}</td><td className="sc-mono">{w.days}</td>
-          <td className={w.state === 'Complete' ? '' : 'sc-grey'}>{w.state}</td>
+          <td className={w.state === 'Complete' ? '' : 'sc-grey'}>{weekLabel(w)}</td>
           <td className={`sc-mono ${tone(w.pnl)}`}>{money(w.pnl, r.currency)}</td>
           <td className={`sc-mono ${tone(w.return)}`}>{pct(w.return, 3)}</td><td className={`sc-mono ${tone(w.cagr)}`}>{pct(w.cagr)}</td>
           <td className="sc-mono">{level(w.nifty_start)}</td><td className="sc-mono">{level(w.nifty_end)}</td>
           <td className={`sc-mono ${tone(w.nifty_return)}`}>{pct(w.nifty_return, 3)}</td><td className={`sc-mono ${tone(w.nifty_cagr)}`}>{pct(w.nifty_cagr)}</td>
           <td className={`sc-mono ${tone(w.excess_return)}`}>{pct(w.excess_return, 3)}</td><td className={`sc-mono ${tone(w.cagr_difference)}`}>{pp(w.cagr_difference)}</td>
           <td className={`sc-mono ${tone(w.alpha)}`}>{pct(w.alpha, 3)}</td></tr>)}</tbody></table></div>}
-    <p className="sc-muted">Weeks run Monday to Friday, close to close: from the last close of the previous week (or the strategy's starting point) to the last trading day of this week.</p>
+    <p className="sc-muted">Complete weeks run close to close, from the last close of the previous week to the last trading day of this week (7 days). The current week is the last 7 calendar days. Days before the first trade count at the capital (no P&L yet); a part-week is never annualised on its own.</p>
   </section>
 }
 
@@ -275,7 +278,7 @@ function WhatIf({r}: {r: Report}) {
     <p className="sc-muted">The same rupee P&L over the same window on other starting capitals: CAGR = (1 + P&L ÷ capital)^(365 / days) − 1. The configured capital is the real one; the other rows answer "what if this P&L had been earned on ₹X".</p>
     <div className="bm-capital-grid">
       <CapitalBlock title={`Latest week (${r.week?.days ?? '—'} days)`} t={w.week} currency={r.currency} />
-      <CapitalBlock title={`Since first fill (${r.since_inception?.days ?? '—'} days)`} t={w.since_inception} currency={r.currency} />
+      <CapitalBlock title={`Since first fill (${r.since_inception?.days ?? '—'} days${indicative(r.since_inception) ? ', indicative' : ''})`} t={w.since_inception} currency={r.currency} />
     </div>
   </section>
 }

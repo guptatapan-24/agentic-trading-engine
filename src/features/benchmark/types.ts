@@ -4,6 +4,8 @@ export type Num = number | null
 export interface Week {
   week: string; start: string; end: string; reference: string; days: number; trading_days: number
   state: 'Complete' | 'Week to date'
+  // 'Week' = previous week's last close -> this week's last close; 'Last 7 days' = rolling 7 days ending on `end`
+  window?: string; before_first_day?: boolean; nifty_start_date?: string | null
   pnl: Num; nav_start: Num; nav_end: Num; return: Num; cagr: Num
   nifty_start: Num; nifty_end: Num; nifty_return: Num; nifty_cagr: Num
   excess_return: Num; cagr_difference: Num; risk_free_return: Num; alpha: Num
@@ -12,6 +14,7 @@ export interface Week {
 export interface SinceInception {
   start: string; end: string; days: number; pnl?: Num; return: Num; cagr: Num; nifty_start: Num; nifty_end: Num
   nifty_return: Num; nifty_cagr: Num; excess_return: Num; cagr_difference: Num; status: string
+  indicative_only?: boolean   // fewer than min_days_any days annualised: show greyed, never as the headline
 }
 
 export interface Alpha {
