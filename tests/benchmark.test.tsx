@@ -90,3 +90,22 @@ test('week to date is the 7-day window and since-inception under 90 days is grey
   expect(incep.getAttribute('title')).toContain('2 days annualised')
   summary.rows[0].report = original
 })
+
+test('Fetch NIFTY closes shows what the worker did: the broker\'s error, then the closes stored', async () => {
+  const failed = {id: 3, trigger: 'manual', status: 'FAILED', started_at: '2026-12-09T10:00:00Z', finished_at: '2026-12-09T10:00:02Z',
+    stored: 0, source: '', first_date: null, last_date: null, error: 'IBKR session: GatewayCommandFailed: No market data permissions for NSE IND'}
+  const ok = {...failed, id: 4, status: 'OK', stored: 5, source: 'IBKR via IBKR session', first_date: '2026-11-10', last_date: '2026-12-08', error: ''}
+  const b = summary.benchmark as Record<string, unknown>
+  b.last_sync = failed
+  try {
+    const posts = setup()
+    expect(await screen.findByText(/failed: IBKR session: GatewayCommandFailed: No market data permissions/)).toBeInTheDocument()
+    b.last_sync = ok                                                       // the worker's next attempt succeeds
+    fireEvent.click(screen.getByText('Fetch NIFTY closes'))
+    expect(await screen.findByText(/stored 5 closes \(2026-11-10 → 2026-12-08\) from IBKR via IBKR session/)).toBeInTheDocument()
+    expect(posts.some((p) => p.includes('/benchmark/sync'))).toBe(true)
+    expect(screen.queryByText(/failed:/)).not.toBeInTheDocument()
+  } finally {
+    delete b.last_sync
+  }
+})

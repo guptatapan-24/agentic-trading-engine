@@ -47,9 +47,16 @@ export interface Report {
   legs?: Legs | null
 }
 
+export interface BenchmarkSync {
+  id: number; trigger: string; status: 'RUNNING' | 'OK' | 'FAILED' | string; started_at: string; finished_at: string | null
+  stored: number; source: string; first_date: string | null; last_date: string | null; error: string
+}
+
 export interface BenchmarkStatus {
   symbol: string; label: string; closes: number; last_date: string | null; last_close: Num; source: string | null
   fetched_at: string | null
+  /** Latest NIFTY fetch attempt (button, beat or scoring run); null before the first one. */
+  last_sync?: BenchmarkSync | null
 }
 
 export interface BenchmarkRow {

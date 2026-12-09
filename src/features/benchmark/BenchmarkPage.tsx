@@ -1,10 +1,10 @@
-import {lazy, Suspense, useState} from 'react'
+import {lazy, Suspense, useEffect, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {useSearchParams} from 'react-router-dom'
 import {ErrorState, Skeleton} from '../../components/ui'
 import {post} from '../scorecard/queries'
 import {benchmarkQueries} from './queries'
-import type {Alpha, BenchmarkRow, CapitalTable, Num, Report, Week} from './types'
+import type {Alpha, BenchmarkRow, BenchmarkSync, CapitalTable, Num, Report, Week} from './types'
 import '../scorecard/scorecard.css'
 import './benchmark.css'
 
@@ -45,9 +45,22 @@ export function BenchmarkPage() {
   const open = params.get('instance')
   const set = (k: string, v: string | null) => { const p = new URLSearchParams(params); if (v) p.set(k, v); else p.delete(k); setParams(p, {replace: true}) }
   const queryClient = useQueryClient()
-  const q = useQuery(benchmarkQueries.summary(asOf, mode))
+  // After "Fetch NIFTY closes": poll every 4 s until the worker records a newer attempt that has finished (3 min cap).
+  const [waiting, setWaiting] = useState<{after: number; since: number} | null>(null)
+  const q = useQuery({...benchmarkQueries.summary(asOf, mode), ...(waiting ? {refetchInterval: 4000} : {})})
   const refresh = () => setTimeout(() => void queryClient.invalidateQueries({queryKey: ['scorecard']}), 8000)
-  const sync = useMutation({mutationFn: () => post('benchmark/sync/', {}), onSuccess: refresh})
+  const sync = useMutation({mutationFn: () => post('benchmark/sync/', {}),
+    onSuccess: () => { setWaiting({after: q.data?.benchmark?.last_sync?.id ?? 0, since: Date.now()}); void q.refetch() }})
+  const lastSync = q.data?.benchmark?.last_sync ?? null
+  const fresh = Boolean(waiting && lastSync && lastSync.id > waiting.after)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!waiting) return
+    if (fresh && lastSync?.status !== 'RUNNING') { setWaiting(null); void queryClient.invalidateQueries({queryKey: ['scorecard']}); return }
+    const t = setInterval(() => setNow(Date.now()), 4000)
+    return () => clearInterval(t)
+  }, [waiting, fresh, lastSync?.status, queryClient])
+  const stalled = Boolean(waiting && !fresh && now - waiting.since > 180_000)
   const runAll = useMutation({mutationFn: () => post('run/', asOf ? {as_of: asOf} : {}), onSuccess: refresh})
   const s = q.data
   const b = s?.benchmark
@@ -60,7 +73,7 @@ export function BenchmarkPage() {
         <label>As of <input type="date" value={asOf || s?.as_of || ''} onChange={(e) => set('as_of', e.target.value)} /></label>
         <div className="sc-segment" role="group" aria-label="Mode">{['PAPER', 'LIVE'].map((m) =>
           <button key={m} className={mode === m ? 'active' : ''} onClick={() => set('mode', m)}>{m}</button>)}</div>
-        <button className="button-secondary" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Queued…' : 'Fetch NIFTY closes'}</button>
+        <button className="button-secondary" disabled={sync.isPending || (Boolean(waiting) && !stalled)} onClick={() => sync.mutate()}>{sync.isPending || (waiting && !stalled) ? 'Fetching…' : 'Fetch NIFTY closes'}</button>
         <button className="button-primary" disabled={runAll.isPending} onClick={() => runAll.mutate()}>{runAll.isPending ? 'Queued…' : 'Recompute all'}</button>
       </div>
       {s && <div className="sc-strip">
@@ -70,7 +83,8 @@ export function BenchmarkPage() {
         <span>Risk-free <b>{Object.entries(s.risk_free).map(([c, v]) => `${c} ${(v * 100).toFixed(2)}%`).join(' · ') || 'not set'}</b></span>
       </div>}
     </header>
-    {(sync.isSuccess || runAll.isSuccess) && <div className="sc-note">Queued in the scorecard worker; the page refreshes when it finishes (usually under a minute).</div>}
+    {runAll.isSuccess && <div className="sc-note">Queued in the scorecard worker; the page refreshes when it finishes (usually under a minute).</div>}
+    <SyncNote last={lastSync} waiting={Boolean(waiting) && !stalled} pending={Boolean(waiting) && !fresh} stalled={stalled} />
     {(sync.error || runAll.error) && <div className="sc-note sc-note-red">{((sync.error || runAll.error) as Error).message}</div>}
     {b && b.closes === 0 && <div className="sc-note sc-note-amber">No NIFTY 50 closes stored yet. Press "Fetch NIFTY closes" (a Zerodha or IBKR session must be connected).</div>}
     {q.isLoading && <Skeleton lines={8} height={360} />}
@@ -78,6 +92,17 @@ export function BenchmarkPage() {
     {s && !open && <Overview rows={s.rows} asOf={asOf} onOpen={(k) => set('instance', k)} />}
     {s && open && <Detail k={open} asOf={asOf || s.as_of || ''} mode={mode} onBack={() => set('instance', null)} />}
   </div>
+}
+
+// What the last NIFTY fetch did: closes stored, or the broker's reason. Never blank after a press.
+function SyncNote({last, waiting, pending, stalled}: {last: BenchmarkSync | null; waiting: boolean; pending: boolean; stalled: boolean}) {
+  if (stalled) return <div className="sc-note sc-note-amber">Fetch requested 3 minutes ago and the scorecard worker has not picked it up. Check that the celery-scorecard worker is running.</div>
+  if (waiting && pending) return <div className="sc-note">Fetch requested; waiting for the scorecard worker…</div>
+  if (!last) return null
+  const when = `${dt(last.started_at)} · ${last.trigger}`
+  if (last.status === 'RUNNING') return <div className="sc-note">Last NIFTY fetch ({when}): asking the broker gateway…</div>
+  if (last.status === 'OK') return <div className="sc-note">Last NIFTY fetch ({when}): stored {last.stored} close{last.stored === 1 ? '' : 's'}{last.first_date ? ` (${last.first_date} → ${last.last_date})` : ''} from {last.source}.</div>
+  return <div className="sc-note sc-note-red">Last NIFTY fetch ({when}) failed: {last.error || 'no reason given'}</div>
 }
 
 function useRecompute(asOf: string) {
