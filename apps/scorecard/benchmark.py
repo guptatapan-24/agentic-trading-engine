@@ -244,8 +244,8 @@ def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, fu
     if result.currency != BENCHMARK_CURRENCY:
         out["notes"].append(f"No benchmark for {result.currency}: NIFTY 50 is compared with INR strategies only.")
     else:
-        bench = closes(start, as_of)
-    rep = B.report(nav, pnl, daily_r, bench, rf, as_of, week_end_fn(cal), th)
+        bench = closes(start - timedelta(days=21), as_of)    # weekly windows can start before the first day
+    rep = B.report(nav, pnl, daily_r, bench, rf, as_of, week_end_fn(cal), th, cal.previous_trading_day)
     if rf is None:
         out["notes"].append(f"No risk-free rate for {result.currency}: alpha and beta are not computed.")
     if bench is not None and rep["benchmark_missing_dates"]:

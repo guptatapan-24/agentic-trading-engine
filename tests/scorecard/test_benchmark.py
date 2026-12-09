@@ -124,7 +124,53 @@ def test_weekly_rows_reference_days_and_state(db):
     assert w1["excess_return"] == pytest.approx(w1["return"] - w1["nifty_return"])
     # beta 0: weekly alpha is the return above the risk-free rate for the week's 5 trading days
     assert w1["alpha"] == pytest.approx(w1["return"] - ((1 + M.rf_daily(0.053)) ** 5 - 1))
-    assert w2["reference"] == date(2026, 12, 11) and w2["days"] == 4 and w2["trading_days"] == 2
+    # week to date: the analyst's one-week window, 7 calendar days ending on the last scored day (never a part-week)
+    assert w2["reference"] == date(2026, 12, 8) and w2["days"] == 7 and w2["trading_days"] == 5
+    assert w2["window"] == "Last 7 days" and w2["return"] == pytest.approx(nav[date(2026, 12, 15)] / nav[date(2026, 12, 8)] - 1)
+
+
+def test_first_week_is_never_a_part_week_annualised(db):
+    """The screen showed 410.80% for Iron Condor 2 Test: Rs 897.60 on Rs 1 lakh from its start point Mon 7 Dec to
+    Wed 9 Dec annualised over 2 days. The window is 7 days, with the capital before the first trade."""
+    cal = Calendar()
+    idx = [date(2026, 12, 7), date(2026, 12, 8), date(2026, 12, 9)]
+    nav = pd.Series([100000.0, 100400.0, 100897.6], index=idx)
+    rows = B.weekly_rows(nav, nav - 100000.0, None, None, None, date(2026, 12, 9), SB.week_end_fn(cal), cal.previous_trading_day)
+    (w,) = rows
+    assert w["reference"] == date(2026, 12, 2) and w["days"] == 7 and w["before_first_day"] is True
+    assert w["pnl"] == pytest.approx(897.6) and w["return"] == pytest.approx(0.008976)
+    assert w["cagr"] == pytest.approx(1.008976 ** (365 / 7) - 1) and w["cagr"] < 0.6        # was 4.108 (410.80%)
+
+
+def test_week_to_date_reproduces_the_sheet_one_week_column(db):
+    """Sheet CAGR!C15..C25: strategy first fill 7 Dec, as of 8 Dec, Rs 932.20 on Rs 5 lakh; NIFTY 1 Dec -> 8 Dec."""
+    cal = Calendar()
+    idx = [date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8)]
+    nav = pd.Series([500000.0, 499700.0, 500932.2], index=idx)
+    bench = pd.Series({date(2026, 12, 1): 25893.25, date(2026, 12, 4): 25810.0, date(2026, 12, 7): 25790.0,
+                       date(2026, 12, 8): 25935.35})
+    (w,) = B.weekly_rows(nav, nav - 500000.0, bench, None, None, date(2026, 12, 8), SB.week_end_fn(cal), cal.previous_trading_day)
+    assert (w["reference"], w["days"]) == (date(2026, 12, 1), 7)
+    assert w["cagr"] == pytest.approx(0.10199770856145984, rel=1e-12)
+    assert w["nifty_cagr"] == pytest.approx(0.088401989978033502, rel=1e-12)
+    assert w["cagr_difference"] == pytest.approx(0.013595718583426342, rel=1e-9)
+
+
+def test_complete_week_starts_at_the_previous_weeks_close_even_before_the_first_trade(db):
+    cal = Calendar()
+    idx = [date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 11)]   # start point Tue 8 Dec
+    nav = pd.Series([100000.0, 100100.0, 100200.0, 100300.0], index=idx)
+    (w,) = B.weekly_rows(nav, nav - 100000.0, None, None, None, date(2026, 12, 11), SB.week_end_fn(cal), cal.previous_trading_day)
+    assert w["state"] == "Complete" and w["reference"] == date(2026, 12, 4) and w["days"] == 7
+    assert w["return"] == pytest.approx(0.003)
+
+
+def test_since_inception_under_90_days_is_indicative_only():
+    idx = [date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8)]
+    nav = pd.Series([100.0, 101.0, 102.0], index=idx)
+    rep = B.report(nav, nav - 100, pd.Series({idx[1]: 0.01, idx[2]: 102 / 101 - 1}), None, 0.053, idx[-1],
+                   lambda d: date(2026, 12, 11), TH)
+    assert rep["since_inception"]["status"] == "Insufficient data" and rep["since_inception"]["indicative_only"] is True
 
 
 def test_weekly_return_ignores_added_capital():

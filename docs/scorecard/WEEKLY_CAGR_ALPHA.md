@@ -21,24 +21,36 @@ week-by-week table and a strategy-vs-NIFTY chart. Each row has a **Recompute** b
 ## 2. Weekly figures (per strategy, per mode, per NSE week)
 
 A week is an ISO week (Monday to Sunday). Its **end** is the last trading day of the week in the scorecard's equity
-series; its **reference** is the close before the week's first trading day (the last close of the previous week, or
-the scorecard's starting point, i.e. the trading day before the strategy's first day, for the first week).
+series. Every row covers a full week; a part-week is never annualised on its own (fix of 9 Dec 2026: the first version
+used the strategy's own starting point as the reference, so a strategy that began on a Tuesday was annualised over
+2 days and showed 410.80% for a 0.90% gain):
+
+* **Complete week:** reference = the last NSE close before the week's Monday (normally the previous Friday), so 7
+  calendar days, fewer only around exchange holidays.
+* **Week to date:** the sheet's one-week window, the **7 calendar days ending on the last scored day** (`window` =
+  "Last 7 days").
+* Before the strategy's starting point its value is its capital and its P&L 0 (no position yet), exactly as the sheet's
+  one-week column. NIFTY uses its last close on or before each edge (a close more than 7 days old counts as missing).
 
 | Field | Formula |
 |---|---|
 | Weekly return | r_w = NAV(end) / NAV(ref) − 1 |
 | Weekly P&L (₹) | cumulative P&L(end) − cumulative P&L(ref) |
-| Days | calendar days from ref to end (7 for a full week; fewer for a holiday Friday or a first part-week) |
+| Days | calendar days from ref to end: 7 (fewer only when a holiday moves the previous week's last close) |
 | Weekly CAGR | (1 + r_w)^(365 / days) − 1: the analyst's CAGR (365-day year, `m_cagr`) applied to one week |
 | NIFTY weekly return | r_n = close(end) / close(ref) − 1 |
 | NIFTY weekly CAGR | (1 + r_n)^(365 / days) − 1 |
 | Excess return | r_w − r_n |
 | CAGR difference | Weekly CAGR − NIFTY weekly CAGR (the sheet's "Strategy CAGR minus NIFTY CAGR") |
-| Weekly alpha (beta-adjusted) | r_w − [rf_w + β · (r_n − rf_w)], β = the strategy's beta since inception, rf_w = (1 + rf_daily)^(trading days in the week) − 1 |
+| Weekly alpha (beta-adjusted) | r_w − [rf_w + β · (r_n − rf_w)], β = the strategy's beta since inception, rf_w = (1 + rf_daily)^(NSE trading days in the window) − 1 |
 | State | "Complete" when the week's last NSE trading day is on or before the as-of date, otherwise "Week to date" |
 
-Check against the sheet (unit test): ₹932.20 on ₹5,00,000 over 7 days → weekly CAGR 10.20%; NIFTY 25,893.25 →
-25,935.35 over 7 days → 8.84%; difference +1.36 pp. These are the sheet's own figures (cells C20, C24, C25).
+Check against the sheet (unit tests): ₹932.20 on ₹5,00,000 over 7 days → weekly CAGR 10.20%; NIFTY 25,893.25 →
+25,935.35 over 7 days → 8.84%; difference +1.36 pp. These are the sheet's own figures (cells C20, C24, C25), and
+`test_week_to_date_reproduces_the_sheet_one_week_column` gets them from a strategy that started on 7 Dec.
+
+**Since inception** below `min_days_any` (90 days) annualises a few days: it is returned with
+`indicative_only: true` and must be shown greyed, never as the headline.
 
 **Reading weekly CAGR.** One week annualised swings hard: +0.19% in a week is +10% a year, −1% is about −41%. The
 plain weekly return and NIFTY's are always shown next to it.
