@@ -47,3 +47,7 @@ python manage.py scorecard self-test                                       # the
 | "Unreconciled" | Recorded realised P&L differs from the engine's books; check the strategy's fills on Orders & Activity, then re-run |
 | Many STALE marks | The gateway session gave no fresh quotes for the open legs (delayed data, or no permission) |
 | "Next year's NSE holiday calendar is missing" (December) | Wait for the calendar feed, or add the holidays in Admin → NSE trading calendar |
+
+## Weekly CAGR
+
+Weekly CAGR, NIFTY 50 comparison, alpha / beta, CAGR by starting capital and the legs table per strategy: sidebar **Weekly CAGR** (`/weekly-cagr`). It reads the scorecard's results; see `WEEKLY_CAGR_ALPHA.md`.

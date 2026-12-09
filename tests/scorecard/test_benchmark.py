@@ -1,0 +1,323 @@
+"""Weekly CAGR, NIFTY 50 comparison and alpha (docs/scorecard/WEEKLY_CAGR_ALPHA.md).
+
+The analyst's sheet `Strategy vs NIFTY CAGR (1).xlsx` (8 Dec 2026) is the reference for the CAGR formula and the
+capital table: its cell values are asserted here exactly.
+"""
+import importlib.util
+import json
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from django.utils import timezone
+
+from apps.scorecard import benchmark as SB
+from apps.scorecard import instances as I
+from apps.scorecard import recorder as R
+from apps.scorecard import scoring as S
+from apps.scorecard.calendar_service import Calendar
+from apps.scorecard.core import benchmark as B
+from apps.scorecard.core import metrics as M
+from apps.scorecard.models import ScBenchmarkClose, ScPnlSnapshot, ScResult
+
+from .test_recording_and_runs import IST, _snap, legacy  # noqa: F401  (fixture)
+
+TH = {"min_days_cagr": 350, "min_days_any": 90, "min_returns": 60}
+
+
+# ------------------------------------------------------------------------------------------- the analyst's sheet
+def test_weekly_cagr_matches_the_sheet():
+    # CAGR!C19..C25: P&L 932.20 on 5,00,000 over the 7-day window; NIFTY 25,893.25 -> 25,935.35
+    s = B.annualise(932.2 / 500000, 7)
+    n = B.annualise(25935.35 / 25893.25 - 1, 7)
+    assert s == pytest.approx(0.10199770856145984, rel=1e-12)
+    assert n == pytest.approx(0.088401989978033502, rel=1e-12)
+    assert s - n == pytest.approx(0.013595718583426342, rel=1e-9)
+
+
+def test_capital_table_matches_the_sheet():
+    t = SB.capital_table(932.2, 7, 25935.35 / 25893.25 - 1, None)
+    got = {r["capital"]: r["strategy_cagr"] for r in t["rows"]}
+    # CAGR!B30..B34
+    assert got[100000] == pytest.approx(0.62226626004383823, rel=1e-12)
+    assert got[250000] == pytest.approx(0.21417968026483791, rel=1e-12)
+    assert got[500000] == pytest.approx(0.10199770856145984, rel=1e-12)
+    assert got[1000000] == pytest.approx(0.049784525719366313, rel=1e-12)
+    assert got[2500000] == pytest.approx(0.019629580038781569, rel=1e-12)
+    # CAGR!E30: "beats NIFTY's one-week CAGR at any capital up to about 5.7 lakh"
+    assert 570000 < t["break_even_capital"] < 575000
+    assert "up to about" in t["text"]
+
+
+def test_capital_table_cases():
+    assert SB.capital_table(-500, 7, 0.01, None)["break_even_capital"] is None
+    assert "any starting capital" in SB.capital_table(500, 7, -0.01, None)["text"]
+    assert SB.capital_table(None, 7, 0.01, None)["rows"] == []
+    rows = SB.capital_table(500, 7, 0.01, 300000)["rows"]
+    assert [r["capital"] for r in rows if r["configured"]] == [300000]
+
+
+def test_annualise_edges():
+    assert B.annualise(0.1, 0) is None and B.annualise(None, 7) is None and B.annualise(-1.0, 7) is None
+    assert B.annualise(0.21, 730) == pytest.approx(M.m_cagr(pd.Series([100.0, 121.0], pd.to_datetime(["2024-01-01", "2025-12-31"]))))
+
+
+# ------------------------------------------------------------------------------------------- alpha / beta
+def test_alpha_beta_recovers_an_exact_line():
+    rf = 0.053
+    rfd = M.rf_daily(rf)
+    x = pd.Series([0.010, -0.004, 0.006, -0.012, 0.003, 0.008, -0.002, 0.000, 0.005, -0.007])
+    y = rfd + 0.0004 + 0.5 * (x - rfd)                       # alpha 4 bp a day, beta 0.5, no noise
+    a = B.alpha_beta(y, x, rf)
+    assert a["n"] == 10 and a["beta"] == pytest.approx(0.5) and a["alpha_daily"] == pytest.approx(0.0004)
+    assert a["alpha_annual"] == pytest.approx(0.0004 * 252) and a["r_squared"] == pytest.approx(1.0)
+
+
+def test_alpha_beta_matches_ols():
+    rf = 0.053
+    rfd = M.rf_daily(rf)
+    x = pd.Series([0.010, -0.004, 0.006, -0.012, 0.003, 0.008, -0.002, 0.000, 0.005, -0.007])
+    e = pd.Series([0.001, -0.002, 0.0005, 0.0015, -0.001, 0.0, 0.002, -0.0015, 0.0005, -0.0005])
+    y = rfd + 0.0002 + 0.3 * (x - rfd) + e
+    a = B.alpha_beta(y, x, rf)
+    slope, intercept = np.polyfit(x - rfd, y - rfd, 1)
+    assert a["beta"] == pytest.approx(slope) and a["alpha_daily"] == pytest.approx(intercept)
+    X = np.column_stack([np.ones(10), x - rfd])
+    res = (y - rfd) - X @ np.array([intercept, slope])
+    se = np.sqrt((res @ res) / 8 * np.linalg.inv(X.T @ X)[0, 0])
+    assert a["alpha_t"] == pytest.approx(intercept / se)
+
+
+def test_alpha_needs_data_and_a_rate():
+    x = pd.Series([0.01, 0.02])
+    assert B.alpha_beta(x, x, 0.05)["beta"] is None                     # n < 3
+    assert B.alpha_beta(pd.Series([0.01] * 5), pd.Series([0.01] * 5), 0.05)["beta"] is None   # flat benchmark
+    assert B.alpha_beta(x, x, None)["n"] == 0                            # no risk-free rate, nothing assumed
+    assert B.alpha_status(10, TH) == "Insufficient data" and B.alpha_status(25, TH).startswith("Low data")
+
+
+# ------------------------------------------------------------------------------------------- weeks
+def _week_end(d):
+    cal = Calendar()
+    return SB.week_end_fn(cal)(d)
+
+
+def test_weekly_rows_reference_days_and_state(db):
+    # starting point Fri 4 Dec; trades Mon 7 .. Fri 11 Dec and Mon 14 .. Tue 15 Dec (week to date)
+    cal = Calendar()
+    days = cal.trading_days(date(2026, 12, 7), date(2026, 12, 15))
+    start = cal.previous_trading_day(days[0])
+    idx = [start] + days
+    nav = pd.Series([500000.0] + [500000.0 + 100 * (i + 1) for i in range(len(days))], index=idx)
+    pnl = nav - 500000.0
+    bench = pd.Series([26000.0 + 10 * i for i in range(len(idx))], index=idx)
+    rows = B.weekly_rows(nav, pnl, bench, 0.053, 0.0, date(2026, 12, 15), SB.week_end_fn(cal))
+    assert [r["state"] for r in rows] == ["Complete", "Week to date"]
+    w1, w2 = rows
+    assert w1["reference"] == start and w1["end"] == date(2026, 12, 11) and w1["days"] == 7
+    assert w1["return"] == pytest.approx(nav[date(2026, 12, 11)] / 500000.0 - 1)
+    assert w1["pnl"] == pytest.approx(500.0)
+    assert w1["nifty_return"] == pytest.approx(bench[date(2026, 12, 11)] / bench[start] - 1)
+    assert w1["cagr"] == pytest.approx(B.annualise(w1["return"], 7))
+    assert w1["excess_return"] == pytest.approx(w1["return"] - w1["nifty_return"])
+    # beta 0: weekly alpha is the return above the risk-free rate for the week's 5 trading days
+    assert w1["alpha"] == pytest.approx(w1["return"] - ((1 + M.rf_daily(0.053)) ** 5 - 1))
+    assert w2["reference"] == date(2026, 12, 11) and w2["days"] == 4 and w2["trading_days"] == 2
+
+
+def test_weekly_return_ignores_added_capital():
+    """Capital added mid-week is a cash flow (scorecard C4), so the weekly return comes from the time-weighted NAV."""
+    idx = pd.to_datetime(["2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"])
+    equity = pd.Series([500000.0, 501000.0, 701000.0, 702000.0], idx)          # +2 lakh capital on the 8th
+    capital = pd.Series([500000.0, 500000.0, 700000.0, 700000.0], idx)
+    _r, nav = M.time_weighted(equity, capital)
+    nav.index = [d.date() for d in nav.index]
+    rows = B.weekly_rows(nav, nav * 0, None, None, None, date(2026, 12, 9), lambda d: date(2026, 12, 11))
+    expected = (501000 / 500000) * (701000 - 200000) / 501000 * (702000 / 701000) - 1
+    assert rows[0]["return"] == pytest.approx(expected) and rows[0]["return"] < 0.01
+
+
+def test_missing_nifty_close_is_left_blank():
+    idx = [date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8)]
+    nav = pd.Series([100.0, 101.0, 102.0], index=idx)
+    bench = pd.Series({date(2026, 12, 4): 26000.0, date(2026, 12, 7): 26100.0})          # no close for the 8th
+    rep = B.report(nav, nav - 100, pd.Series({idx[1]: 0.01, idx[2]: 102 / 101 - 1}), bench, 0.053, idx[-1],
+                   lambda d: date(2026, 12, 11), TH)
+    assert rep["weeks"][0]["nifty_return"] is None and rep["weeks"][0]["return"] == pytest.approx(0.02)
+    assert rep["since_inception"]["nifty_cagr"] is None and rep["benchmark_missing_dates"] == [date(2026, 12, 8)]
+    assert rep["alpha_since_inception"]["n"] == 1
+
+
+# ------------------------------------------------------------------------------------------- NIFTY closes
+def test_kite_conid_is_the_gateways_own():
+    path = Path(__file__).resolve().parents[2] / "gateway" / "finflock_broker" / "broker" / "finflock" / "conids.py"
+    spec = importlib.util.spec_from_file_location("finflock_conids_for_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert SB.kite_conid("NSE", "NIFTY 50") == mod.kite_conid("NSE", "NIFTY 50")
+
+
+class _Session:
+    def __init__(self, broker):
+        self.broker, self.pk = broker, broker
+
+
+def _fake_client(monkeypatch, bars, calls):
+    class Client:
+        def __init__(self, session, require_commands=False):
+            self.session = session
+
+        def historical_bars(self, payload, timeout=None):
+            calls.append((str(self.session.broker), payload))
+            if isinstance(bars, Exception):
+                raise bars
+            return {"provider": "KITE" if self.session.broker == "ZERODHA" else "IBKR", "bars": bars}
+    monkeypatch.setattr("apps.broker_gateway.client.GatewayClient", Client)
+
+
+def test_sync_stores_closes_and_skips_todays_unfinished_bar(db, monkeypatch):
+    calls = []
+    bars = [{"date": "2026-12-07", "close": "25960.55"}, {"date": "2026-12-08", "close": "25935.35"},
+            {"date": "2026-12-09", "close": "25901.10"}]
+    _fake_client(monkeypatch, bars, calls)
+    out = SB.sync_benchmark(now=datetime(2026, 12, 9, 12, 0), sessions=[_Session("ZERODHA")])
+    assert out["stored"] == 2 and "KITE" in out["source"]
+    assert calls[0][1]["conid"] == SB.kite_conid("NSE", "NIFTY 50") and calls[0][1]["duration"] == "1 Y"
+    assert list(ScBenchmarkClose.objects.order_by("date").values_list("date", "close")) == \
+        [(date(2026, 12, 7), 25960.55), (date(2026, 12, 8), 25935.35)]
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])          # after the close
+    assert calls[1][1]["conid"] == 51497778 and calls[1][1]["duration"] == "1 M"
+    assert ScBenchmarkClose.objects.get(date=date(2026, 12, 9)).close == 25901.10
+
+
+def test_sync_refuses_a_reply_that_is_not_the_index(db, monkeypatch):
+    _fake_client(monkeypatch, [{"date": "2026-12-08", "close": "100.4"}], [])                # a mock adapter's price
+    out = SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
+    assert "not the NIFTY 50 index" in out["error"] and not ScBenchmarkClose.objects.exists()
+
+
+def test_sync_failure_is_reported_not_filled(db, monkeypatch):
+    _fake_client(monkeypatch, RuntimeError("gateway down"), [])
+    out = SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("ZERODHA"), _Session("IBKR")])
+    assert "gateway down" in out["error"] and not ScBenchmarkClose.objects.exists()
+    assert SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[])["error"].startswith("no connected")
+
+
+# ------------------------------------------------------------------------------------------- recorder legs
+def test_snapshot_keeps_per_leg_marks(legacy, monkeypatch):
+    now = timezone.now()
+    monkeypatch.setattr(R, "_quote_legs", lambda i, b: {1: {"bid": 79.0, "ask": 80.0, "observed_at": now.isoformat()},
+                                                        2: {"bid": 30.0, "ask": 31.0, "observed_at": now.isoformat()}})
+    R.record(close=False, now=datetime(2026, 11, 16, 11, 0))
+    s = ScPnlSnapshot.objects.get()
+    legs = {x["instrument_id"]: x for x in s.detail["legs"]}
+    assert legs[1]["mark"] == 80.0 and legs[1]["unrealised"] == pytest.approx(20 * 65)        # short at the ask
+    assert legs[2]["mark"] == 30.0 and legs[2]["unrealised"] == pytest.approx(-10 * 65)       # long at the bid
+    assert sum(x["unrealised"] for x in legs.values()) == pytest.approx(s.unrealised)
+
+
+def test_stale_leg_is_kept_but_totals_unchanged(legacy, monkeypatch):
+    now = timezone.now()
+    monkeypatch.setattr(R, "_quote_legs", lambda i, b: {1: {"bid": None, "ask": None, "observed_at": None},
+                                                        2: {"bid": 30.0, "ask": 31.0, "observed_at": now.isoformat()}})
+    R.record(close=False, now=datetime(2026, 11, 16, 11, 0))
+    s = ScPnlSnapshot.objects.get()
+    assert s.mark_quality == "STALE" and s.mark_source == "NONE" and s.unrealised == 0.0 and s.quote_age_max_s is None
+    assert [x["fresh"] for x in s.detail["legs"]] == [False, True]
+
+
+def test_legs_table_from_attributed_fills(legacy):
+    inst, events = legacy
+    d = date(2026, 11, 16)
+    snap = ScPnlSnapshot.objects.create(
+        instance_key=inst.key, mode="PAPER", ts=datetime.combine(d, time(15, 45)).replace(tzinfo=IST), session_date=d,
+        running_pnl=578.0, realised_gross=0, realised_net=-72.0, unrealised=650.0, commissions_cum=72, fills_cum=2,
+        open_positions=2, mark_source="BID_ASK", mark_quality="FRESH", is_close=True,
+        detail={"legs": [{"instrument_id": 1, "mark": 80.0, "fresh": True, "unrealised": 1300.0},
+                         {"instrument_id": 2, "mark": 30.0, "fresh": True, "unrealised": -650.0}]})
+    out = SB.legacy_legs(inst, datetime(2026, 11, 16, 16, 30, tzinfo=IST), snap)
+    rows = {r["instrument_id"]: r for r in out["rows"]}
+    assert rows[1]["quantity"] == -65 and rows[1]["average"] == 100.0 and rows[1]["status"] == "Open"
+    assert rows[1]["realised_net"] == pytest.approx(-36.0) and rows[1]["unrealised"] == 1300.0
+    assert out["running_pnl"] == 578.0 and out["realised_net"] == pytest.approx(-72.0)
+    assert out["first_fill"] == events[0]["time"] and out["marks_per_leg"] is True
+
+
+# ------------------------------------------------------------------------------------------- end to end + API
+API = "/api/v1/scorecard/benchmark/"
+
+
+def _scored(legacy, monkeypatch, capital=True):
+    inst, _ = legacy
+    monkeypatch.setattr(I, "all_instances", lambda: [inst])
+    if capital:
+        I.set_capital(inst.key, 500000, date(2026, 11, 2), "tester", "INR")
+    cal = Calendar()
+    days = cal.trading_days(date(2026, 11, 16), date(2026, 11, 25))
+    for i, d in enumerate(days):
+        _snap(inst.key, d, -72.0 + 150 * i)
+    for i, d in enumerate([cal.previous_trading_day(days[0])] + days):
+        ScBenchmarkClose.objects.create(symbol="NIFTY50", date=d, close=26000.0 + 20 * i, source="test")
+    S.run(as_of=date(2026, 11, 25), trigger="test")
+    return inst
+
+
+def test_api_summary_and_detail(legacy, client, monkeypatch):
+    inst = _scored(legacy, monkeypatch)
+    j = client.get(API + "summary/", {"mode": "PAPER"}).json()
+    assert j["ok"] and j["data"]["benchmark"]["closes"] == 8
+    rep = j["data"]["rows"][0]["report"]
+    assert rep["status"] == "OK" and rep["capital"] == 500000
+    assert rep["week"]["end"] == "2026-11-25" and rep["week"]["state"] == "Week to date"
+    assert rep["since_inception"]["status"] == "Insufficient data" and rep["alpha_since_inception"]["n"] == 7
+    eq = ScResult.objects.get(instance_key=inst.key).run.equity.order_by("date")
+    last_nav = eq.last().nav
+    assert rep["since_inception"]["return"] == pytest.approx(last_nav / 500000 - 1)
+    d = client.get(API + f"instance/{inst.key}/", {"mode": "PAPER"}).json()["data"]["report"]
+    assert [w["state"] for w in d["weeks"]] == ["Complete", "Week to date"]
+    assert d["series"][0]["strategy_index"] == 100.0 and d["series"][0]["nifty_index"] == 100.0
+    assert d["what_if_capital"]["week"]["rows"] and d["what_if_capital"]["since_inception"]["rows"]
+
+
+def test_api_without_capital_says_so(legacy, client, monkeypatch):
+    _scored(legacy, monkeypatch, capital=False)
+    rep = client.get(API + "summary/").json()["data"]["rows"][0]["report"]
+    assert rep["status"] == "Capital not configured" and rep["week"] is None
+
+
+def test_api_sync_needs_an_idempotency_key(client, db, monkeypatch):
+    queued = []
+    monkeypatch.setattr("apps.scorecard.tasks.benchmark_sync.apply_async", lambda **k: queued.append(k) or type("R", (), {"id": "t1"})())
+    assert client.post(API + "sync/", data=json.dumps({}), content_type="application/json").status_code == 400
+    r = client.post(API + "sync/", data=json.dumps({}), content_type="application/json", HTTP_IDEMPOTENCY_KEY="s1")
+    assert r.status_code == 202 and len(queued) == 1
+
+
+def test_scoring_run_is_unchanged_by_the_benchmark(legacy, monkeypatch):
+    """The analyst's 13 measures do not depend on NIFTY data."""
+    inst = _scored(legacy, monkeypatch)
+    before = ScResult.objects.get(instance_key=inst.key).measures
+    ScBenchmarkClose.objects.all().delete()
+    S.run(as_of=date(2026, 11, 25), trigger="test")
+    after = ScResult.objects.filter(instance_key=inst.key).order_by("-id").first().measures
+    assert json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
+
+
+def test_scheduled_sync_only_requests_a_missing_close(db, monkeypatch):
+    from apps.scorecard import tasks as T
+    calls = []
+    monkeypatch.setattr(T, "_sync_benchmark_safely", lambda now=None: calls.append(1) or {"stored": 1})
+    monkeypatch.setattr(R, "now_ist", lambda: datetime(2026, 12, 9, 12, 0))
+    last = Calendar().last_completed_session(datetime(2026, 12, 9, 12, 0))
+    assert T.benchmark_sync(force=False) == {"stored": 1} and len(calls) == 1          # nothing stored: fetch
+    ScBenchmarkClose.objects.create(symbol="NIFTY50", date=last, close=25935.35, source="test")
+    assert "skipped" in T.benchmark_sync(force=False) and len(calls) == 1              # stored: no request
+    T.benchmark_sync()                                                                   # the button always fetches
+    assert len(calls) == 2
+
+
+def test_beat_schedules_the_benchmark_sync(settings):
+    entry = settings.CELERY_BEAT_SCHEDULE["scorecard-benchmark-sync"]
+    assert entry["task"] == "apps.scorecard.tasks.benchmark_sync" and entry["kwargs"] == {"force": False}

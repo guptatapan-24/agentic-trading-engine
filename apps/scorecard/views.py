@@ -339,3 +339,64 @@ def scorecard_json(request):
                                            "min_daily_returns": st["min_returns"], "min_weekly_returns_tail": st["min_weeks_tail"],
                                            "min_closed_trades": st["min_trades"]},
                             "strategies": strategies}))
+
+
+# ------------------------------------------------------------------------------------------- Weekly CAGR
+# docs/scorecard/WEEKLY_CAGR_ALPHA.md: weekly CAGR, NIFTY 50 comparison and alpha, from the stored scorecard results.
+def benchmark_summary(request):
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    from .benchmark import benchmark_status, instance_report
+    from .calendar_service import Calendar
+    from .instances import all_instances, get_settings
+    as_of = _as_of(request)
+    mode = (request.GET.get("mode") or "PAPER").upper()
+    results = _latest_results(as_of, mode) if as_of else {}
+    cal, st = Calendar(), get_settings()
+    rows = []
+    for inst in all_instances():
+        r = results.get((inst.key, mode))
+        if r is None and mode not in inst.modes:
+            continue
+        base = {"instance_key": inst.key, "name": inst.name, "kind": inst.kind, "mode": mode, "currency": inst.currency,
+                "source": inst.source, "status_text": inst.status}
+        if r is None:
+            rows.append({**base, "report": None})
+            continue
+        try:
+            rows.append({**base, "report": instance_report(r, inst, cal, st)})
+        except Exception as e:                                    # one strategy failing never hides the others
+            rows.append({**base, "report": {"status": "Not computed", "notes": [f"{type(e).__name__}: {e}"]}})
+    return response(_j({"as_of": as_of, "mode": mode, "benchmark": benchmark_status(), "rows": rows,
+                        "risk_free": (st.get("risk_free") or {}),
+                        "thresholds": {k: st[k] for k in ("min_days_cagr", "min_days_any", "min_returns")}}))
+
+
+def benchmark_instance(request, key):
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    from .benchmark import benchmark_status, instance_report
+    from .instances import all_instances
+    as_of = _as_of(request)
+    mode = (request.GET.get("mode") or "PAPER").upper()
+    r = _latest_results(as_of, mode, key).get((key, mode)) if as_of else None
+    inst = next((i for i in all_instances() if i.key == key), None)
+    if inst is None and r is None:
+        return _err(404, "INSTANCE_NOT_FOUND", "Unknown strategy")
+    return response(_j({"as_of": as_of, "mode": mode, "benchmark": benchmark_status(),
+                        "report": None if r is None else instance_report(r, inst, full=True)}))
+
+
+def benchmark_sync(request):
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request) or {}
+
+    def handle():
+        from .tasks import benchmark_sync as task
+        res = task.apply_async(retry=False)
+        return 202, {"queued": True, "task_id": str(res.id)}, None
+    return _idempotent(request, "sc-benchmark-sync", body, handle)

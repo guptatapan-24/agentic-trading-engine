@@ -1,0 +1,286 @@
+"""Weekly CAGR page: weekly and since-inception CAGR vs NIFTY 50 and alpha per strategy (docs/scorecard/WEEKLY_CAGR_ALPHA.md).
+
+* `sync_benchmark`: NIFTY 50 daily closes through a connected broker gateway session (Kite `NSE:NIFTY 50` on Zerodha
+  sessions, the pinned index contract on IBKR sessions), stored in sc_benchmark_closes. One historical-bars request;
+  no order, subscription or strategy state is touched. Runs in the scorecard worker only.
+* `instance_report`: everything the Weekly CAGR screen shows for one strategy and mode, from the scorecard's latest
+  stored result (time-weighted NAV, daily returns, capital history), the strategy's own attributed fills (legs) and
+  the stored NIFTY closes. Nothing is estimated: a missing input is reported as missing.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+
+from .calendar_service import Calendar
+from .core import benchmark as B
+
+LOG = logging.getLogger("scorecard.benchmark")
+
+SYMBOL = "NIFTY50"
+LABEL = "NIFTY 50 (price index)"
+BENCHMARK_CURRENCY = "INR"
+#: what-if capitals of the analyst's sheet ("One-week CAGR by starting capital")
+WHAT_IF_CAPITALS = [100000, 250000, 500000, 1000000, 2500000]
+#: NIFTY 50 has been far above this level for decades; a reply below it is not the index (e.g. a mock adapter).
+PLAUSIBLE_MIN_CLOSE = 1000.0
+
+
+# ------------------------------------------------------------------------------------------- NIFTY closes
+def kite_conid(exchange: str, tradingsymbol: str) -> int:
+    """The FinFlock broker's stable contract id (gateway/finflock_broker/broker/finflock/conids.py `kite_conid`)."""
+    digest = hashlib.sha256(f"KITE:{str(exchange).upper()}:{tradingsymbol}".encode("utf-8")).digest()
+    return (int.from_bytes(digest[:8], "big") & ((1 << 53) - 1)) or 1
+
+
+def _ibkr_conid() -> int:
+    from apps.market_data.nfo_spot import INDEXES
+    return INDEXES["NIFTY"][0]
+
+
+def _request(broker: str) -> dict:
+    conid = kite_conid("NSE", "NIFTY 50") if broker == "ZERODHA" else _ibkr_conid()
+    return {"conid": conid, "symbol": SYMBOL, "exchange": "NSE", "currency": "INR", "asset_class": "IND",
+            "bar_size": "1 day", "what_to_show": "TRADES", "use_rth": True}
+
+
+def candidate_sessions() -> list:
+    """Connected sessions, the strategies' own first (Zerodha before IBKR), then any other connected session."""
+    from apps.broker_gateway.models import BrokerGatewaySession
+    from apps.strategies.models import StrategyInstance
+    own = list(StrategyInstance.objects.filter(portfolio__gateway_session__isnull=False)
+               .values_list("portfolio__gateway_session_id", flat=True).distinct())
+    sessions = list(BrokerGatewaySession.objects.filter(status=BrokerGatewaySession.Status.CONNECTED))
+    rank = {"ZERODHA": 0, "IBKR": 1}
+    sessions.sort(key=lambda s: (0 if s.pk in own else 1, rank.get(str(s.broker), 2)))
+    return [s for s in sessions if str(s.broker) in rank]
+
+
+def parse_bars(res: dict) -> list:
+    """[(date, close)] from a gateway historical-bars reply; ISO or YYYYMMDD dates."""
+    out = []
+    for bar in res.get("bars") or []:
+        raw = str(bar.get("date") or "")
+        try:
+            d = date.fromisoformat(raw[:10]) if "-" in raw[:10] else datetime.strptime(raw[:8], "%Y%m%d").date()
+            close = float(bar["close"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if close > 0:
+            out.append((d, close))
+    return out
+
+
+def sync_benchmark(now: datetime = None, sessions=None) -> dict:
+    """Fetch and store NIFTY 50 closes. Never raises: returns {"stored", "source"} or {"error"}."""
+    from apps.broker_gateway.client import GatewayClient
+    from .models import ScBenchmarkClose
+    from .recorder import now_ist
+    now = now or now_ist()
+    cal = Calendar()
+    today = now.date()
+    after_close = cal.is_trading_day(today) and now >= datetime.combine(today, cal.session_close(today)) + timedelta(minutes=15)
+    have = ScBenchmarkClose.objects.filter(symbol=SYMBOL).exists()
+    errors = []
+    for s in (sessions if sessions is not None else candidate_sessions()):
+        broker = str(s.broker)
+        try:
+            client = GatewayClient(s, require_commands=True)
+            res = client.historical_bars({**_request(broker), "duration": "1 M" if have else "1 Y"}, timeout=90)
+        except Exception as e:                                  # one session failing never stops the next
+            errors.append(f"{broker} session: {type(e).__name__}: {e}"[:300])
+            continue
+        bars = [(d, c) for d, c in parse_bars(res) if d < today or (d == today and after_close)]
+        if not bars:
+            errors.append(f"{broker} session: no daily bars returned")
+            continue
+        if min(c for _d, c in bars) < PLAUSIBLE_MIN_CLOSE:
+            errors.append(f"{broker} session: reply is not the NIFTY 50 index (close below {PLAUSIBLE_MIN_CLOSE:g})")
+            continue
+        source = f"{res.get('provider') or broker} via {broker} session"
+        for d, c in bars:
+            ScBenchmarkClose.objects.update_or_create(symbol=SYMBOL, date=d, defaults={"close": c, "source": source})
+        LOG.info("scorecard: %s NIFTY 50 closes stored from %s (%s .. %s)", len(bars), source, bars[0][0], bars[-1][0])
+        return {"stored": len(bars), "source": source, "first": str(bars[0][0]), "last": str(bars[-1][0])}
+    msg = "; ".join(errors) or "no connected Zerodha or IBKR session"
+    LOG.warning("scorecard: NIFTY 50 closes not fetched: %s", msg)
+    return {"error": msg}
+
+
+def closes(start: date, end: date) -> pd.Series:
+    from .models import ScBenchmarkClose
+    rows = ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=start, date__lte=end).values_list("date", "close")
+    return pd.Series({d: c for d, c in rows}, dtype=float)
+
+
+def benchmark_status() -> dict:
+    from .models import ScBenchmarkClose
+    last = ScBenchmarkClose.objects.filter(symbol=SYMBOL).order_by("-date").first()
+    return {"symbol": SYMBOL, "label": LABEL, "closes": ScBenchmarkClose.objects.filter(symbol=SYMBOL).count(),
+            "last_date": None if last is None else last.date, "last_close": None if last is None else last.close,
+            "source": None if last is None else last.source, "fetched_at": None if last is None else last.fetched_at}
+
+
+# ------------------------------------------------------------------------------------------- calendar helper
+def week_end_fn(cal: Calendar):
+    cache = {}
+
+    def last_trading_day_of_week(d: date) -> date:
+        monday = d - timedelta(days=d.weekday())
+        if monday not in cache:
+            days = cal.trading_days(monday, monday + timedelta(days=6))
+            cache[monday] = days[-1] if days else d
+        return cache[monday]
+    return last_trading_day_of_week
+
+
+# ------------------------------------------------------------------------------------------- what-if capital
+def capital_table(pnl, days, nifty_return, capital_now) -> dict:
+    """The sheet's "CAGR by starting capital": the same rupee P&L over the same window on other starting capitals
+    (simple return P&L / C, annualised), against NIFTY's CAGR over the window, and the capital where they cross."""
+    if pnl is None or days is None or days <= 0:
+        return {"rows": [], "break_even_capital": None, "text": "No P&L for this window"}
+    caps = sorted(set(WHAT_IF_CAPITALS + ([float(capital_now)] if capital_now else [])))
+    n_cagr = B.annualise(nifty_return, days)
+    rows = []
+    for c in caps:
+        s = B.annualise(pnl / c, days)
+        rows.append({"capital": c, "strategy_cagr": s, "nifty_cagr": n_cagr,
+                     "difference": None if s is None or n_cagr is None else s - n_cagr,
+                     "configured": bool(capital_now) and abs(c - float(capital_now)) < 1e-6})
+    be, text = None, None
+    if nifty_return is None:
+        text = "NIFTY return not available for this window"
+    elif pnl > 0 and nifty_return > 0:
+        be = pnl / nifty_return
+        text = f"Beats NIFTY at any starting capital up to about {be:,.0f}"
+    elif pnl > 0:
+        text = "Beats NIFTY at any starting capital (NIFTY fell over the window)"
+    elif nifty_return >= 0:
+        text = "Does not beat NIFTY at any starting capital (the strategy lost money)"
+    else:
+        be = pnl / nifty_return
+        text = f"Beats NIFTY only on a starting capital above about {be:,.0f} (both fell)"
+    return {"rows": rows, "break_even_capital": be, "text": text}
+
+
+# ------------------------------------------------------------------------------------------- legs
+def legacy_legs(inst, until: datetime, close_snapshot) -> dict:
+    """The sheet's Legs table from the strategy's own attributed fills (P&L panel books): quantity, average, realised
+    net of the leg's commissions, and for open legs the bid / ask mark of the latest recorded snapshot."""
+    from apps.instruments.models import OptionContract
+    from .recorder import legacy_books, legacy_events
+    events = [e for e in legacy_events(inst) if e["time"] <= until]
+    books, realised, commission, _n = legacy_books(events)
+    comm = {}
+    for e in events:
+        comm[e["instrument_id"]] = comm.get(e["instrument_id"], 0.0) + float(e["commission"] or 0)
+    marks = {x["instrument_id"]: x for x in ((close_snapshot.detail or {}).get("legs") or [])} if close_snapshot else {}
+    oc = {o.instrument_id: o for o in OptionContract.objects.filter(instrument_id__in=list(books))}
+    rows = []
+    for iid, b in books.items():
+        qty = float(b["quantity"])
+        o = oc.get(iid)
+        m = marks.get(iid) if qty else None
+        rows.append({"instrument_id": iid, "symbol": b["symbol"], "expiry": o.expiration if o else None,
+                     "strike": float(o.strike) if o else None, "type": ({"C": "CE", "P": "PE"}.get(o.right, o.right) if o else ""),
+                     "quantity": qty, "average": float(b["average"]) if qty else None,
+                     "mark": (m or {}).get("mark") if qty else float(b["last_price"]),
+                     "mark_fresh": (m or {}).get("fresh") if qty else None,
+                     "status": "Open" if qty else "Closed",
+                     "unrealised": (m or {}).get("unrealised") if qty else 0.0,
+                     "realised_net": float(b["realized"]) - comm.get(iid, 0.0)})
+    rows.sort(key=lambda r: (r["status"] != "Open", str(r["expiry"] or ""), r["symbol"]))
+    first = min((e["time"] for e in events if not e.get("expire")), default=None)
+    return {"rows": rows, "first_fill": first, "realised_net": realised - commission,
+            "unrealised": None if close_snapshot is None else close_snapshot.unrealised,
+            "running_pnl": None if close_snapshot is None else close_snapshot.running_pnl,
+            "marks_at": None if close_snapshot is None else close_snapshot.ts,
+            "mark_quality": None if close_snapshot is None else close_snapshot.mark_quality,
+            "marks_per_leg": bool(marks) or not any(r["status"] == "Open" for r in rows)}
+
+
+# ------------------------------------------------------------------------------------------- report
+def _series(result):
+    """(nav, pnl, daily_r, capital rows) with the scorecard's starting point first, or None without capital."""
+    from .models import ScDailyEquity
+    rows = list(ScDailyEquity.objects.filter(run=result.run, instance_key=result.instance_key, mode=result.mode)
+                .order_by("date").values("date", "pnl", "capital", "nav", "daily_return"))
+    if not rows or any(r["nav"] is None or r["capital"] is None for r in rows):
+        return None, rows
+    return rows, rows
+
+
+def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, full: bool = False) -> dict:
+    """The Weekly CAGR figures for one stored scorecard result (ScResult). `full` adds weeks, series and legs."""
+    from .instances import get_settings
+    from .models import ScPnlSnapshot
+    from .recorder import IST
+    cal = cal or Calendar()
+    st = st or get_settings()
+    th = {k: st[k] for k in ("min_days_cagr", "min_days_any", "min_returns")}
+    as_of = result.run.as_of
+    out = {"instance_key": result.instance_key, "name": result.name, "kind": result.kind, "mode": result.mode,
+           "currency": result.currency, "capital": result.capital, "as_of": as_of, "data_tier": result.data_tier,
+           "status": "OK", "notes": [], "week": None, "since_inception": None, "alpha_since_inception": None,
+           "alpha_recent": None}
+    if result.error:
+        out.update(status="Not scored", notes=[result.error])
+        return out
+    ok_rows, rows = _series(result)
+    if ok_rows is None:
+        out.update(status="Capital not configured" if rows else "No equity recorded",
+                   notes=["Set the strategy's capital in Strategy Scorecard → Admin, then Recompute."] if rows else [])
+        return out
+    start = cal.previous_trading_day(rows[0]["date"])
+    nav = pd.Series([float(rows[0]["capital"])] + [float(r["nav"]) for r in rows], index=[start] + [r["date"] for r in rows])
+    pnl = pd.Series([0.0] + [float(r["pnl"]) for r in rows], index=nav.index)
+    daily_r = pd.Series({r["date"]: float(r["daily_return"]) for r in rows if r["daily_return"] is not None}, dtype=float)
+    rf = (st.get("risk_free") or {}).get(result.currency)
+    bench = None
+    if result.currency != BENCHMARK_CURRENCY:
+        out["notes"].append(f"No benchmark for {result.currency}: NIFTY 50 is compared with INR strategies only.")
+    else:
+        bench = closes(start, as_of)
+    rep = B.report(nav, pnl, daily_r, bench, rf, as_of, week_end_fn(cal), th)
+    if rf is None:
+        out["notes"].append(f"No risk-free rate for {result.currency}: alpha and beta are not computed.")
+    if bench is not None and rep["benchmark_missing_dates"]:
+        miss = rep["benchmark_missing_dates"]
+        out["notes"].append(f"NIFTY close not available for {len(miss)} date(s) ({', '.join(str(d) for d in miss[-3:])}"
+                            f"{'…' if len(miss) > 3 else ''}); those comparisons are left blank. Use Fetch NIFTY closes.")
+    if result.data_tier == 2:
+        out["notes"].append("Closed-trade equity only (no recorded marks yet): open positions are not in these returns.")
+    weeks = rep["weeks"]
+    si = rep["since_inception"]
+    si["pnl"] = float(pnl.iloc[-1])                     # cumulative P&L since the first fill (net, open legs marked)
+    out.update(week=weeks[-1] if weeks else None, since_inception=si, alpha_since_inception=rep["alpha_since_inception"],
+               alpha_recent=rep["alpha_recent"])
+    if not full:
+        return out
+    # what-if capital for the two windows of the analyst's sheet
+    wk = weeks[-1] if weeks else None
+    out["what_if_capital"] = {
+        "since_inception": capital_table(si["pnl"], si["days"], si["nifty_return"], result.capital),
+        "week": None if wk is None else capital_table(wk["pnl"], wk["days"], wk["nifty_return"], result.capital),
+    }
+    out["weeks"] = weeks
+    base_b = None if bench is None else bench.get(start)
+    out["series"] = [{"date": d, "nav": float(v), "strategy_index": 100.0 * float(v) / float(nav.iloc[0]),
+                      "nifty_close": None if bench is None or d not in bench.index else float(bench[d]),
+                      "nifty_index": None if base_b is None or bench is None or d not in bench.index
+                      else 100.0 * float(bench[d]) / float(base_b)} for d, v in nav.items()]
+    if inst is not None and inst.source == "LEGACY" and inst.obj is not None:
+        until = (datetime.combine(as_of, cal.session_close(as_of)) + timedelta(minutes=59)).replace(tzinfo=IST)
+        snap = ScPnlSnapshot.objects.filter(instance_key=result.instance_key, mode=result.mode, session_date__lte=as_of) \
+            .order_by("-session_date", "-is_close", "-ts").first()
+        try:
+            out["legs"] = legacy_legs(inst, until, snap)
+        except Exception as e:                                   # the legs table is information only
+            LOG.warning("scorecard: legs for %s not built: %s", result.instance_key, e)
+            out["legs"] = None
+            out["notes"].append(f"Legs table unavailable: {type(e).__name__}")
+    return out

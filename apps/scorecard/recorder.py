@@ -109,6 +109,7 @@ def legacy_snapshot(inst, now: datetime, close: bool, settle_mode: bool, st: dic
     books, realised, commission, fills = legacy_books(events)
     open_books = {k: b for k, b in books.items() if b["quantity"]}
     unrealised, quality, source, max_age = 0.0, "NO_POSITION", "NONE", None
+    legs = []                                     # per-leg marks for the Legs table (detail JSON only)
     if open_books:
         quality, source = "FRESH", "BID_ASK"
         try:
@@ -125,11 +126,16 @@ def legacy_snapshot(inst, now: datetime, close: bool, settle_mode: bool, st: dic
             obs = parse_datetime(str(row.get("observed_at") or ""))
             age = (timezone.now() - obs).total_seconds() if obs else None
             fresh = px not in (None, "") and float(px) > 0 and age is not None and age <= limit
+            if quality == "STALE":
+                # an earlier leg was stale: the totals stop there (unchanged rule); only the leg row is kept
+                legs.append(_leg_row(iid, b, px, fresh, age))
+                continue
             if not fresh and settle_mode and row.get("last") not in (None, ""):
                 px, fresh, source = row.get("last"), True, "SETTLEMENT"
+            legs.append(_leg_row(iid, b, px, fresh, age))
             if not fresh:
                 quality = "STALE"
-                break
+                continue
             max_age = age if max_age is None else max(max_age, age)
             total += (float(px) - avg) * qty * mult
         if quality == "FRESH":
@@ -140,7 +146,16 @@ def legacy_snapshot(inst, now: datetime, close: bool, settle_mode: bool, st: dic
             source = "CARRIED" if last is not None else "NONE"
     return {"realised_gross": realised, "realised_net": realised - commission, "unrealised": unrealised,
             "commissions_cum": commission, "fills_cum": fills, "open_positions": len(open_books), "mark_source": source,
-            "mark_quality": quality, "quote_age_max_s": max_age}
+            "mark_quality": quality, "quote_age_max_s": max_age, "detail": {"legs": legs}}
+
+
+def _leg_row(iid, b, px, fresh, age) -> dict:
+    """One open leg as marked in this snapshot (executable side: longs at the bid, shorts at the ask)."""
+    qty, avg, mult = float(b["quantity"]), float(b["average"]), float(b["multiplier"])
+    mark = float(px) if px not in (None, "") and float(px) > 0 else None
+    return {"instrument_id": iid, "symbol": b["symbol"], "quantity": qty, "average": avg, "multiplier": mult,
+            "mark": mark, "fresh": bool(fresh), "quote_age_s": age,
+            "unrealised": None if mark is None else (mark - avg) * qty * mult}
 
 
 def _last_good(key, mode):
@@ -240,9 +255,10 @@ def record(close: bool = False, now: datetime = None, only: str = None) -> dict:
                     snap = engine_snapshot(inst.extra["sid"], mode, st)
                 if close and snap["mark_quality"] == "STALE" and not settle_mode:
                     continue                      # retry until `close_retry_minutes` after the close (spec 3.3)
+                detail = snap.pop("detail", None) or {}
                 ScPnlSnapshot.objects.create(instance_key=inst.key, mode=mode, ts=_aware(now), session_date=session,
                                              currency=inst.currency, running_pnl=snap["realised_net"] + snap["unrealised"],
-                                             is_close=close, detail={}, **snap)
+                                             is_close=close, detail=detail, **snap)
                 done += 1
             except Exception as e:
                 LOG.exception("scorecard: snapshot failed for %s %s", inst.key, mode)

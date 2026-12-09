@@ -32,6 +32,7 @@ def tick():
             if now >= close + timedelta(minutes=float(st["eod_delay_minutes"])) and \
                     not ScRun.objects.filter(as_of=today, trigger="scheduled", status__in=["COMPLETED", "RUNNING"]).exists():
                 sync_capital(today)
+                out["benchmark"] = _sync_benchmark_safely(now)
                 out["run"] = run(as_of=today, trigger="scheduled")
             return out
         return {"skipped": "before the open"}
@@ -55,7 +56,37 @@ def manual_run(as_of=None, instance=None, actor="UNKNOWN"):
     from datetime import date
     from .scoring import run
     try:
+        _sync_benchmark_safely()
         return run(as_of=date.fromisoformat(as_of) if as_of else None, instance=instance, trigger="manual", actor=actor)
     except Exception as e:
         LOG.exception("scorecard manual run failed")
         return {"error": str(e)}
+
+
+def _sync_benchmark_safely(now=None):
+    """NIFTY 50 closes for the Weekly CAGR page. A failure is logged and never stops scoring."""
+    try:
+        from .benchmark import sync_benchmark
+        return sync_benchmark(now=now)
+    except Exception as e:
+        LOG.exception("scorecard benchmark sync failed")
+        return {"error": str(e)}
+
+
+@shared_task(name="apps.scorecard.tasks.benchmark_sync", ignore_result=True)
+def benchmark_sync(force=True):
+    """Fetch NIFTY 50 closes. From beat (force=False) only when the last completed session's close is not stored yet,
+    so a fresh deployment fills the Weekly CAGR page by itself and later ticks cost no gateway request."""
+    if not force:
+        try:
+            from .benchmark import SYMBOL
+            from .calendar_service import Calendar
+            from .models import ScBenchmarkClose
+            from .recorder import now_ist
+            last_session = Calendar().last_completed_session(now_ist())
+            if ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=last_session).exists():
+                return {"skipped": f"close for {last_session} already stored"}
+        except Exception as e:
+            LOG.exception("scorecard benchmark sync check failed")
+            return {"error": str(e)}
+    return _sync_benchmark_safely()

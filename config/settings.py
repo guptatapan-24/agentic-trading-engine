@@ -832,6 +832,9 @@ if SCORECARD_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "scorecard-tick": {"task": "apps.scorecard.tasks.tick", "schedule": 300.0},
         "scorecard-calendar-sync": {"task": "apps.scorecard.tasks.calendar_sync", "schedule": 21600.0},
+        # Weekly CAGR page (docs/scorecard/WEEKLY_CAGR_ALPHA.md): NIFTY 50 closes, a request only when one is missing.
+        "scorecard-benchmark-sync": {"task": "apps.scorecard.tasks.benchmark_sync", "schedule": 1800.0,
+                                     "kwargs": {"force": False}},
     })
 
 

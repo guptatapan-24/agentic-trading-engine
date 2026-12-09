@@ -189,3 +189,17 @@ class ScIdempotentRequest(models.Model):
 
     class Meta:
         db_table = "sc_idempotent_requests"
+
+
+class ScBenchmarkClose(models.Model):
+    """Daily closes of the benchmark index (NIFTY 50 price index) as served by a broker gateway session. Read-only
+    input to the weekly CAGR / alpha page (docs/scorecard/WEEKLY_CAGR_ALPHA.md); never estimated or filled in."""
+    symbol = models.CharField(max_length=24)
+    date = models.DateField()
+    close = models.FloatField()
+    source = models.CharField(max_length=80)
+    fetched_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sc_benchmark_closes"
+        constraints = [models.UniqueConstraint(fields=["symbol", "date"], name="sc_benchmark_close_unique")]
