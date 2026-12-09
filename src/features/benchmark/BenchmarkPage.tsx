@@ -1,0 +1,310 @@
+import {lazy, Suspense, useState} from 'react'
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {useSearchParams} from 'react-router-dom'
+import {ErrorState, Skeleton} from '../../components/ui'
+import {post} from '../scorecard/queries'
+import {benchmarkQueries} from './queries'
+import type {Alpha, BenchmarkRow, CapitalTable, Num, Report, Week} from './types'
+import '../scorecard/scorecard.css'
+import './benchmark.css'
+
+const PlotlyChart = lazy(() => import('../../components/charts/PlotlyChart'))
+
+// ------------------------------------------------------------------------------------------- formatting
+const pct = (v: Num | undefined, digits = 2) => (v === null || v === undefined || Number.isNaN(v) ? '—' : `${(v * 100).toFixed(digits)}%`)
+const pp = (v: Num | undefined) => (v === null || v === undefined ? '—' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)} pp`)
+const num = (v: Num | undefined, digits = 2) => (v === null || v === undefined ? '—' : v.toFixed(digits))
+const level = (v: Num | undefined) => (v === null || v === undefined ? '—' : v.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}))
+function money(v: Num | undefined, currency = 'INR') {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—'
+  const sign = v < 0 ? '-' : ''
+  return `${sign}${currency === 'INR' ? '₹' : `${currency} `}${Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 2})}`
+}
+const tone = (v: Num | undefined) => (v === null || v === undefined ? 'sc-grey' : v > 0 ? 'sc-pos' : v < 0 ? 'sc-neg' : '')
+const dt = (s: string | null | undefined) => (s ? s.slice(0, 16).replace('T', ' ') : '—')
+
+const HELP = {
+  weekReturn: 'NAV at this week\'s last close ÷ NAV at the previous week\'s last close − 1 (time-weighted: added capital is not a return).',
+  weekCagr: 'The week\'s return annualised: (1 + r)^(365 / days) − 1, the analyst\'s CAGR formula. One week annualised swings hard; read it next to the plain return.',
+  nifty: 'NIFTY 50 price index, close to close on the same dates as the strategy.',
+  excess: 'Strategy return − NIFTY return over the same window.',
+  cagrDiff: 'Strategy CAGR − NIFTY CAGR (the sheet\'s "Strategy CAGR minus NIFTY CAGR").',
+  weekAlpha: 'Beta-adjusted: return − [risk-free + β × (NIFTY − risk-free)], β estimated since inception.',
+  alpha: 'Jensen\'s alpha from daily returns, annualised ×252, against NIFTY 50 with the scorecard risk-free rate.',
+  beta: 'Sensitivity to NIFTY: 1 moves with the index, 0 is market-neutral (typical for option selling).',
+}
+
+// ------------------------------------------------------------------------------------------- page
+export function BenchmarkPage() {
+  const [params, setParams] = useSearchParams()
+  const asOf = params.get('as_of') || ''
+  const mode = (params.get('mode') || 'PAPER').toUpperCase()
+  const open = params.get('instance')
+  const set = (k: string, v: string | null) => { const p = new URLSearchParams(params); if (v) p.set(k, v); else p.delete(k); setParams(p, {replace: true}) }
+  const queryClient = useQueryClient()
+  const q = useQuery(benchmarkQueries.summary(asOf, mode))
+  const refresh = () => setTimeout(() => void queryClient.invalidateQueries({queryKey: ['scorecard']}), 8000)
+  const sync = useMutation({mutationFn: () => post('benchmark/sync/', {}), onSuccess: refresh})
+  const runAll = useMutation({mutationFn: () => post('run/', asOf ? {as_of: asOf} : {}), onSuccess: refresh})
+  const s = q.data
+  const b = s?.benchmark
+
+  return <div className="sc-page">
+    <header className="panel sc-header">
+      <div className="sc-title"><span>Finflock / Trading</span><h1>Weekly CAGR</h1>
+        <p>Weekly and since-inception CAGR per strategy against NIFTY 50, with alpha and beta. From the engine's own fills, marks and capital; nothing simulated.</p></div>
+      <div className="sc-controls">
+        <label>As of <input type="date" value={asOf || s?.as_of || ''} onChange={(e) => set('as_of', e.target.value)} /></label>
+        <div className="sc-segment" role="group" aria-label="Mode">{['PAPER', 'LIVE'].map((m) =>
+          <button key={m} className={mode === m ? 'active' : ''} onClick={() => set('mode', m)}>{m}</button>)}</div>
+        <button className="button-secondary" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Queued…' : 'Fetch NIFTY closes'}</button>
+        <button className="button-primary" disabled={runAll.isPending} onClick={() => runAll.mutate()}>{runAll.isPending ? 'Queued…' : 'Recompute all'}</button>
+      </div>
+      {s && <div className="sc-strip">
+        <span>As of <b>{s.as_of ?? 'no scorecard run yet'}</b></span>
+        <span>{b?.label} <b>{b?.last_date ? `${level(b.last_close)} · ${b.last_date}` : 'no closes stored'}</b></span>
+        <span>Source <b>{b?.source ?? '—'}</b></span>
+        <span>Risk-free <b>{Object.entries(s.risk_free).map(([c, v]) => `${c} ${(v * 100).toFixed(2)}%`).join(' · ') || 'not set'}</b></span>
+      </div>}
+    </header>
+    {(sync.isSuccess || runAll.isSuccess) && <div className="sc-note">Queued in the scorecard worker; the page refreshes when it finishes (usually under a minute).</div>}
+    {(sync.error || runAll.error) && <div className="sc-note sc-note-red">{((sync.error || runAll.error) as Error).message}</div>}
+    {b && b.closes === 0 && <div className="sc-note sc-note-amber">No NIFTY 50 closes stored yet. Press "Fetch NIFTY closes" (a Zerodha or IBKR session must be connected).</div>}
+    {q.isLoading && <Skeleton lines={8} height={360} />}
+    {q.error && <ErrorState title="Weekly CAGR unavailable" error={q.error} onRetry={() => void q.refetch()} />}
+    {s && !open && <Overview rows={s.rows} asOf={asOf} onOpen={(k) => set('instance', k)} />}
+    {s && open && <Detail k={open} asOf={asOf || s.as_of || ''} mode={mode} onBack={() => set('instance', null)} />}
+  </div>
+}
+
+function useRecompute(asOf: string) {
+  const queryClient = useQueryClient()
+  return useMutation({mutationFn: (key: string) => post('run/', {instance: key, ...(asOf ? {as_of: asOf} : {})}),
+    onSuccess: () => setTimeout(() => void queryClient.invalidateQueries({queryKey: ['scorecard']}), 8000)})
+}
+
+function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onOpen: (k: string) => void}) {
+  const [search, setSearch] = useState('')
+  const recompute = useRecompute(asOf)
+  const shown = rows.filter((r) => !search || `${r.name} ${r.kind} ${r.instance_key}`.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => Number(b.report?.status === 'OK') - Number(a.report?.status === 'OK'))
+  return <section className="panel sc-section">
+    <div className="sc-row">
+      <input aria-label="Search" placeholder="Search strategy" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <span className="sc-muted">Click a strategy for week-by-week figures, the chart, CAGR by capital and its legs. Hover a header for the formula.</span>
+    </div>
+    {recompute.isSuccess && <div className="sc-note">Recompute queued for {recompute.variables}.</div>}
+    {recompute.error && <div className="sc-note sc-note-red">{(recompute.error as Error).message}</div>}
+    {!shown.length ? <p className="sc-muted">No strategies match.</p> :
+      <div className="sc-scroll"><table className="sc-table bm-table"><thead>
+        <tr><th rowSpan={2}>Strategy</th><th rowSpan={2}>Capital</th>
+          <th colSpan={9} className="bm-group">Latest week</th><th colSpan={5} className="bm-group">Since inception</th><th rowSpan={2} /></tr>
+        <tr><th>Week</th><th>P&L</th><th title={HELP.weekReturn}>Return</th><th title={HELP.weekCagr}>Weekly CAGR</th>
+          <th title={HELP.nifty}>NIFTY</th><th title={HELP.nifty}>NIFTY CAGR</th><th title={HELP.excess}>Excess</th>
+          <th title={HELP.cagrDiff}>CAGR diff</th><th title={HELP.weekAlpha}>Alpha (wk)</th>
+          <th>CAGR</th><th>NIFTY CAGR</th><th title={HELP.alpha}>Alpha (ann.)</th><th title={HELP.beta}>Beta</th><th>Status</th></tr>
+      </thead>
+      <tbody>{shown.map((r) => {
+        const rep = r.report
+        const w = rep?.week
+        const si = rep?.since_inception
+        const a = rep?.alpha_since_inception
+        return <tr key={`${r.instance_key}-${r.mode}`} className="bm-click" onClick={() => onOpen(r.instance_key)}>
+          <td><b>{r.name}</b><div className="sc-sub">{r.kind} · {r.instance_key}</div></td>
+          <td className="sc-mono">{rep?.capital ? money(rep.capital, r.currency) : 'Not configured'}</td>
+          {rep && rep.status === 'OK' ? <>
+            <td className="sc-mono">{w ? <>{w.start.slice(5)} → {w.end.slice(5)}<div className="sc-sub">{w.state}</div></> : '—'}</td>
+            <td className={`sc-mono ${tone(w?.pnl)}`}>{money(w?.pnl, r.currency)}</td>
+            <td className={`sc-mono ${tone(w?.return)}`}>{pct(w?.return)}</td>
+            <td className={`sc-mono ${tone(w?.cagr)}`}>{pct(w?.cagr)}<sup title="One week annualised">*</sup></td>
+            <td className={`sc-mono ${tone(w?.nifty_return)}`}>{pct(w?.nifty_return)}</td>
+            <td className={`sc-mono ${tone(w?.nifty_cagr)}`}>{pct(w?.nifty_cagr)}</td>
+            <td className={`sc-mono ${tone(w?.excess_return)}`}>{pct(w?.excess_return)}</td>
+            <td className={`sc-mono ${tone(w?.cagr_difference)}`}>{pp(w?.cagr_difference)}</td>
+            <td className={`sc-mono ${tone(w?.alpha)}`}>{pct(w?.alpha)}</td>
+            <td className={`sc-mono ${tone(si?.cagr)}`} title={si?.status}>{pct(si?.cagr)}{si?.status !== 'OK' && <sup>*</sup>}</td>
+            <td className={`sc-mono ${tone(si?.nifty_cagr)}`}>{pct(si?.nifty_cagr)}</td>
+            <td className={`sc-mono ${tone(a?.alpha_annual)}`} title={`${a?.status} · n = ${a?.n}`}>{pct(a?.alpha_annual)}{a?.status !== 'OK' && <sup>*</sup>}</td>
+            <td className="sc-mono" title={`${a?.status} · n = ${a?.n}`}>{num(a?.beta)}</td>
+            <td className="sc-sub">{si?.status}</td>
+          </> : <td colSpan={14} className="sc-muted">{rep ? `${rep.status}${rep.notes.length ? `: ${rep.notes[0]}` : ''}` : 'Not scored yet for this date: press Recompute'}</td>}
+          <td onClick={(e) => e.stopPropagation()}>
+            <button className="button-secondary bm-small" disabled={recompute.isPending && recompute.variables === r.instance_key}
+              onClick={() => recompute.mutate(r.instance_key)}>{recompute.isPending && recompute.variables === r.instance_key ? 'Queued…' : 'Recompute'}</button>
+          </td>
+        </tr>
+      })}</tbody></table></div>}
+    <p className="sc-muted">* Weekly CAGR is one week annualised and swings hard; since-inception CAGR and alpha carry the scorecard's data status (CAGR needs {'≥'} 90 days, alpha {'≥'} 60 daily returns to be "OK"). Hover for details.</p>
+  </section>
+}
+
+// ------------------------------------------------------------------------------------------- detail
+function Detail({k, asOf, mode, onBack}: {k: string; asOf: string; mode: string; onBack: () => void}) {
+  const q = useQuery(benchmarkQueries.instance(k, asOf, mode))
+  const recompute = useRecompute(asOf)
+  if (q.isLoading) return <Skeleton lines={10} height={420} />
+  if (q.error || !q.data) return <ErrorState title="Strategy unavailable" error={q.error} onRetry={() => void q.refetch()} />
+  const r = q.data.report
+  return <div className="sc-detail">
+    <div className="sc-row"><button className="button-secondary" onClick={onBack}>← All strategies</button>
+      <button className="button-primary" disabled={recompute.isPending} onClick={() => recompute.mutate(k)}>{recompute.isPending ? 'Queued…' : 'Recompute this strategy'}</button>
+      {recompute.isSuccess && <span className="sc-muted">Queued; refreshes shortly.</span>}</div>
+    {!r ? <div className="sc-note sc-note-amber">This strategy has no scorecard result for {asOf || 'this date'} in {mode}. Press Recompute.</div> : <>
+      <section className="panel sc-section">
+        <h2>{r.name}</h2>
+        <div className="sc-kv">
+          <span>{r.kind} · {r.instance_key} · {r.mode}</span>
+          <span>Capital <b>{r.capital ? money(r.capital, r.currency) : 'Not configured'}</b></span>
+          <span>First fill <b>{dt(r.legs?.first_fill)}</b></span>
+          <span>As of close <b>{r.as_of}</b></span>
+          {r.legs?.marks_at && <span>Marks at <b>{dt(r.legs.marks_at)} ({r.legs.mark_quality})</b></span>}
+          <span>Data tier <b>{r.data_tier ?? '—'}</b></span>
+        </div>
+        {r.notes.map((n, i) => <div key={i} className="sc-note sc-note-amber">{n}</div>)}
+      </section>
+      {r.status !== 'OK' ? <div className="sc-note sc-note-amber">{r.status}</div> : <>
+        <Comparison r={r} />
+        <AlphaSection r={r} />
+        <Chart r={r} />
+        <Weeks r={r} />
+        <WhatIf r={r} />
+      </>}
+      {r.legs !== undefined && <LegsSection r={r} />}
+    </>}
+  </div>
+}
+
+function Comparison({r}: {r: Report}) {
+  const si = r.since_inception!
+  const w = r.week
+  const years = (d: number | undefined) => (d === undefined ? '—' : (d / 365).toFixed(4))
+  const rows: [string, string, string, string?][] = [
+    ['Window start (close)', si.start, w?.reference ?? '—'],
+    ['Window end (close)', si.end, w ? `${w.end} (${w.state})` : '—'],
+    ['Days', String(si.days), w ? String(w.days) : '—'],
+    ['Years (days / 365)', years(si.days), years(w?.days)],
+    ['Strategy P&L (net of fees, open legs marked)', money(si.pnl, r.currency), money(w?.pnl, r.currency), 'Realised net of fees + open legs marked to market (cumulative P&L at the close)'],
+    ['Strategy return', pct(si.return, 3), pct(w?.return, 3), HELP.weekReturn],
+    ['Strategy CAGR', pct(si.cagr), pct(w?.cagr), HELP.weekCagr],
+    ['NIFTY 50 start level', level(si.nifty_start), level(w?.nifty_start)],
+    ['NIFTY 50 end level', level(si.nifty_end), level(w?.nifty_end)],
+    ['NIFTY 50 return', pct(si.nifty_return, 3), pct(w?.nifty_return, 3)],
+    ['NIFTY 50 CAGR', pct(si.nifty_cagr), pct(w?.nifty_cagr)],
+    ['Excess return (strategy − NIFTY)', pct(si.excess_return, 3), pct(w?.excess_return, 3), HELP.excess],
+    ['Strategy CAGR minus NIFTY CAGR', pp(si.cagr_difference), pp(w?.cagr_difference), HELP.cagrDiff],
+    ['CAGR status', si.status, 'One week annualised (indicative)'],
+  ]
+  return <section className="panel sc-section">
+    <h3>Strategy vs NIFTY 50</h3>
+    <div className="sc-scroll"><table className="sc-table bm-compare"><thead><tr><th /><th>Since first fill</th><th>Latest week</th></tr></thead>
+      <tbody>{rows.map(([label, a, b, help]) => <tr key={label}><td title={help}>{label}</td><td className="sc-mono">{a}</td><td className="sc-mono">{b}</td></tr>)}</tbody></table></div>
+    <p className="sc-muted">Same dates for both: every comparison is close to close. Since first fill starts at the close before the strategy's first trading day (the scorecard's starting point).</p>
+  </section>
+}
+
+function AlphaRow({label, a}: {label: string; a: Alpha | null}) {
+  if (!a) return null
+  return <tr><td>{label}</td><td className="sc-mono">{a.n}</td><td className={`sc-mono ${tone(a.alpha_annual)}`}>{pct(a.alpha_annual)}</td>
+    <td className="sc-mono">{a.alpha_daily === null ? '—' : `${(a.alpha_daily * 10000).toFixed(2)} bp`}</td>
+    <td className="sc-mono">{num(a.beta, 3)}</td><td className="sc-mono">{num(a.r_squared, 3)}</td><td className="sc-mono">{num(a.alpha_t, 2)}</td>
+    <td className={a.status === 'OK' ? '' : 'sc-grey'}>{a.status}</td></tr>
+}
+
+function AlphaSection({r}: {r: Report}) {
+  return <section className="panel sc-section">
+    <h3>Alpha and beta vs NIFTY 50 (Jensen)</h3>
+    <div className="sc-scroll"><table className="sc-table"><thead><tr><th>Window</th><th>Daily returns (n)</th><th title={HELP.alpha}>Alpha (annual)</th>
+      <th>Alpha (daily)</th><th title={HELP.beta}>Beta</th><th>R²</th><th title="Alpha ÷ its standard error; |t| above about 2 means unlikely to be luck">Alpha t-stat</th><th>Status</th></tr></thead>
+      <tbody><AlphaRow label="Since inception" a={r.alpha_since_inception} /><AlphaRow label="Last 60 trading days (~12 weeks)" a={r.alpha_recent} /></tbody></table></div>
+    <p className="sc-muted">(strategy − risk-free) = α + β × (NIFTY − risk-free), daily, OLS; annual α = daily α × 252. With few days alpha is noise: it is "OK" from 60 daily returns. For option-selling strategies β is near 0, so alpha is close to the return above the risk-free rate.</p>
+  </section>
+}
+
+function Chart({r}: {r: Report}) {
+  const s = r.series || []
+  if (s.length < 2) return null
+  return <section className="panel sc-chart"><Suspense fallback={<Skeleton lines={4} height={280} />}>
+    <PlotlyChart style={{height: 280}} data={[
+      {x: s.map((p) => p.date), y: s.map((p) => p.strategy_index), type: 'scatter', mode: 'lines+markers', name: `${r.name} (NAV)`},
+      {x: s.map((p) => p.date), y: s.map((p) => p.nifty_index), type: 'scatter', mode: 'lines+markers', name: 'NIFTY 50', line: {dash: 'dot'}}]}
+      layout={{title: {text: 'Strategy vs NIFTY 50 (both = 100 at the start)'}, margin: {l: 60, r: 20, t: 36, b: 36}}} />
+  </Suspense></section>
+}
+
+function Weeks({r}: {r: Report}) {
+  const weeks = [...(r.weeks || [])].reverse()
+  return <section className="panel sc-section">
+    <h3>Week by week</h3>
+    {!weeks.length ? <p className="sc-muted">No weeks yet.</p> :
+      <div className="sc-scroll"><table className="sc-table"><thead><tr><th>Week</th><th>From close</th><th>To close</th><th>Days</th><th>State</th>
+        <th>P&L</th><th title={HELP.weekReturn}>Return</th><th title={HELP.weekCagr}>Weekly CAGR</th><th>NIFTY start</th><th>NIFTY end</th>
+        <th title={HELP.nifty}>NIFTY return</th><th>NIFTY CAGR</th><th title={HELP.excess}>Excess</th><th title={HELP.cagrDiff}>CAGR diff</th>
+        <th title={HELP.weekAlpha}>Alpha (β-adj.)</th></tr></thead>
+        <tbody>{weeks.map((w: Week) => <tr key={w.week}>
+          <td>{w.week}</td><td className="sc-mono">{w.reference}</td><td className="sc-mono">{w.end}</td><td className="sc-mono">{w.days}</td>
+          <td className={w.state === 'Complete' ? '' : 'sc-grey'}>{w.state}</td>
+          <td className={`sc-mono ${tone(w.pnl)}`}>{money(w.pnl, r.currency)}</td>
+          <td className={`sc-mono ${tone(w.return)}`}>{pct(w.return, 3)}</td><td className={`sc-mono ${tone(w.cagr)}`}>{pct(w.cagr)}</td>
+          <td className="sc-mono">{level(w.nifty_start)}</td><td className="sc-mono">{level(w.nifty_end)}</td>
+          <td className={`sc-mono ${tone(w.nifty_return)}`}>{pct(w.nifty_return, 3)}</td><td className={`sc-mono ${tone(w.nifty_cagr)}`}>{pct(w.nifty_cagr)}</td>
+          <td className={`sc-mono ${tone(w.excess_return)}`}>{pct(w.excess_return, 3)}</td><td className={`sc-mono ${tone(w.cagr_difference)}`}>{pp(w.cagr_difference)}</td>
+          <td className={`sc-mono ${tone(w.alpha)}`}>{pct(w.alpha, 3)}</td></tr>)}</tbody></table></div>}
+    <p className="sc-muted">Weeks run Monday to Friday, close to close: from the last close of the previous week (or the strategy's starting point) to the last trading day of this week.</p>
+  </section>
+}
+
+function CapitalBlock({title, t, currency}: {title: string; t: CapitalTable | null | undefined; currency: string}) {
+  if (!t) return null
+  return <div className="bm-capital">
+    <h4>{title}</h4>
+    {!t.rows.length ? <p className="sc-muted">{t.text}</p> : <>
+      <table className="sc-table"><thead><tr><th>Starting capital</th><th>Strategy CAGR</th><th>NIFTY 50 CAGR</th><th>Difference</th></tr></thead>
+        <tbody>{t.rows.map((x) => <tr key={x.capital} className={x.configured ? 'bm-configured' : ''}>
+          <td className="sc-mono">{money(x.capital, currency)}{x.configured && <span className="sc-sub"> (configured)</span>}</td>
+          <td className={`sc-mono ${tone(x.strategy_cagr)}`}>{pct(x.strategy_cagr)}</td><td className="sc-mono">{pct(x.nifty_cagr)}</td>
+          <td className={`sc-mono ${tone(x.difference)}`}>{pp(x.difference)}</td></tr>)}</tbody></table>
+      <p className="sc-muted">{currency === 'INR' ? t.text.replace(/about ([\d,]+)/, 'about ₹$1') : t.text}</p></>}
+  </div>
+}
+
+function WhatIf({r}: {r: Report}) {
+  const w = r.what_if_capital
+  if (!w) return null
+  return <section className="panel sc-section">
+    <h3>CAGR by starting capital (what-if)</h3>
+    <p className="sc-muted">The same rupee P&L over the same window on other starting capitals: CAGR = (1 + P&L ÷ capital)^(365 / days) − 1. The configured capital is the real one; the other rows answer "what if this P&L had been earned on ₹X".</p>
+    <div className="bm-capital-grid">
+      <CapitalBlock title={`Latest week (${r.week?.days ?? '—'} days)`} t={w.week} currency={r.currency} />
+      <CapitalBlock title={`Since first fill (${r.since_inception?.days ?? '—'} days)`} t={w.since_inception} currency={r.currency} />
+    </div>
+  </section>
+}
+
+function LegsSection({r}: {r: Report}) {
+  const l = r.legs
+  if (!l) return <section className="panel sc-section"><h3>Running P&L and legs</h3><p className="sc-muted">
+    {r.instance_key.startsWith('engine:') ? 'Strategy Engine positions: see the Strategy Engine page for its legs.' : 'Legs not available.'}</p></section>
+  const open = l.rows.filter((x) => x.status === 'Open')
+  return <section className="panel sc-section">
+    <h3>Running P&L and legs</h3>
+    <div className="sc-kv">
+      <span>Running P&L <b className={tone(l.running_pnl)}>{money(l.running_pnl, r.currency)}</b></span>
+      <span>= realised net of fees <b>{money(l.realised_net, r.currency)}</b></span>
+      <span>+ open legs marked to market <b>{money(l.unrealised, r.currency)}</b></span>
+      <span>Marks <b>{l.mark_quality ?? '—'}</b> at <b>{dt(l.marks_at)}</b></span>
+    </div>
+    {open.length > 0 && !l.marks_per_leg && <div className="sc-note sc-note-amber">Per-leg marks are recorded from the next scorecard snapshot on; the total unrealised above is already marked at bid / ask.</div>}
+    {l.mark_quality === 'STALE' && <div className="sc-note sc-note-amber">Marks are stale (no fresh two-sided quote): the unrealised P&L is carried from the last good mark.</div>}
+    <div className="sc-scroll"><table className="sc-table"><thead><tr><th>Leg</th><th>Expiry</th><th>Strike</th><th>Type</th><th>Qty</th><th>Avg price</th>
+      <th title="Executable side: longs at the bid, shorts at the ask; closed legs show the last fill price">Mark</th><th>Status</th><th>Unrealised</th><th>Realised net</th></tr></thead>
+      <tbody>{l.rows.map((x) => <tr key={x.instrument_id}>
+        <td className="sc-mono">{x.symbol}</td><td className="sc-mono">{x.expiry ?? '—'}</td><td className="sc-mono">{x.strike ?? '—'}</td><td>{x.type || '—'}</td>
+        <td className="sc-mono">{x.quantity}</td><td className="sc-mono">{num(x.average)}</td>
+        <td className="sc-mono">{num(x.mark)}{x.status === 'Open' && x.mark_fresh === false && <sup title="stale quote">*</sup>}</td>
+        <td>{x.status}</td><td className={`sc-mono ${tone(x.unrealised)}`}>{money(x.unrealised, r.currency)}</td>
+        <td className={`sc-mono ${tone(x.realised_net)}`}>{money(x.realised_net, r.currency)}</td></tr>)}
+        <tr className="bm-total"><td colSpan={8}>Total</td>
+          <td className="sc-mono">{money(l.unrealised, r.currency)}</td><td className="sc-mono">{money(l.realised_net, r.currency)}</td></tr></tbody></table></div>
+    <p className="sc-muted">From the strategy's own attributed fills (the same books as its P&L panel), net of this strategy's commissions. Open legs marked at the executable bid / ask of the scorecard snapshot.</p>
+  </section>
+}

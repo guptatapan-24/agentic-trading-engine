@@ -1,0 +1,10 @@
+/* Weekly CAGR: extends the scorecard styles (scorecard.css). */
+.bm-table th.bm-group { text-align: center; border-bottom: 1px solid var(--border-strong); color: var(--text-soft); }
+.bm-click { cursor: pointer !important; }
+.bm-small { padding: .2rem .55rem; font-size: .66rem; }
+.bm-compare td:first-child { color: var(--text-soft); white-space: nowrap; }
+.bm-compare td[title] { cursor: help; text-decoration: underline dotted var(--border-strong); }
+.bm-capital-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: .9rem; }
+.bm-capital h4 { margin: 0 0 .35rem; font-size: .72rem; color: var(--text-soft); }
+.bm-configured td { background: var(--surface-subtle); font-weight: 700; }
+.bm-total td { font-weight: 700; border-top: 1px solid var(--border-strong); }
