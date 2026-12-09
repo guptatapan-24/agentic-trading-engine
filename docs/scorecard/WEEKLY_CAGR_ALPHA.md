@@ -109,6 +109,11 @@ before this change have no per-leg marks; the page says so and still shows the t
 * A reply is accepted only from a CONNECTED session and only if every close is a plausible index level (above 1,000):
   both gateways have a mock adapter that answers with prices near 100, which must never become the benchmark.
 * If no session can serve it, the screen says "NIFTY close not available for <date>"; nothing is filled in.
+* Every attempt uses a new gateway Idempotency-Key (`scorecard-nifty:<broker>:<session>:<payload>:<time>`). The
+  gateway replays the stored command for a reused key, and the request carries no end date, so the old
+  payload-hash key returned the first reply (a failure, or stale bars) on every later press: "no error, no update".
+* Every attempt is recorded in `sc_benchmark_syncs` (trigger, RUNNING/OK/FAILED, closes stored, date range, or the
+  gateway's error) and returned as `benchmark.last_sync`; the Weekly CAGR page shows it under the buttons.
 * Non-INR (IBKR US) strategies get no NIFTY comparison: "No benchmark for USD".
 
 ## 6. Where it lives (nothing in execution changes)
@@ -130,4 +135,6 @@ before this change have no per-leg marks; the page says so and still shows the t
 
 1. Set every strategy's capital in Strategy Scorecard → Admin → Capital per strategy (from its start date).
 2. Open Weekly CAGR and press Recompute on a row (or wait for the end-of-day run).
-3. If the NIFTY column says not available, press "Fetch NIFTY closes" (the broker session must be logged in).
+3. If the NIFTY column says not available, press "Fetch NIFTY closes" (the broker session must be logged in) and
+   read the "Last NIFTY fetch" line: it gives the closes stored or the broker's reason. If it stays "waiting for the
+   scorecard worker", the `celery-scorecard` worker is not consuming the `scorecard` queue.

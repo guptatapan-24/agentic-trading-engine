@@ -482,12 +482,15 @@ class GatewayClient:
         self._require_session_purpose("command")
         return self._execute_retryable_command("contracts/qualify/", payload, key, "QUALIFY")
 
-    def historical_bars(self, payload, timeout=None):
+    def historical_bars(self, payload, timeout=None, idempotency_key=None):
+        """Queue a historical-bars command. The default key is a hash of the payload, so an identical request reuses
+        the gateway's stored command and its first reply; pass `idempotency_key` to ask the broker again."""
         self._require_session_purpose("command")
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         digest = hashlib.sha256(canonical.encode()).hexdigest()[:40]
         queued = self.request(
-            "POST", "market-data/history/", json=payload, idempotency_key=f"historical-data:{digest}", retries=0
+            "POST", "market-data/history/", json=payload,
+            idempotency_key=idempotency_key or f"historical-data:{digest}", retries=0
         )
         return self.wait_for_command(queued, timeout=timeout, operation="HISTORICAL_DATA")
 

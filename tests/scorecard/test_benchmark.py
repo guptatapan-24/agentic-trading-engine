@@ -210,13 +210,16 @@ class _Session:
         self.broker, self.pk = broker, broker
 
 
-def _fake_client(monkeypatch, bars, calls):
+def _fake_client(monkeypatch, bars, calls, keys=None):
+    keys = [] if keys is None else keys
+
     class Client:
         def __init__(self, session, require_commands=False):
             self.session = session
 
-        def historical_bars(self, payload, timeout=None):
+        def historical_bars(self, payload, timeout=None, idempotency_key=None):
             calls.append((str(self.session.broker), payload))
+            keys.append(idempotency_key)
             if isinstance(bars, Exception):
                 raise bars
             return {"provider": "KITE" if self.session.broker == "ZERODHA" else "IBKR", "bars": bars}
@@ -249,6 +252,39 @@ def test_sync_failure_is_reported_not_filled(db, monkeypatch):
     out = SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("ZERODHA"), _Session("IBKR")])
     assert "gateway down" in out["error"] and not ScBenchmarkClose.objects.exists()
     assert SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[])["error"].startswith("no connected")
+
+
+def test_every_sync_attempt_asks_the_gateway_again(db, monkeypatch):
+    """The gateway replays the stored command for a reused Idempotency-Key. The payload is the same every time (no
+    end date), so a payload-hash key returned the first reply (e.g. a failure) for ever: the button did nothing."""
+    calls, keys = [], []
+    _fake_client(monkeypatch, RuntimeError("no data"), calls, keys)
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0, 1), sessions=[_Session("IBKR")])
+    assert calls[0][1] == calls[1][1]                                  # same request ...
+    assert all(keys) and keys[0] != keys[1]                            # ... a new gateway command each time
+    assert all(k.startswith("scorecard-nifty:IBKR:") for k in keys)
+
+
+def test_sync_attempts_are_recorded_and_shown(db, monkeypatch, client):
+    from apps.scorecard.models import ScBenchmarkSync
+    _fake_client(monkeypatch, RuntimeError("IBKR error 162: no market data permissions"), [])
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")], trigger="manual")
+    a = ScBenchmarkSync.objects.get()
+    assert a.status == "FAILED" and "no market data permissions" in a.error and a.finished_at and a.trigger == "manual"
+    status = client.get(API + "summary/").json()["data"]["benchmark"]
+    assert status["last_sync"]["status"] == "FAILED" and "error 162" in status["last_sync"]["error"]
+    _fake_client(monkeypatch, [{"date": "2026-12-08", "close": "25935.35"}], [])
+    SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
+    last = SB.benchmark_status()["last_sync"]
+    assert last["status"] == "OK" and last["stored"] == 1 and str(last["last_date"]) == "2026-12-08" and not last["error"]
+
+
+def test_sync_that_raises_is_recorded_as_failed(db, monkeypatch):
+    from apps.scorecard.models import ScBenchmarkSync
+    monkeypatch.setattr(SB, "candidate_sessions", lambda: 1 / 0)
+    out = SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0))
+    assert "ZeroDivisionError" in out["error"] and ScBenchmarkSync.objects.get().status == "FAILED"
 
 
 # ------------------------------------------------------------------------------------------- recorder legs
@@ -354,7 +390,7 @@ def test_scoring_run_is_unchanged_by_the_benchmark(legacy, monkeypatch):
 def test_scheduled_sync_only_requests_a_missing_close(db, monkeypatch):
     from apps.scorecard import tasks as T
     calls = []
-    monkeypatch.setattr(T, "_sync_benchmark_safely", lambda now=None: calls.append(1) or {"stored": 1})
+    monkeypatch.setattr(T, "_sync_benchmark_safely", lambda now=None, trigger=None: calls.append(1) or {"stored": 1})
     monkeypatch.setattr(R, "now_ist", lambda: datetime(2026, 12, 9, 12, 0))
     last = Calendar().last_completed_session(datetime(2026, 12, 9, 12, 0))
     assert T.benchmark_sync(force=False) == {"stored": 1} and len(calls) == 1          # nothing stored: fetch

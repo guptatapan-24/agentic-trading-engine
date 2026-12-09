@@ -74,8 +74,41 @@ def parse_bars(res: dict) -> list:
     return out
 
 
-def sync_benchmark(now: datetime = None, sessions=None) -> dict:
-    """Fetch and store NIFTY 50 closes. Never raises: returns {"stored", "source"} or {"error"}."""
+def _attempt_key(broker: str, session_pk, payload: dict, now: datetime) -> str:
+    """A fresh gateway idempotency key per attempt. The gateway replays the stored command for a reused key, so the
+    default payload-hash key would return the first reply (often a failure, or last month's bars) for ever."""
+    digest = hashlib.sha256(repr(sorted(payload.items())).encode()).hexdigest()[:12]
+    return f"scorecard-nifty:{broker}:{session_pk}:{digest}:{now:%Y%m%dT%H%M%S%f}"
+
+
+def sync_benchmark(now: datetime = None, sessions=None, trigger: str = "manual") -> dict:
+    """Fetch and store NIFTY 50 closes. Never raises: returns {"stored", "source"} or {"error"}. Every attempt is
+    recorded in sc_benchmark_syncs (status, closes stored or the reason) and shown on the Weekly CAGR page."""
+    from django.utils import timezone
+    from .models import ScBenchmarkSync
+    attempt = None
+    try:
+        attempt = ScBenchmarkSync.objects.create(trigger=str(trigger)[:20])
+        ScBenchmarkSync.objects.filter(id__lt=attempt.id - 200).delete()             # keep the last 200 attempts
+    except Exception:
+        LOG.exception("scorecard: could not record the NIFTY 50 sync attempt")
+    try:
+        out = _sync(now, sessions)
+    except Exception as e:                                                        # never raises
+        LOG.exception("scorecard benchmark sync failed")
+        out = {"error": f"{type(e).__name__}: {e}"[:500]}
+    if attempt is not None:
+        try:
+            ScBenchmarkSync.objects.filter(pk=attempt.pk).update(
+                status="FAILED" if "error" in out else "OK", finished_at=timezone.now(),
+                stored=int(out.get("stored") or 0), source=str(out.get("source") or "")[:80],
+                first_date=out.get("first"), last_date=out.get("last"), error=str(out.get("error") or ""))
+        except Exception:
+            LOG.exception("scorecard: could not record the NIFTY 50 sync outcome")
+    return out
+
+
+def _sync(now, sessions) -> dict:
     from apps.broker_gateway.client import GatewayClient
     from .models import ScBenchmarkClose
     from .recorder import now_ist
@@ -87,9 +120,10 @@ def sync_benchmark(now: datetime = None, sessions=None) -> dict:
     errors = []
     for s in (sessions if sessions is not None else candidate_sessions()):
         broker = str(s.broker)
+        payload = {**_request(broker), "duration": "1 M" if have else "1 Y"}
         try:
             client = GatewayClient(s, require_commands=True)
-            res = client.historical_bars({**_request(broker), "duration": "1 M" if have else "1 Y"}, timeout=90)
+            res = client.historical_bars(payload, timeout=90, idempotency_key=_attempt_key(broker, s.pk, payload, now))
         except Exception as e:                                  # one session failing never stops the next
             errors.append(f"{broker} session: {type(e).__name__}: {e}"[:300])
             continue
@@ -110,6 +144,16 @@ def sync_benchmark(now: datetime = None, sessions=None) -> dict:
     return {"error": msg}
 
 
+def last_sync() -> dict | None:
+    from .models import ScBenchmarkSync
+    a = ScBenchmarkSync.objects.order_by("-id").first()
+    if a is None:
+        return None
+    return {"id": a.id, "trigger": a.trigger, "status": a.status, "started_at": a.started_at,
+            "finished_at": a.finished_at, "stored": a.stored, "source": a.source, "first_date": a.first_date,
+            "last_date": a.last_date, "error": a.error}
+
+
 def closes(start: date, end: date) -> pd.Series:
     from .models import ScBenchmarkClose
     rows = ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=start, date__lte=end).values_list("date", "close")
@@ -121,7 +165,8 @@ def benchmark_status() -> dict:
     last = ScBenchmarkClose.objects.filter(symbol=SYMBOL).order_by("-date").first()
     return {"symbol": SYMBOL, "label": LABEL, "closes": ScBenchmarkClose.objects.filter(symbol=SYMBOL).count(),
             "last_date": None if last is None else last.date, "last_close": None if last is None else last.close,
-            "source": None if last is None else last.source, "fetched_at": None if last is None else last.fetched_at}
+            "source": None if last is None else last.source, "fetched_at": None if last is None else last.fetched_at,
+            "last_sync": last_sync()}
 
 
 # ------------------------------------------------------------------------------------------- calendar helper

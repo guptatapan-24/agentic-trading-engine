@@ -203,3 +203,20 @@ class ScBenchmarkClose(models.Model):
     class Meta:
         db_table = "sc_benchmark_closes"
         constraints = [models.UniqueConstraint(fields=["symbol", "date"], name="sc_benchmark_close_unique")]
+
+
+class ScBenchmarkSync(models.Model):
+    """One attempt to fetch NIFTY 50 closes (button or beat), so the Weekly CAGR page can say what happened instead of
+    silently showing nothing. Status RUNNING while the worker waits on the gateway, then OK or FAILED."""
+    trigger = models.CharField(max_length=20, default="manual")
+    status = models.CharField(max_length=10, default="RUNNING")
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+    stored = models.IntegerField(default=0)
+    source = models.CharField(max_length=80, blank=True)
+    first_date = models.DateField(null=True)
+    last_date = models.DateField(null=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "sc_benchmark_syncs"

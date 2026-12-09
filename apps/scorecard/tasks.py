@@ -56,18 +56,18 @@ def manual_run(as_of=None, instance=None, actor="UNKNOWN"):
     from datetime import date
     from .scoring import run
     try:
-        _sync_benchmark_safely()
+        _sync_benchmark_safely(trigger="scoring run")
         return run(as_of=date.fromisoformat(as_of) if as_of else None, instance=instance, trigger="manual", actor=actor)
     except Exception as e:
         LOG.exception("scorecard manual run failed")
         return {"error": str(e)}
 
 
-def _sync_benchmark_safely(now=None):
+def _sync_benchmark_safely(now=None, trigger="end-of-day"):
     """NIFTY 50 closes for the Weekly CAGR page. A failure is logged and never stops scoring."""
     try:
         from .benchmark import sync_benchmark
-        return sync_benchmark(now=now)
+        return sync_benchmark(now=now, trigger=trigger)
     except Exception as e:
         LOG.exception("scorecard benchmark sync failed")
         return {"error": str(e)}
@@ -89,4 +89,4 @@ def benchmark_sync(force=True):
         except Exception as e:
             LOG.exception("scorecard benchmark sync check failed")
             return {"error": str(e)}
-    return _sync_benchmark_safely()
+    return _sync_benchmark_safely(trigger="manual" if force else "scheduled")
