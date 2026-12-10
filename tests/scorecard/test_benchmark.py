@@ -247,6 +247,62 @@ def test_sync_stores_closes_and_skips_todays_unfinished_bar(db, monkeypatch):
     assert ScBenchmarkClose.objects.get(date=date(2026, 12, 9)).close == 25901.10
 
 
+def _per_broker_client(monkeypatch, replies, calls):
+    """replies: broker -> list of bars (or an Exception) for that session."""
+    class Client:
+        def __init__(self, session, require_commands=False):
+            self.session = session
+
+        def historical_bars(self, payload, timeout=None, idempotency_key=None):
+            broker = str(self.session.broker)
+            calls.append(broker)
+            if isinstance(replies[broker], Exception):
+                raise replies[broker]
+            return {"provider": "KITE" if broker == "ZERODHA" else "IBKR", "bars": replies[broker]}
+    monkeypatch.setattr("apps.broker_gateway.client.GatewayClient", Client)
+
+
+TO_YESTERDAY = [{"date": "2026-12-08", "close": "25935.35"}, {"date": "2026-12-09", "close": "25963.35"}]
+WITH_TODAY = TO_YESTERDAY + [{"date": "2026-12-10", "close": "26010.20"}]
+
+
+def test_after_the_close_todays_missing_close_comes_from_ibkr(db, monkeypatch):
+    """The Zerodha gateway publishes a daily candle only after 05:30 IST next day; IBKR has it after the close."""
+    from apps.scorecard.models import ScBenchmarkSync
+    calls = []
+    _per_broker_client(monkeypatch, {"ZERODHA": TO_YESTERDAY, "IBKR": WITH_TODAY}, calls)
+    out = SB.sync_benchmark(now=datetime(2026, 12, 10, 16, 10), sessions=[_Session("ZERODHA"), _Session("IBKR")])
+    assert calls == ["ZERODHA", "IBKR"]
+    assert out["stored"] == 3 and out["last"] == "2026-12-10" and "note" not in out
+    assert out["source"] == "KITE via ZERODHA session + IBKR via IBKR session"
+    rows = {r.date: (r.close, r.source) for r in ScBenchmarkClose.objects.all()}
+    assert rows[date(2026, 12, 9)] == (25963.35, "KITE via ZERODHA session")    # Zerodha's bars are kept
+    assert rows[date(2026, 12, 10)] == (26010.20, "IBKR via IBKR session")      # only today from IBKR
+    assert ScBenchmarkSync.objects.get().status == "OK"
+
+
+def test_without_ibkr_todays_close_is_reported_as_not_yet_available(db, monkeypatch):
+    from apps.scorecard.models import ScBenchmarkSync
+    calls = []
+    _per_broker_client(monkeypatch, {"ZERODHA": TO_YESTERDAY, "IBKR": RuntimeError("IBKR session not logged in")}, calls)
+    out = SB.sync_benchmark(now=datetime(2026, 12, 10, 16, 10), sessions=[_Session("ZERODHA"), _Session("IBKR")])
+    assert out["stored"] == 2 and out["last"] == "2026-12-09"
+    assert "2026-12-10" in out["note"] and "not logged in" in out["note"] and "05:30 IST" in out["note"]
+    a = ScBenchmarkSync.objects.get()
+    assert a.status == "OK" and a.stored == 2 and "05:30 IST" in a.error           # OK, with the note kept
+    assert not ScBenchmarkClose.objects.filter(date=date(2026, 12, 10)).exists()   # never filled in
+
+
+def test_no_second_session_when_the_first_reply_is_complete(db, monkeypatch):
+    calls = []
+    _per_broker_client(monkeypatch, {"ZERODHA": WITH_TODAY, "IBKR": WITH_TODAY}, calls)
+    out = SB.sync_benchmark(now=datetime(2026, 12, 10, 16, 10), sessions=[_Session("ZERODHA"), _Session("IBKR")])
+    assert calls == ["ZERODHA"] and out["last"] == "2026-12-10"
+    calls.clear()                                                                   # during the session: no fallback
+    SB.sync_benchmark(now=datetime(2026, 12, 10, 12, 0), sessions=[_Session("ZERODHA"), _Session("IBKR")])
+    assert calls == ["ZERODHA"]
+
+
 def test_sync_refuses_a_reply_that_is_not_the_index(db, monkeypatch):
     _fake_client(monkeypatch, [{"date": "2026-12-08", "close": "100.4"}], [])                # a mock adapter's price
     out = SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
@@ -283,7 +339,8 @@ def test_sync_attempts_are_recorded_and_shown(db, monkeypatch, client):
     _fake_client(monkeypatch, [{"date": "2026-12-08", "close": "25935.35"}], [])
     SB.sync_benchmark(now=datetime(2026, 12, 9, 16, 0), sessions=[_Session("IBKR")])
     last = SB.benchmark_status()["last_sync"]
-    assert last["status"] == "OK" and last["stored"] == 1 and str(last["last_date"]) == "2026-12-08" and not last["error"]
+    assert last["status"] == "OK" and last["stored"] == 1 and str(last["last_date"]) == "2026-12-08" \
+        and "2026-12-09" in last["error"]                      # after the close without today's bar: a note
 
 
 def test_sync_that_raises_is_recorded_as_failed(db, monkeypatch):

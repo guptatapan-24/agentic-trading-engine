@@ -112,8 +112,13 @@ before this change have no per-leg marks; the page says so and still shows the t
 * Every attempt uses a new gateway Idempotency-Key (`scorecard-nifty:<broker>:<session>:<payload>:<time>`). The
   gateway replays the stored command for a reused key, and the request carries no end date, so the old
   payload-hash key returned the first reply (a failure, or stale bars) on every later press: "no error, no update".
+* Today's close after the market close: the Zerodha gateway publishes a daily candle only once its UTC day has
+  ended (05:30 IST next morning; `finflock/market.py` drops "a candle still forming"). So after the close, when
+  the first session's reply has no bar for today, the next connected session (IBKR) is asked for today's close
+  only; the first session's other bars are kept. Without such a session the attempt is OK with a note ("today's
+  close is not available yet") and the 30-minute check fills it after 05:30 IST. Nothing is filled in.
 * Every attempt is recorded in `sc_benchmark_syncs` (trigger, RUNNING/OK/FAILED, closes stored, date range, or the
-  gateway's error) and returned as `benchmark.last_sync`; the Weekly CAGR page shows it under the buttons.
+  gateway's error, or for an OK attempt its note) and returned as `benchmark.last_sync`; the Weekly CAGR page shows it under the buttons.
 * Non-INR (IBKR US) strategies get no NIFTY comparison: "No benchmark for USD".
 
 ## 6. Where it lives (nothing in execution changes)

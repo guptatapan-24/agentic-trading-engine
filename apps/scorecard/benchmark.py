@@ -106,7 +106,8 @@ def sync_benchmark(now: datetime = None, sessions=None, trigger: str = "manual")
             ScBenchmarkSync.objects.filter(pk=attempt.pk).update(
                 status="FAILED" if "error" in out else "OK", finished_at=timezone.now(),
                 stored=int(out.get("stored") or 0), source=str(out.get("source") or "")[:80],
-                first_date=out.get("first"), last_date=out.get("last"), error=str(out.get("error") or ""))
+                first_date=out.get("first"), last_date=out.get("last"),
+                error=str(out.get("error") or out.get("note") or ""))   # an OK attempt keeps its note here
         except Exception:
             LOG.exception("scorecard: could not record the NIFTY 50 sync outcome")
     return out
@@ -122,9 +123,11 @@ def _sync(now, sessions) -> dict:
     after_close = cal.is_trading_day(today) and now >= datetime.combine(today, cal.session_close(today)) + timedelta(minutes=15)
     # A year until about a year of closes is stored (a few stray closes must not stop the backfill), then a month.
     have = ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=today - timedelta(days=365)).count() >= FULL_YEAR_CLOSES
-    errors = []
+    errors, stored, got_today = [], {}, False
     for s in (sessions if sessions is not None else candidate_sessions()):
         broker = str(s.broker)
+        if stored and (got_today or not after_close):
+            break                                 # a fallback session is asked only for today's missing close
         payload = {**_request(broker), "duration": "1 M" if have else "1 Y"}
         try:
             client = GatewayClient(s, require_commands=True)
@@ -140,10 +143,27 @@ def _sync(now, sessions) -> dict:
             errors.append(f"{broker} session: reply is not the NIFTY 50 index (close below {PLAUSIBLE_MIN_CLOSE:g})")
             continue
         source = f"{res.get('provider') or broker} via {broker} session"
+        if stored:                                # fallback: only today's close, the first session's bars stay
+            bars = [(d, c) for d, c in bars if d == today]
+            if not bars:
+                errors.append(f"{broker} session: no close for {today} either")
+                continue
         for d, c in bars:
             ScBenchmarkClose.objects.update_or_create(symbol=SYMBOL, date=d, defaults={"close": c, "source": source})
+            stored[d] = source
+        got_today = today in stored
         LOG.info("scorecard: %s NIFTY 50 closes stored from %s (%s .. %s)", len(bars), source, bars[0][0], bars[-1][0])
-        return {"stored": len(bars), "source": source, "first": str(bars[0][0]), "last": str(bars[-1][0])}
+        if after_close and not got_today:
+            # The Zerodha gateway publishes a daily candle only once its UTC day has ended (05:30 IST next morning).
+            errors.append(f"{broker} session: no close for {today} yet")
+    if stored:
+        days = sorted(stored)
+        out = {"stored": len(days), "source": " + ".join(dict.fromkeys(stored[d] for d in days)),
+               "first": str(days[0]), "last": str(days[-1])}
+        if after_close and not got_today:
+            out["note"] = (f"Today's close ({today}) is not available yet: " + "; ".join(errors) +
+                           ". The Zerodha gateway publishes it after 05:30 IST; a connected IBKR session gives it the same evening.")
+        return out
     msg = "; ".join(errors) or "no connected Zerodha or IBKR session"
     LOG.warning("scorecard: NIFTY 50 closes not fetched: %s", msg)
     return {"error": msg}
