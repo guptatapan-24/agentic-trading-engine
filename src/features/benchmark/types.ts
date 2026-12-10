@@ -49,7 +49,9 @@ export interface Report {
 
 export interface BenchmarkSync {
   id: number; trigger: string; status: 'RUNNING' | 'OK' | 'FAILED' | string; started_at: string; finished_at: string | null
-  stored: number; source: string; first_date: string | null; last_date: string | null; error: string
+  stored: number; source: string; first_date: string | null; last_date: string | null
+  /** FAILED: the reason. OK: an optional note, e.g. today's close not available yet. */
+  error: string
 }
 
 export interface BenchmarkStatus {

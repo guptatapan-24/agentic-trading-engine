@@ -2,7 +2,7 @@ import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {fireEvent, render, screen} from '@testing-library/react'
 import {MemoryRouter} from 'react-router-dom'
 import {afterEach, expect, test, vi} from 'vitest'
-import {BenchmarkPage} from '../src/features/benchmark/BenchmarkPage'
+import {BenchmarkPage, dt} from '../src/features/benchmark/BenchmarkPage'
 
 const week = {week: '2026-W50', start: '2026-12-07', end: '2026-12-11', reference: '2026-12-04', days: 7, trading_days: 5,
   state: 'Complete', pnl: 932.2, nav_start: 500000, nav_end: 500932.2, return: 0.0018644, cagr: 0.10199770856145984,
@@ -99,12 +99,33 @@ test('Fetch NIFTY closes shows what the worker did: the broker\'s error, then th
   b.last_sync = failed
   try {
     const posts = setup()
-    expect(await screen.findByText(/failed: IBKR session: GatewayCommandFailed: No market data permissions/)).toBeInTheDocument()
+    expect(await screen.findByText(/2026-12-09 15:30 IST · manual\) failed: IBKR session: GatewayCommandFailed: No market data permissions/)).toBeInTheDocument()
     b.last_sync = ok                                                       // the worker's next attempt succeeds
     fireEvent.click(screen.getByText('Fetch NIFTY closes'))
-    expect(await screen.findByText(/stored 5 closes \(2026-11-10 → 2026-12-08\) from IBKR via IBKR session/)).toBeInTheDocument()
+    expect(await screen.findByText(/15:30 IST · manual\): stored 5 closes \(2026-11-10 → 2026-12-08\) from IBKR via IBKR session/)).toBeInTheDocument()
     expect(posts.some((p) => p.includes('/benchmark/sync'))).toBe(true)
     expect(screen.queryByText(/failed:/)).not.toBeInTheDocument()
+  } finally {
+    delete b.last_sync
+  }
+})
+
+test('times are shown in IST whatever offset the API sends', () => {
+  expect(dt('2026-12-10T10:40:12.5Z')).toBe('2026-12-10 16:10')                   // server timestamp (UTC)
+  expect(dt('2026-12-10T10:40:00+00:00')).toBe('2026-12-10 16:10')
+  expect(dt('2026-12-07T09:50:00+05:30')).toBe('2026-12-07 09:50')                // marks already in IST
+  expect(dt('2026-12-07T09:50:00')).toBe('2026-12-07 09:50')                      // no offset: as is
+  expect(dt(null)).toBe('—')
+})
+
+test('an OK fetch without today\'s close says so', async () => {
+  const b = summary.benchmark as Record<string, unknown>
+  b.last_sync = {id: 9, trigger: 'end-of-day', status: 'OK', started_at: '2026-12-10T10:30:00Z', finished_at: '2026-12-10T10:30:04Z',
+    stored: 21, source: 'KITE via ZERODHA session', first_date: '2026-11-09', last_date: '2026-12-09',
+    error: 'Today\'s close (2026-12-10) is not available yet: ZERODHA session: no close for 2026-12-10 yet.'}
+  try {
+    setup()
+    expect(await screen.findByText(/2026-12-10 16:00 IST · end-of-day\): stored 21 closes .* Today's close \(2026-12-10\) is not available yet/)).toBeInTheDocument()
   } finally {
     delete b.last_sync
   }

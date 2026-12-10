@@ -21,7 +21,18 @@ function money(v: Num | undefined, currency = 'INR') {
   return `${sign}${currency === 'INR' ? '₹' : `${currency} `}${Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 2})}`
 }
 const tone = (v: Num | undefined) => (v === null || v === undefined ? 'sc-grey' : v > 0 ? 'sc-pos' : v < 0 ? 'sc-neg' : '')
-const dt = (s: string | null | undefined) => (s ? s.slice(0, 16).replace('T', ' ') : '—')
+// Times in IST. The API sends UTC ("…Z" / "+00:00") for server timestamps and "+05:30" for marks: convert any
+// offset to Asia/Kolkata; a string without an offset is already local and is shown as is.
+const IST = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
+export function dt(s: string | null | undefined) {
+  if (!s) return '—'
+  if (!/(Z|[+-]\d{2}:?\d{2})$/.test(s)) return s.slice(0, 16).replace('T', ' ')
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return s.slice(0, 16).replace('T', ' ')
+  const p = Object.fromEntries(IST.formatToParts(d).map((x) => [x.type, x.value]))
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
+}
 // Since-inception CAGR from a few days is a few days blown up to a year: grey, with the status on hover.
 const indicative = (si: {status: string; indicative_only?: boolean} | null | undefined) => Boolean(si && (si.indicative_only ?? si.status !== 'OK'))
 const weekLabel = (w: Week) => (w.window && w.window !== 'Week' ? `${w.window}${w.state === 'Week to date' ? ' (week to date)' : ''}` : w.state)
@@ -99,9 +110,9 @@ function SyncNote({last, waiting, pending, stalled}: {last: BenchmarkSync | null
   if (stalled) return <div className="sc-note sc-note-amber">Fetch requested 3 minutes ago and the scorecard worker has not picked it up. Check that the celery-scorecard worker is running.</div>
   if (waiting && pending) return <div className="sc-note">Fetch requested; waiting for the scorecard worker…</div>
   if (!last) return null
-  const when = `${dt(last.started_at)} · ${last.trigger}`
+  const when = `${dt(last.started_at)} IST · ${last.trigger}`
   if (last.status === 'RUNNING') return <div className="sc-note">Last NIFTY fetch ({when}): asking the broker gateway…</div>
-  if (last.status === 'OK') return <div className="sc-note">Last NIFTY fetch ({when}): stored {last.stored} close{last.stored === 1 ? '' : 's'}{last.first_date ? ` (${last.first_date} → ${last.last_date})` : ''} from {last.source}.</div>
+  if (last.status === 'OK') return <div className={`sc-note${last.error ? ' sc-note-amber' : ''}`}>Last NIFTY fetch ({when}): stored {last.stored} close{last.stored === 1 ? '' : 's'}{last.first_date ? ` (${last.first_date} → ${last.last_date})` : ''} from {last.source}.{last.error ? ` ${last.error}` : ''}</div>
   return <div className="sc-note sc-note-red">Last NIFTY fetch ({when}) failed: {last.error || 'no reason given'}</div>
 }
 
