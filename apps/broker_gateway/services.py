@@ -133,53 +133,55 @@ def _platform_postgres():
             "password": str(database.get("PASSWORD") or ""), "name": str(database.get("NAME") or "")}
 
 
+def finflock_table_prefix(session):
+    """The name prefix of every table of this session's paper account: from the session id only, so every
+    recreation of the same session finds the same account (gateway/finflock_broker/config/table_prefix.py)."""
+    return f"ffb_{session.pk.hex[:12]}_"
+
+
 def finflock_database_environment(session):
     """Where a FinFlock Broker child keeps its paper account: a PostgreSQL database that outlives the container.
 
     QCH deletes sub-containers when the app is redeployed. A child that kept its account in SQLite inside the
     container came back as a fresh account with order numbers restarting at 1 (11 Dec 2026, errorfixx.md F1),
-    so a managed child always gets a database: FINFLOCK_BROKER_POSTGRES_* when set, otherwise the platform's own
-    PostgreSQL server. The database name derives from the session id only, so every recreation of the same
-    session reconnects to the same account. When the server does not allow CREATE DATABASE, the child uses a
-    schema of the same name inside FINFLOCK_POSTGRES_FALLBACK_DB instead (never the platform's own tables:
-    `manage.py flush` truncates only those). Without the platform on PostgreSQL (local runs, tests) the child
-    keeps SQLite, which docker-compose puts on a volume.
+    so a managed child always gets a database. The platform refuses CREATE DATABASE and CREATE SCHEMA
+    (`qfs_guard.no_new_schema`, errorfixx.md F13), so the child uses the database it is given: the Backend's own
+    (or FINFLOCK_BROKER_POSTGRES_* when set), with its tables named by a per-session prefix. They are not
+    Backend models, so the Backend's `manage.py flush` never touches them. Without the platform on PostgreSQL
+    (local runs, tests) the child keeps SQLite, which docker-compose puts on a volume.
     """
-    name = f"{settings.FINFLOCK_BROKER_POSTGRES_DB}_{session.pk.hex}"
+    platform = _platform_postgres()
     if settings.FINFLOCK_BROKER_POSTGRES_HOST:
         server = {"host": settings.FINFLOCK_BROKER_POSTGRES_HOST, "port": settings.FINFLOCK_BROKER_POSTGRES_PORT,
                   "user": settings.FINFLOCK_BROKER_POSTGRES_USER,
                   "password": settings.FINFLOCK_BROKER_POSTGRES_PASSWORD,
-                  "name": (_platform_postgres() or {}).get("name", "")}
+                  "name": settings.FINFLOCK_BROKER_POSTGRES_DB}
     else:
-        server = _platform_postgres()
+        server = platform
         if server is None:
             database = settings.DATABASES.get("default") or {}
             if database.get("ENGINE") == "django.db.backends.postgresql":
                 raise FinflockDatabaseUnavailable(
                     "The Zerodha paper broker needs a PostgreSQL server its container can reach, so the paper "
                     "account survives a redeploy. The platform database is on a local address; set "
-                    "FINFLOCK_BROKER_POSTGRES_HOST/USER/PASSWORD."
+                    "FINFLOCK_BROKER_POSTGRES_HOST/DB/USER/PASSWORD."
                 )
             return {}
-    if not server["user"] or not server["password"]:
+    if not server["user"] or not server["password"] or not server["name"]:
         raise FinflockDatabaseUnavailable(
-            "FINFLOCK_BROKER_POSTGRES_USER and FINFLOCK_BROKER_POSTGRES_PASSWORD must be set with "
-            "FINFLOCK_BROKER_POSTGRES_HOST."
+            "FINFLOCK_BROKER_POSTGRES_DB, FINFLOCK_BROKER_POSTGRES_USER and FINFLOCK_BROKER_POSTGRES_PASSWORD "
+            "must be set with FINFLOCK_BROKER_POSTGRES_HOST."
         )
-    environment = {
-        # FINFLOCK_POSTGRES_*, not POSTGRES_*: the platform injects its own POSTGRES_* (the app's shared
-        # database) into every sub-container, and the child must never fall into that one.
+    return {
+        # FINFLOCK_POSTGRES_*, not POSTGRES_*: the platform injects its own POSTGRES_* into every sub-container,
+        # and the child must never read those (the IB Gateway child's same-named tables live there unprefixed).
         "FINFLOCK_POSTGRES_HOST": server["host"],
         "FINFLOCK_POSTGRES_PORT": server["port"],
-        # One database per session, like the IBKR children: each child owns its virtual account.
-        "FINFLOCK_POSTGRES_DB": name,
+        "FINFLOCK_POSTGRES_DB": server["name"],
         "FINFLOCK_POSTGRES_USER": server["user"],
         "FINFLOCK_POSTGRES_PASSWORD": server["password"],
+        "FINFLOCK_POSTGRES_TABLE_PREFIX": finflock_table_prefix(session),
     }
-    if server.get("name"):
-        environment["FINFLOCK_POSTGRES_FALLBACK_DB"] = server["name"]
-    return environment
 
 
 def finflock_environment(session, gateway_token):

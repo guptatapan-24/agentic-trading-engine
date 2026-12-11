@@ -52,127 +52,102 @@ def test_platform_injected_postgres_is_ignored(monkeypatch, capsys):
     assert 'os.getenv("POSTGRES_HOST"' not in settings_source
 
 
-# --- durable paper account (errorfixx.md F1): sticky database choice -------------------------------------------------
+# --- durable paper account (errorfixx.md F1, F13): prefixed tables in the platform's own database ------------------
 
-class _FakeServer:
-    """Databases and schemas of a PostgreSQL server, and whether this user may CREATE DATABASE."""
-
-    def __init__(self, databases=(), schemas=(), can_create=True):
-        self.databases, self.schemas, self.can_create = set(databases), set(schemas), can_create
-        self.created = []
-
-    def connect(self, cfg, dbname):
-        server = self
-
-        class Cursor:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def execute(self, query, params=()):
-                from psycopg.errors import InsufficientPrivilege
-                text = query if isinstance(query, str) else query.as_string(None)
-                self.row = None
-                if "FROM pg_database" in text:
-                    self.row = (1,) if params[0] in server.databases else None
-                elif "information_schema.schemata" in text:
-                    self.row = (1,) if (dbname, params[0]) in server.schemas else None
-                elif text.startswith("CREATE DATABASE"):
-                    if not server.can_create:
-                        raise InsufficientPrivilege("permission denied to create database")
-                    name = text.split('"')[1]
-                    server.databases.add(name);server.created.append(("db", name))
-                elif text.startswith("CREATE SCHEMA"):
-                    name = text.split('"')[1]
-                    server.schemas.add((dbname, name));server.created.append(("schema", dbname, name))
-
-            def fetchone(self):
-                return self.row
-
-        class Connection:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def cursor(self):
-                return Cursor()
-
-        return Connection()
-
-
-def _cfg():
-    return {"host": "pg", "port": 5432, "user": "u", "password": "p", "name": "zfb_abc",
-            "fallback": "platform", "maintenance": "platform"}
-
-
-@pytest.fixture
-def server(monkeypatch):
-    import ensure_database
-    holder = {}
-
-    def install(**kwargs):
-        holder["server"] = _FakeServer(**kwargs)
-        monkeypatch.setattr(ensure_database, "_connect", holder["server"].connect)
-        return holder["server"]
-    return install
-
-
-def test_existing_database_is_reused_never_recreated(server):
-    import ensure_database
-    fake = server(databases={"zfb_abc", "platform"})
-    assert ensure_database.resolve(_cfg()) == {"db": "zfb_abc", "schema": ""}
-    assert fake.created == []
-
-
-def test_first_start_creates_the_dedicated_database(server):
-    import ensure_database
-    fake = server(databases={"platform"})
-    assert ensure_database.resolve(_cfg()) == {"db": "zfb_abc", "schema": ""}
-    assert fake.created == [("db", "zfb_abc")]
-
-
-def test_without_create_database_a_schema_in_the_platform_database_is_used(server):
-    import ensure_database
-    fake = server(databases={"platform"}, can_create=False)
-    assert ensure_database.resolve(_cfg()) == {"db": "platform", "schema": "zfb_abc"}
-    assert fake.created == [("schema", "platform", "zfb_abc")]
-
-
-def test_a_schema_chosen_earlier_stays_chosen_when_create_database_is_allowed_later(server):
-    """Switching storage would show a fresh account: the earlier choice always wins."""
-    import ensure_database
-    fake = server(databases={"platform"}, schemas={("platform", "zfb_abc")}, can_create=True)
-    assert ensure_database.resolve(_cfg()) == {"db": "platform", "schema": "zfb_abc"}
-    assert fake.created == []
-
-
-def test_no_durable_storage_refuses_to_start(server):
-    import ensure_database
-    server(databases={"platform"}, can_create=False)
-    with pytest.raises(RuntimeError, match="nowhere durable"):
-        ensure_database.resolve({**_cfg(), "fallback": ""})
-
-
-def test_choice_is_written_for_the_entrypoint(server, monkeypatch, tmp_path):
-    import ensure_database
-    server(databases={"platform"}, can_create=False)
-    for key, value in {"FINFLOCK_POSTGRES_HOST": "pg", "FINFLOCK_POSTGRES_DB": "zfb_abc",
+def _postgres_env(monkeypatch, prefix="ffb_0123456789ab_"):
+    for key, value in {"FINFLOCK_POSTGRES_HOST": "pg", "FINFLOCK_POSTGRES_DB": "platform",
                        "FINFLOCK_POSTGRES_USER": "u", "FINFLOCK_POSTGRES_PASSWORD": "p",
-                       "FINFLOCK_POSTGRES_FALLBACK_DB": "platform"}.items():
+                       "FINFLOCK_POSTGRES_TABLE_PREFIX": prefix}.items():
         monkeypatch.setenv(key, value)
+
+
+def test_nothing_is_created_only_the_platform_database_is_checked(monkeypatch):
+    """The platform refuses CREATE DATABASE and CREATE SCHEMA (qfs_guard.no_new_schema): never issue either."""
+    import ensure_database
+    _postgres_env(monkeypatch)
+    queries = []
+
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def execute(self, query, params=()): queries.append(query)
+        def fetchone(self): return ("public",)
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def cursor(self): return Cursor()
+
+    seen = {}
+    monkeypatch.setattr("psycopg.connect", lambda **kw: seen.update(kw) or Connection())
     monkeypatch.setattr(ensure_database.socket, "getaddrinfo", lambda *a: [])
-    target = tmp_path / "db.env"
-    ensure_database.ensure_database(str(target))
-    text = target.read_text()
-    assert "export FINFLOCK_POSTGRES_DB=platform" in text and "export FINFLOCK_POSTGRES_SCHEMA=zfb_abc" in text
+    assert ensure_database.ensure_database() == {"db": "platform", "schema": "public", "prefix": "ffb_0123456789ab_"}
+    assert seen["dbname"] == "platform"
+    assert not any("CREATE" in str(query).upper() for query in queries)
+
+
+@pytest.mark.parametrize("prefix", ["", "ffb_abc", "Ffb_abc_", "ffb-abc_", "1ffb_", "f" * 30 + "_", "ffb_a;b_"])
+def test_a_bad_table_prefix_stops_the_container(monkeypatch, prefix):
+    import ensure_database
+    _postgres_env(monkeypatch, prefix)
+    with pytest.raises(RuntimeError, match="FINFLOCK_POSTGRES_TABLE_PREFIX"):
+        ensure_database.ensure_database()
+
+
+def test_prefix_renames_tables_indexes_constraints_and_the_migration_recorder():
+    """Every name PostgreSQL scopes to the schema carries the session prefix, so this session can share the
+    platform's schema with the Backend, the IB Gateway child (same app label) and other Zerodha sessions."""
+    from django.apps.registry import Apps
+    from django.db import models
+    from django.db.models.signals import class_prepared
+    from config import table_prefix
+
+    table_prefix.install("ffb_0123456789ab_")
+    try:
+        isolated = Apps(["gateway_service"])
+
+        class Probe(models.Model):
+            name = models.CharField(max_length=10)
+
+            class Meta:
+                app_label = "gateway_service"
+                apps = isolated
+                indexes = [models.Index(fields=["name"], name="probe_name_idx")]
+                constraints = [models.UniqueConstraint(fields=["name"], name="probe_name_unique")]
+
+        assert Probe._meta.db_table == "ffb_0123456789ab_gateway_service_probe"
+        assert [index.name for index in Probe._meta.indexes] == ["ffb_0123456789ab_probe_name_idx"]
+        assert [item.name for item in Probe._meta.constraints] == ["ffb_0123456789ab_probe_name_unique"]
+        table_prefix._rename(Probe)  # a second signal never stacks the prefix
+        assert Probe._meta.db_table == "ffb_0123456789ab_gateway_service_probe"
+    finally:
+        class_prepared.disconnect(dispatch_uid="finflock_table_prefix")
+        table_prefix._prefix = ""
 
 
 def test_entrypoint_stops_on_a_database_failure_and_never_falls_back():
     source = (Path(__file__).resolve().parents[1] / "entrypoint.sh").read_text(encoding="utf-8")
-    assert "set -eu" in source and "ensure_database.py --env-file" in source
+    assert "set -eu" in source and "python ensure_database.py" in source
     settings_source = (Path(__file__).resolve().parents[1] / "config" / "settings.py").read_text(encoding="utf-8")
-    assert "search_path=" in settings_source
+    assert 'required_environment("FINFLOCK_POSTGRES_TABLE_PREFIX")' in settings_source
+
+
+def test_migration_added_indexes_and_constraints_get_the_prefix_too():
+    """AddIndex and AddConstraint carry their own objects (0001 adds paper_order_working_idx and
+    paper_position_unique that way): the schema editor prefixes a copy and never changes the migration's object."""
+    from django.db import models
+    from config import table_prefix
+    from config.prefixed_postgresql.base import DatabaseSchemaEditor, DatabaseWrapper
+
+    assert DatabaseWrapper.SchemaEditorClass is DatabaseSchemaEditor
+    index = models.Index(fields=["status"], name="paper_order_working_idx")
+    table_prefix._prefix = "ffb_0123456789ab_"
+    try:
+        copy = table_prefix.prefixed(index)
+        assert copy.name == "ffb_0123456789ab_paper_order_working_idx"
+        assert index.name == "paper_order_working_idx"
+        assert table_prefix.prefixed(copy) is copy
+    finally:
+        table_prefix._prefix = ""
+    for method in ("add_index", "remove_index", "rename_index", "add_constraint", "remove_constraint"):
+        assert method in DatabaseSchemaEditor.__dict__

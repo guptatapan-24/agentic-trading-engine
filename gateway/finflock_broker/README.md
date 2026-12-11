@@ -29,8 +29,8 @@ The plan and the contract are in `Backend/zerodha.md`; this file documents how t
 | `GATEWAY_SERVICE_TOKEN` | required | Bearer token for `/api/v1/*` |
 | `FINFLOCK_MODE` | `paper` | `paper` or `live` (`health.mode`; LIVE selects `KiteLiveExecutor`, which refuses until phase 4) |
 | `BROKER_ADAPTER` | `finflock` | `finflock`, or `mock` (the IBKR mock, command-plumbing tests only) |
-| `FINFLOCK_POSTGRES_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | unset | Postgres per session (created on first start; the platform's injected `POSTGRES_*` are ignored on purpose; the Backend always sends them for a managed child, from its own server by default); SQLite at `GATEWAY_DB_PATH` (`/data/finflock.sqlite3`) only when unset (local runs, tests) |
-| `FINFLOCK_POSTGRES_FALLBACK_DB` | the platform database | when CREATE DATABASE is refused, the account lives in schema `<FINFLOCK_POSTGRES_DB>` of this database; the first choice is kept for ever (`ensure_database.py`) |
+| `FINFLOCK_POSTGRES_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | unset | Postgres database of the paper account: the Backend sends its own (the platform's) for a managed child; nothing is created, as the platform refuses new databases and schemas; the platform's injected `POSTGRES_*` are ignored on purpose; SQLite at `GATEWAY_DB_PATH` (`/data/finflock.sqlite3`) only when unset (local runs, tests) |
+| `FINFLOCK_POSTGRES_TABLE_PREFIX` | required with Postgres | `ffb_<12 hex of the session id>_`: every table, index, constraint and the migration history of this session carry it (`config/table_prefix.py`, `config/prefixed_postgresql`), so it shares the schema with the Backend, the IB Gateway child and other sessions; same session, same tables after every redeploy |
 | `FINFLOCK_CACHE_DIR` | `/data/kite` | instrument-master cache (one CSV per day) |
 | `FINFLOCK_INITIAL_CAPITAL` | `1000000` | starting INR capital of a new paper account |
 | `FINFLOCK_EQUITY_PRODUCT` | `CNC` | product for equity orders: `CNC` or `MIS` (F&O is always `NRML`) |

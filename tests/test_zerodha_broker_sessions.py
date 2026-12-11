@@ -237,13 +237,13 @@ def test_provisioning_builds_the_finflock_environment_without_secrets(monkeypatc
         "DJANGO_SECRET_KEY", "GATEWAY_SERVICE_TOKEN", "BROKER_ADAPTER", "FINFLOCK_MODE", "FINFLOCK_INITIAL_CAPITAL",
         "KITE_API_KEY", "NSE_TRADING_HOLIDAYS", "PORT",
         "FINFLOCK_POSTGRES_HOST", "FINFLOCK_POSTGRES_PORT", "FINFLOCK_POSTGRES_DB", "FINFLOCK_POSTGRES_USER",
-        "FINFLOCK_POSTGRES_PASSWORD",
+        "FINFLOCK_POSTGRES_PASSWORD", "FINFLOCK_POSTGRES_TABLE_PREFIX",
     }
     assert env["BROKER_ADAPTER"] == "finflock" and env["FINFLOCK_MODE"] == "paper"
     assert env["FINFLOCK_INITIAL_CAPITAL"] == "500000.00" and env["KITE_API_KEY"] == "kite-key"
     assert env["NSE_TRADING_HOLIDAYS"] == "2026-12-25,2027-01-26"
     assert env["GATEWAY_SERVICE_TOKEN"] == "child-service-token"
-    assert env["FINFLOCK_POSTGRES_DB"] == f"zerodha_finflock_broker_{session.pk.hex}"
+    assert env["FINFLOCK_POSTGRES_TABLE_PREFIX"] == f"ffb_{session.pk.hex[:12]}_"
     assert not any(key.startswith("POSTGRES_") for key in env)
     assert KITE_SECRET not in json.dumps(created)
     assert not any(key.startswith(("IB_", "IBC_", "NOVNC", "GATEWAY_REMOTE")) for key in env)
@@ -266,12 +266,15 @@ def test_finflock_child_defaults_to_the_platform_postgres_server(settings):
     env = finflock_database_environment(session)
     assert env == {
         "FINFLOCK_POSTGRES_HOST": "qch-postgres", "FINFLOCK_POSTGRES_PORT": "5432",
-        "FINFLOCK_POSTGRES_DB": f"zerodha_finflock_broker_{session.pk.hex}",
+        "FINFLOCK_POSTGRES_DB": "platform_db",
         "FINFLOCK_POSTGRES_USER": "platform_user", "FINFLOCK_POSTGRES_PASSWORD": "platform-pass",
-        "FINFLOCK_POSTGRES_FALLBACK_DB": "platform_db",
+        "FINFLOCK_POSTGRES_TABLE_PREFIX": f"ffb_{session.pk.hex[:12]}_",
     }
     # Same session, same storage: every recreation reconnects to the same account.
     assert finflock_database_environment(session) == env
+    # errorfixx.md F13: another session never shares a table name with this one.
+    other = finflock_database_environment(make_zerodha_session())
+    assert other["FINFLOCK_POSTGRES_TABLE_PREFIX"] != env["FINFLOCK_POSTGRES_TABLE_PREFIX"]
 
 
 def test_finflock_child_refuses_a_database_its_container_cannot_reach(settings):
