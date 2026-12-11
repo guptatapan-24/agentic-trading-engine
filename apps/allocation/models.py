@@ -300,3 +300,34 @@ class StrategyInternalCross(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["strategy_instance", "created_at"], name="internal_cross_strategy_idx")]
+
+
+class StrategySettlement(models.Model):
+    """A strategy's attributed position closed without an order of its own (errorfixx.md F9, F8).
+
+    EXPIRY: the broker cash-settled an expired contract (the FinFlock paper broker books an EXPIRY execution);
+    every strategy still holding it is closed at the same settlement price, so its books and P&L follow the
+    account. VOIDED: the broker no longer holds a position the strategy's books claim (the paper account was
+    reset); the claim is closed at its own average cost, so no profit or loss is invented, and the row says why.
+    `reporting.attributed_fills` reads these next to broker fills and internal crosses.
+    """
+
+    class Reason(models.TextChoices):
+        EXPIRY = "EXPIRY", "Expiry settlement"
+        VOIDED = "VOIDED", "Voided: broker account was reset"
+
+    portfolio = models.ForeignKey("portfolios.TradingPortfolio", on_delete=models.PROTECT)
+    instrument = models.ForeignKey("instruments.Instrument", on_delete=models.PROTECT)
+    strategy_instance = models.ForeignKey("strategies.StrategyInstance", on_delete=models.SET_NULL, null=True, blank=True)
+    reason = models.CharField(max_length=16, choices=Reason.choices)
+    quantity = models.DecimalField(max_digits=24, decimal_places=8)
+    price = models.DecimalField(max_digits=24, decimal_places=8)
+    currency = models.CharField(max_length=8, blank=True)
+    reference = models.CharField(max_length=160, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    idempotency_key = models.CharField(max_length=160, unique=True)
+    settled_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["strategy_instance", "settled_at"], name="settlement_strategy_idx")]

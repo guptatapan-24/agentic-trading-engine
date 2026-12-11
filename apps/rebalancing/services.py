@@ -120,6 +120,65 @@ def _uncovered_option_shorts(snapshot, candidates, contribution_rows):
     return sorted(uncovered)
 
 
+def _broker_quantity(rows, conid):
+    for row in rows or []:
+        try:
+            if int(row.get("conid")) == int(conid):
+                return D(str(row.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+    return D(0)
+
+
+def strategy_claims_without_broker_position(portfolio, instrument_ids):
+    """Contracts where the strategies' books claim a position the broker has not got (errorfixx.md F5).
+
+    Orders are planned as "strategies' targets minus what the broker holds", so they are right exactly when, per
+    contract, the strategies' attributed quantities are contained in the broker's position (the rest of a broker
+    position may be a manual holding, which is never a mismatch). On 11 Dec 2026 a strategy still claimed +65 of a
+    put the broker no longer held, and the planner bought it again.
+
+    A mismatch counts only when it is proven: the last two complete broker position snapshots agree with each
+    other and with the projection, and the strategies' books did not move since before the older one. A fill
+    that the broker already reports while its execution is still on its way therefore never trips it.
+    Returns {instrument_id: detail}.
+    """
+    from apps.broker_gateway.models import BrokerPositionSnapshot
+    from apps.strategies.models import StrategyAttributedPosition
+
+    if not instrument_ids:
+        return {}
+    claims, changed = {}, {}
+    for row in StrategyAttributedPosition.objects.filter(portfolio=portfolio, instrument_id__in=instrument_ids):
+        claims[row.instrument_id] = claims.get(row.instrument_id, D(0)) + D(row.quantity)
+        changed[row.instrument_id] = max(filter(None, [changed.get(row.instrument_id), row.updated_at]))
+    claims = {key: value for key, value in claims.items() if value}
+    if not claims:
+        return {}
+    snapshots = list(BrokerPositionSnapshot.objects.filter(
+        broker_account_id=portfolio.account_id, complete=True, status="COMPLETED",
+    ).order_by("-completed_at", "-pk")[:2])
+    if len(snapshots) < 2 or snapshots[1].completed_at is None:
+        return {}
+    held = {row.instrument_id: D(row.quantity) for row in PortfolioPosition.objects.filter(
+        portfolio=portfolio, instrument_id__in=list(claims))}
+    found = {}
+    from apps.instruments.models import BrokerContract
+    conids = dict(BrokerContract.objects.filter(instrument_id__in=list(claims)).values_list("instrument_id", "conid"))
+    for instrument_id, claim in claims.items():
+        broker = held.get(instrument_id, D(0))
+        contained = (claim > 0 and D(0) <= claim <= broker) or (claim < 0 and broker <= claim <= D(0))
+        if contained or instrument_id not in conids:
+            continue
+        reported = [_broker_quantity(snapshot.positions, conids[instrument_id]) for snapshot in snapshots]
+        if any(quantity != broker for quantity in reported):
+            continue                     # the broker's picture is still moving: not proven
+        if changed.get(instrument_id) and changed[instrument_id] >= snapshots[1].completed_at:
+            continue                     # the books moved since: a fill may still be on its way
+        found[instrument_id] = {"strategies": format(claim.normalize(), "f"), "broker": format(broker.normalize(), "f")}
+    return found
+
+
 def _option_execution_stage(snapshot, instrument_id, delta):
     if snapshot is None:
         return None
@@ -130,16 +189,13 @@ def _option_execution_stage(snapshot, instrument_id, delta):
     ]
     if not rows:
         return None
-    stages = []
-    for row in rows:
-        metadata = row.get("target_metadata") or {}
-        if metadata.get("exit"):
-            # Cover short contracts before selling long protection.
-            stages.append(0 if delta > 0 else 1)
-        else:
-            # Establish long protection before opening a short contract.
-            stages.append(0 if metadata.get("hedge_first") else 1)
-    return min(stages)
+    # The order that reaches the broker is the net of every strategy on this contract, so its own direction decides
+    # its stage: a buy (long protection on entry, covering a short on exit) goes first, a sell (opening a short on
+    # entry, selling protection on exit) waits until the buys have filled. For one strategy this is exactly the
+    # per-leg rule (hedge_first is set on BUY legs). Taking the earliest stage of the contributing strategies let a
+    # net SELL that opens a short go out with the hedges when one strategy's hedge sat on the same contract as
+    # another's short (errorfixx.md F6).
+    return 0 if delta > 0 else 1
 
 
 def _cross_offsetting_strategy_trades(run, portfolio, target_snapshot, candidates, attribution, contribution_rows,
@@ -449,6 +505,28 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             "drift":drift, "target":target_qty, "delta":delta, "price":price, "lot":lot,
             "multiplier":multiplier,"exact_quantity":exact_quantity,"option_stage":option_stage,
             "estimated_cost":estimated_cost, "reason":reason})
+    if target_snapshot:
+        # Seatbelt (errorfixx.md F5): never trade a contract whose strategy books are proven to disagree with the
+        # broker. With the broker account durable and fills matched by our own id this should never fire.
+        mismatched = strategy_claims_without_broker_position(
+            portfolio, [item["instrument"].pk for item in candidates if not item["reason"] and item["delta"]],
+        )
+        for item in candidates:
+            if item["instrument"].pk in mismatched:
+                item["reason"] = "STRATEGY_BOOKS_DO_NOT_MATCH_BROKER"
+        if mismatched:
+            import logging
+            logging.getLogger(__name__).error(
+                "strategy_books_mismatch run_id=%s portfolio_id=%s contracts=%s", run.pk, portfolio.pk, mismatched,
+            )
+            from apps.audit.models import AuditEvent
+            AuditEvent.objects.get_or_create(
+                idempotency_key=f"audit:books-mismatch:{run.pk}",
+                defaults={"event_type": "rebalance.books_mismatch", "actor": "system",
+                          "aggregate_type": "rebalance_run", "aggregate_id": str(run.pk),
+                          "data": {"portfolio_id": portfolio.pk,
+                                   "contracts": {str(key): value for key, value in mismatched.items()}}},
+            )
     uncovered_shorts = _uncovered_option_shorts(target_snapshot, candidates, contribution_rows) if target_snapshot else []
     if uncovered_shorts:
         # Never sell the protection while a short it protects stays open: hold every closing sell of a long

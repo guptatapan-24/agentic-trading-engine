@@ -312,3 +312,24 @@ def test_holding_rows_show_the_live_exit_check_and_rps_now_next_to_the_locked_en
                                "breach_prob_put": 0.18, "breach_prob_call": 0.21})
     assert selector["iv_rv"] == 1.1 and selector["expiry"] == "2026-11-24"
     assert _selector_view({"model": "rps-templates"}) is None
+
+
+@pytest.mark.parametrize("sent, expected_a, expected_b", [
+    (65, Decimal("65"), Decimal("-130")),   # no resize: exactly as before
+    (30, Decimal("30"), Decimal("-60")),    # risk resized the net SELL 65 to 30
+])
+def test_a_netted_fill_splits_to_exactly_what_the_broker_filled(sent, expected_a, expected_b):
+    """errorfixx.md F4. Strategy A buys 65 of a put while B sells 130: one net SELL 65 goes out. When sizing sent
+    only 30, a full fill used to credit A +65 and B -130 (net -65) while the broker moved -30."""
+    portfolio, underlying = _portfolio(), _underlying()
+    put = _option(underlying, 25900, "P", 1)
+    a = _auto_selector(portfolio, underlying, name="condor A")
+    b = _auto_selector(portfolio, underlying, name="condor B")
+    when = datetime(2026, 12, 8, 4, 30, tzinfo=datetime_timezone.utc)
+    _fill(portfolio, put, "SELL", sent, Decimal("134.40"), f"net-{sent}", attributions=[(a, 65), (b, -130)], when=when)
+    held = {row.strategy_instance_id: row.quantity for row in StrategyAttributedPosition.objects.filter(instrument=put)}
+    assert held == {a.pk: expected_a, b.pk: expected_b}
+    assert sum(held.values()) == -sent                      # the strategies' books add up to the broker
+    from apps.strategies.reporting import attributed_fills
+    assert sum(e["quantity"] for e in attributed_fills(a)) == expected_a
+    assert sum(e["quantity"] for e in attributed_fills(b)) == expected_b

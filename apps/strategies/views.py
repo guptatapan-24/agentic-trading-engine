@@ -946,3 +946,28 @@ def resolve_option(request):
         return _gateway_failure(exc,operation="QUALIFY_OPTION")
     except (json.JSONDecodeError,KeyError,ValueError,IntegrityError) as exc:
         return response(status=400,error={"code":"OPTION_RESOLUTION_FAILED","message":str(exc),"details":{}})
+
+
+@csrf_exempt
+def books_cleanup(request, portfolio_id):
+    """errorfixx.md F8: preview (GET) and apply (POST {"fingerprint"}) the one-time clean-up after a broker reset."""
+    invalid=method_guard(request,"GET","POST")
+    if invalid:return invalid
+    from .books_cleanup import CleanupRefused, apply, preview
+    portfolio=TradingPortfolio.objects.filter(pk=portfolio_id).first()
+    if portfolio is None:
+        return response(status=404,error={"code":"PORTFOLIO_NOT_FOUND","message":"Portfolio not found","details":{}})
+    if request.method=="GET":
+        return response(preview(portfolio))
+    try:
+        payload=json.loads(request.body or b"{}")
+    except ValueError:
+        payload={}
+    fingerprint=str(payload.get("fingerprint") or "")
+    if not fingerprint:
+        return response(status=400,error={"code":"FINGERPRINT_REQUIRED",
+            "message":"Confirm the preview first: send the preview's fingerprint","details":{}})
+    try:
+        return response(apply(portfolio,fingerprint=fingerprint))
+    except CleanupRefused as exc:
+        return response(status=409,error={"code":"BOOKS_CLEANUP_REFUSED","message":str(exc),"details":{}})

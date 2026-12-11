@@ -11,6 +11,8 @@ from ..option_templates import (
 )
 from .base import D, EvaluationContext, StrategyDecision, StrategyLegTarget, StrategyPlugin, StreamInput
 
+EXIT_IN_PROGRESS = "Exit in progress: "
+
 
 class OptionStrategyPlugin(StrategyPlugin):
     """Runtime adapter for the seeded RPS option templates.
@@ -201,9 +203,16 @@ class OptionStrategyPlugin(StrategyPlugin):
         if state_data.get("exit_requested"):
             # An exit already sent is finished, never reversed: a later bar that
             # would "hold" must not re-target legs that are being closed.
-            reason = state_data.get("exit_reason") or "Exit in progress"
-            return self._exit_decision(state_data, held, f"Exit in progress: {reason}",
-                                       state_data.get("exit_reason_codes"), state_data.get("exit_metrics"))
+            # The stored reason stays the original one; the prefix is only for this bar's ledger row. Storing the
+            # prefixed text added one more "Exit in progress: " every bar (errorfixx.md F7); the strip also
+            # repairs a reason already stored that way.
+            reason = str(state_data.get("exit_reason") or "")
+            while reason.startswith(EXIT_IN_PROGRESS):
+                reason = reason[len(EXIT_IN_PROGRESS):]
+            reason = reason or "Exit in progress"
+            return self._exit_decision(state_data, held, f"{EXIT_IN_PROGRESS}{reason}",
+                                       state_data.get("exit_reason_codes"), state_data.get("exit_metrics"),
+                                       stored_reason=reason)
         if gate is not None:
             state_data = {
                 **state_data,
@@ -262,7 +271,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             decision.get("metrics") if soft_exit else None,
         )
 
-    def _exit_decision(self, state_data, held, reason, codes, metrics, *, abandoned=frozenset()):
+    def _exit_decision(self, state_data, held, reason, codes, metrics, *, abandoned=frozenset(), stored_reason=None):
         """Flatten every held leg (legs the gate abandons to expiry excepted)."""
         targets = tuple(
             StrategyLegTarget(
@@ -283,7 +292,7 @@ class OptionStrategyPlugin(StrategyPlugin):
         return StrategyDecision(
             "EXIT_OPTIONS", None, "FLAT", reason, "EXIT_PENDING",
             state_data={
-                **state_data, "exit_requested": True, "exit_reason": reason,
+                **state_data, "exit_requested": True, "exit_reason": stored_reason or reason,
                 "exit_reason_codes": codes, "exit_metrics": metrics,
             },
             targets=targets,

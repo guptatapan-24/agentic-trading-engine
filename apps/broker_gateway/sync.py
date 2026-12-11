@@ -237,6 +237,29 @@ def _order_query(gateway_session):
     return query.filter(intent__portfolio__gateway_session=gateway_session) if gateway_session is not None else query
 
 
+def _is_other_order(order, row):
+    """True when the row names one of our orders and `order` is a different one of ours.
+
+    Broker numbers can repeat (a FinFlock child that lost its account numbered from 1 again, errorfixx.md F2), our
+    internal ids never do: two different internal ids are never the same order. An order only known from a broker
+    import carries a made-up internal id, so it may still be the row's order.
+    """
+    reported=str(row.get("internal_id") or "")
+    if order is None or not reported or order.internal_id==reported:
+        return False
+    return order.intent.origin!=OrderIntent.Origin.BROKER_IMPORT
+
+
+def _by_broker_numbers(query, row):
+    order=None
+    if row.get("permanent_id"):
+        order=query.filter(broker_permanent_id=str(row["permanent_id"])).order_by("-created_at","-pk").first()
+    if (order is None or _is_other_order(order,row)) and row.get("broker_order_id"):
+        # Newest first: after a broker renumbering the oldest order with this number is the wrong one.
+        order=query.filter(broker_order_id=str(row["broker_order_id"])).order_by("-created_at","-pk").first()
+    return None if _is_other_order(order,row) else order
+
+
 def _matching_order(row, gateway_session):
     # internal_id is the orderRef we minted (uuid4), so it names our order no
     # matter which session placed it. A replacement session on the same IBKR
@@ -244,10 +267,7 @@ def _matching_order(row, gateway_session):
     # lookup missed them and re-imported them under the same internal_id.
     # Broker order ids are only unique per connection, so they stay scoped.
     order=Order.objects.filter(internal_id=row["internal_id"]).first() if row.get("internal_id") else None
-    query=_order_query(gateway_session)
-    if not order and row.get("permanent_id"):order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
-    if not order and row.get("broker_order_id"):order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
-    return order
+    return order or _by_broker_numbers(_order_query(gateway_session),row)
 
 
 def _subscription_identity(key):
@@ -257,7 +277,8 @@ def _subscription_identity(key):
 
 
 def _external_order(row, instrument, portfolio, gateway_session=None):
-    identity=row.get("permanent_id") or row.get("broker_order_id")
+    # Our internal id, when the row has one, never repeats; broker numbers can (errorfixx.md F2).
+    identity=row.get("internal_id") or row.get("permanent_id") or row.get("broker_order_id")
     session_key=_session_prefix(gateway_session)
     internal=(row.get("internal_id") or f"IBKR-{session_key[:12]}-{portfolio.account.account_id}-{identity}")[:64]
     intent_payload={"portfolio_id":portfolio.pk,"instrument_id":instrument.pk,
@@ -456,15 +477,25 @@ def sync_executions(rows, gateway_session=None):
 def _sync_execution_row(row, gateway_session=None):
     execution_id=f"{_session_prefix(gateway_session)}:{row.get('execution_id')}" if gateway_session is not None else row.get("execution_id")
     if not row.get("execution_id"): return
+    # internal_id is the orderRef we minted (uuid4): it names our order for ever. Broker order and execution ids
+    # are not: a FinFlock child that lost its account (11 Dec 2026, errorfixx.md F2) numbered orders from 1 again,
+    # its new execution id equalled an old fill's, and the new fill was taken for a replay of the old one.
+    own=Order.objects.filter(internal_id=str(row["internal_id"])).first() if row.get("internal_id") else None
     existing=Fill.objects.select_related("order").filter(execution_id=execution_id).first()
+    if existing and own is not None and existing.order_id!=own.pk:
+        logger.error(
+            "order_execution stage=execution_id_reused execution_id=%s recorded_order=%s reporting_order=%s",
+            execution_id, existing.order.internal_id, own.internal_id,
+        )
+        execution_id=f"{execution_id}:{own.internal_id}"[:128]
+        existing=Fill.objects.select_related("order").filter(execution_id=execution_id).first()
     if existing:
         order=existing.order
+    elif own is not None:
+        order=own
     else:
         _,portfolio=ensure_account(row.get("account"),gateway_session); instrument=ensure_instrument(row)
-        query=_order_query(gateway_session)
-        order=None
-        if row.get("permanent_id"): order=query.filter(broker_permanent_id=str(row["permanent_id"])).first()
-        if not order and row.get("broker_order_id"): order=query.filter(broker_order_id=str(row["broker_order_id"])).first()
+        order=_by_broker_numbers(_order_query(gateway_session),row)
         if not order:
             synthetic={**row,"internal_id":"","quantity":row.get("quantity"),"order_type":"MKT","time_in_force":"DAY","status":"Submitted"}
             order=_external_order(synthetic,instrument,portfolio,gateway_session)
@@ -496,6 +527,15 @@ def _sync_execution_row(row, gateway_session=None):
         "commission":str(dec(row.get("commission"),existing.commission if existing else "0")),
         "currency":row.get("currency") or (existing.currency if existing else _default_currency()),
         "executed_at":executed_at})
+    if str(row.get("kind") or "").upper()=="EXPIRY":
+        # The broker cash-settled an expired contract with an order of its own: close every strategy still
+        # holding it at the same price, so strategy books and P&L follow the account (errorfixx.md F9).
+        from apps.allocation.models import StrategySettlement
+        from apps.oms.services import settle_strategy_claims
+        order.refresh_from_db()
+        settle_strategy_claims(order.intent.portfolio,order.intent.instrument,reason=StrategySettlement.Reason.EXPIRY,
+            reference=execution_id,when=executed_at,price=dec(row.get("price"),"0"),
+            note=f"Broker expiry settlement {execution_id}")
 
 def process_snapshot(event, gateway_session=None):
     event_type=event.get("event_type","");payload=event.get("payload",{})

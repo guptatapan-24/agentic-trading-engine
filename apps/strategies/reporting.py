@@ -479,6 +479,7 @@ def attributed_fills(instance):
     """This strategy's share of every fill, exactly as `apply_execution`
     attributes it to `StrategyAttributedPosition`."""
     from apps.allocation.models import OrderIntentAttribution
+    from apps.oms.services import attribution_base_quantity
 
     attributions = list(OrderIntentAttribution.objects.filter(strategy_instance=instance)
         .select_related("order_intent__order", "order_intent__instrument")
@@ -492,8 +493,9 @@ def attributed_fills(instance):
         gross = sum((abs(Decimal(item.allocated_quantity)) for item in intent.attributions.all()), Decimal(0)) or Decimal(1)
         share = abs(Decimal(attribution.allocated_quantity)) / gross
         multiplier = Decimal(intent.instrument.multiplier or 1)
+        base = attribution_base_quantity(intent.attributions.all(), order)
         for fill in order.fills.all():
-            quantity = Decimal(attribution.allocated_quantity) * Decimal(fill.quantity) / Decimal(order.quantity)
+            quantity = Decimal(attribution.allocated_quantity) * Decimal(fill.quantity) / base
             if not quantity:
                 continue
             events.append({
@@ -514,6 +516,19 @@ def attributed_fills(instance):
             "multiplier": Decimal(cross.instrument.multiplier or 1), "commission": Decimal(0),
             "currency": cross.currency or cross.instrument.currency, "order_id": "",
             "side": "BUY" if quantity > 0 else "SELL", "internal_cross": True,
+        })
+    # Positions closed without an order of the strategy's own: expiry settlement, or voided after the broker
+    # account was reset (errorfixx.md F9, F8).
+    from apps.allocation.models import StrategySettlement
+    for settlement in StrategySettlement.objects.filter(strategy_instance=instance).select_related("instrument"):
+        quantity = Decimal(settlement.quantity)
+        events.append({
+            "time": settlement.settled_at, "execution_id": f"settlement:{settlement.pk}",
+            "instrument_id": settlement.instrument_id, "symbol": settlement.instrument.symbol,
+            "quantity": quantity, "price": Decimal(settlement.price),
+            "multiplier": Decimal(settlement.instrument.multiplier or 1), "commission": Decimal(0),
+            "currency": settlement.currency or settlement.instrument.currency, "order_id": "",
+            "side": "BUY" if quantity > 0 else "SELL", "settlement": settlement.reason,
         })
     events.sort(key=lambda item: (item["time"], item["execution_id"]))
     return events

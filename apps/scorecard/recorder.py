@@ -50,7 +50,12 @@ def legacy_events(inst) -> list:
     from apps.strategies.reporting import attributed_fills
     events = attributed_fills(inst.obj)
     mult = {e["instrument_id"]: e["multiplier"] for e in events}
+    # The broker's own expiry settlement (errorfixx.md F9) is the account's truth; the scorecard's estimate of the
+    # same leg is dropped, so a late broker settlement is never counted twice.
+    settled_by_broker = {e["instrument_id"] for e in events if e.get("settlement") == "EXPIRY"}
     for s in settlement_events(inst.key):
+        if s["instrument_id"] in settled_by_broker:
+            continue
         s["multiplier"] = mult.get(s["instrument_id"], Decimal(1))
         events.append(s)
     events.sort(key=lambda e: (e["time"], e["execution_id"]))

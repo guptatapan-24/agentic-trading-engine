@@ -251,6 +251,44 @@ def test_provisioning_builds_the_finflock_environment_without_secrets(monkeypatc
     assert session.internal_base_url == f"http://{session.child_container_name}:8080/api/v1"
 
 
+def _platform_on_postgres(settings, host="qch-postgres"):
+    settings.FINFLOCK_BROKER_POSTGRES_HOST = ""
+    settings.DATABASES = {**settings.DATABASES, "default": {
+        **settings.DATABASES["default"], "ENGINE": "django.db.backends.postgresql", "HOST": host, "PORT": "5432",
+        "NAME": "platform_db", "USER": "platform_user", "PASSWORD": "platform-pass"}}
+
+
+def test_finflock_child_defaults_to_the_platform_postgres_server(settings):
+    """errorfixx.md F1/F12: with nothing configured, a redeploy still keeps the paper account."""
+    from apps.broker_gateway.services import finflock_database_environment
+    _platform_on_postgres(settings)
+    session = make_zerodha_session()
+    env = finflock_database_environment(session)
+    assert env == {
+        "FINFLOCK_POSTGRES_HOST": "qch-postgres", "FINFLOCK_POSTGRES_PORT": "5432",
+        "FINFLOCK_POSTGRES_DB": f"zerodha_finflock_broker_{session.pk.hex}",
+        "FINFLOCK_POSTGRES_USER": "platform_user", "FINFLOCK_POSTGRES_PASSWORD": "platform-pass",
+        "FINFLOCK_POSTGRES_FALLBACK_DB": "platform_db",
+    }
+    # Same session, same storage: every recreation reconnects to the same account.
+    assert finflock_database_environment(session) == env
+
+
+def test_finflock_child_refuses_a_database_its_container_cannot_reach(settings):
+    from apps.broker_gateway.services import FinflockDatabaseUnavailable, finflock_database_environment
+    _platform_on_postgres(settings, host="localhost")
+    with pytest.raises(FinflockDatabaseUnavailable):
+        finflock_database_environment(make_zerodha_session())
+
+
+def test_finflock_child_refuses_an_incomplete_explicit_database(settings):
+    from apps.broker_gateway.services import FinflockDatabaseUnavailable, finflock_database_environment
+    settings.FINFLOCK_BROKER_POSTGRES_HOST = "zerodha-postgres"
+    settings.FINFLOCK_BROKER_POSTGRES_USER = ""
+    with pytest.raises(FinflockDatabaseUnavailable):
+        finflock_database_environment(make_zerodha_session())
+
+
 def test_finflock_environment_stays_on_sqlite_without_a_postgres_host():
     session = make_zerodha_session()
     env = finflock_environment(session, "token")

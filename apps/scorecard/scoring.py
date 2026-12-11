@@ -155,6 +155,31 @@ def unattributed_fills(inst) -> int:
                                order__intent__strategy_instance__isnull=True).count()
 
 
+def _measured_from(key, st, by_day, snaps, trades, notes):
+    """Start the measures at the instance's `measured_from` day (errorfixx.md F8).
+
+    Positions the broker had lost were voided at their own cost; the days and trades before the clean restart are
+    kept but not scored. The running P&L is rebased to zero at the restart, so the equity curve and every return
+    measure begin there.
+    """
+    cut = (st.get("measured_from") or {}).get(key)
+    if not cut:
+        return by_day, snaps, trades
+    cut = date.fromisoformat(str(cut)[:10])
+    earlier = [d for d in by_day if d < cut]
+    base = by_day[max(earlier)]["running_pnl"] if earlier else 0.0
+    by_day = {d: {**r, "running_pnl": r["running_pnl"] - base} for d, r in by_day.items() if d >= cut}
+    snaps = [r for r in snaps if r["session_date"] >= cut]
+    if len(trades) and "entry_time" in trades:
+        times = pd.to_datetime(trades["entry_time"])
+        # legacy trade times are naive IST (see legacy_trades); engine ones may carry a zone
+        entered = times.dt.date if times.dt.tz is None else times.dt.tz_convert(IST).dt.date
+        trades = trades[entered >= cut]
+    notes.append(f"Measured from {cut}: earlier positions were voided after the paper broker account was reset; "
+                 "those days and trades are kept but not scored.")
+    return by_day, snaps, trades
+
+
 # ------------------------------------------------------------------------------------------- score one
 def score(inst, mode, as_of: date, cal: Calendar, st: dict) -> dict:
     until = datetime.combine(as_of, cal.session_close(as_of)) + timedelta(minutes=59)
@@ -165,6 +190,7 @@ def score(inst, mode, as_of: date, cal: Calendar, st: dict) -> dict:
     else:
         trades, rebuild = engine_trades(inst.extra["sid"], mode, until)
     by_day, snaps = close_series(inst.key, mode, as_of)
+    by_day, snaps, trades = _measured_from(inst.key, st, by_day, snaps, trades, notes)
     cap_hist = capital_series(inst.key)
     tier = None
     if by_day:

@@ -1,4 +1,5 @@
 import pytest
+from decimal import Decimal
 from apps.accounts.models import BrokerAccount
 from apps.broker_gateway.models import BrokerGatewaySession, BrokerSyncCursor
 from apps.broker_gateway.models import BrokerPositionSnapshot
@@ -447,3 +448,85 @@ def test_a_same_status_transition_is_a_no_op_but_a_wrong_one_still_raises():
     assert transition(order,"FILLED","test","again-1").status=="FILLED"
     with pytest.raises(ValueError,match="Invalid order transition FILLED -> SUBMITTED"):
         transition(order,"SUBMITTED","test","wrong-1")
+
+
+def test_a_reused_execution_id_after_a_broker_renumbering_reaches_the_new_order():
+    """errorfixx.md F2. On 11 Dec 2026 the FinFlock child lost its account and numbered orders from 1 again: the
+    new order's fill came back with the execution id of a fill from before, was taken for a replay of the old one,
+    and the new order stayed at 0/65 for ever."""
+    from apps.broker_gateway.sync import sync_executions, sync_orders
+
+    session=_session("broker-sync-renumbered")
+    old={**NIFTY_PUT,"execution_id":"FFP-100000000001-001","broker_order_id":"100000000001",
+         "permanent_id":"100000000001","internal_id":"old-order-uuid","side":"SLD","quantity":"65","price":"134.40",
+         "commission":"20","executed_at":"2026-12-08T04:31:00+00:00"}
+    assert sync_executions([old],gateway_session=session)==[]
+    old_order=Fill.objects.get(execution_id=f"{session.pk}:FFP-100000000001-001").order
+    assert old_order.filled_quantity==65
+    # The old order was one of ours (a strategy order): give it its own internal id and origin.
+    Order.objects.filter(pk=old_order.pk).update(internal_id="old-order-uuid")
+    old_order.intent.__class__.objects.filter(pk=old_order.intent_id).update(origin="REBALANCE")
+
+    # The renumbered broker reports a new order (our own internal id) under the same broker numbers.
+    sync_orders([{**NIFTY_PUT,"internal_id":"new-order-uuid","broker_order_id":"100000000001",
+                  "permanent_id":"100000000001","side":"BUY","quantity":"65","order_type":"LMT",
+                  "status":"Submitted","filled_quantity":"0"}],"open",session)
+    new_order=Order.objects.get(internal_id="new-order-uuid")
+    # F3: the 300 s rebalance timeout had already asked to cancel it; the broker says it filled.
+    Order.objects.filter(pk=new_order.pk).update(status="CANCEL_PENDING")
+    new={**old,"internal_id":"new-order-uuid","side":"BOT","price":"277.00","executed_at":"2026-12-11T05:06:00+00:00"}
+    assert sync_executions([new],gateway_session=session)==[]
+    new_order.refresh_from_db();old_order.refresh_from_db()
+    assert new_order.filled_quantity==65 and new_order.status=="FILLED"
+    assert Fill.objects.get(order=new_order).price==Decimal("277.00")
+    assert old_order.filled_quantity==65 and Fill.objects.filter(order=old_order).count()==1
+
+    # Replays of both executions stay idempotent.
+    assert sync_executions([old,new],gateway_session=session)==[]
+    assert Fill.objects.filter(order=new_order).count()==1 and Fill.objects.filter(order=old_order).count()==1
+
+
+def test_an_execution_without_our_id_takes_the_newest_order_with_that_broker_number():
+    from apps.broker_gateway.sync import sync_executions, sync_orders
+
+    session=_session("broker-sync-newest")
+    for number,internal in (("7","first-uuid"),("8","second-uuid")):
+        sync_orders([{**NIFTY_PUT,"internal_id":internal,"broker_order_id":number,"permanent_id":"","side":"BUY",
+                      "quantity":"65","order_type":"LMT","status":"Submitted","filled_quantity":"0"}],"open",session)
+    Order.objects.filter(internal_id="second-uuid").update(broker_order_id="7")   # the broker reused number 7
+    row={**NIFTY_PUT,"execution_id":"X-1","broker_order_id":"7","permanent_id":"","side":"BOT","quantity":"65",
+         "price":"10","commission":"0","executed_at":"2026-12-11T05:06:00+00:00"}
+    assert sync_executions([row],gateway_session=session)==[]
+    assert Order.objects.get(internal_id="second-uuid").filled_quantity==65
+    assert Order.objects.get(internal_id="first-uuid").filled_quantity==0
+
+
+def test_a_broker_expiry_settlement_closes_every_strategy_holding_the_contract():
+    """errorfixx.md F9. The paper broker cash-settles an expired option with an order of its own; before, the
+    account's position closed but every strategy kept claiming the expired leg for ever."""
+    from apps.allocation.models import StrategySettlement
+    from apps.broker_gateway.sync import ensure_account, ensure_instrument, sync_executions
+    from apps.strategies.models import StrategyAttributedPosition
+    from apps.strategies.reporting import attributed_fills
+    from tests.test_strategy_reporting import _auto_selector, _underlying
+
+    session=_session("broker-sync-expiry")
+    _,portfolio=ensure_account("DU123",session)
+    put=ensure_instrument(NIFTY_PUT)
+    PortfolioPosition.objects.create(portfolio=portfolio,instrument=put,quantity=0)
+    underlying=_underlying()
+    a=_auto_selector(portfolio,underlying,name="condor A");b=_auto_selector(portfolio,underlying,name="condor B")
+    StrategyAttributedPosition.objects.create(strategy_instance=a,portfolio=portfolio,instrument=put,quantity=65,average_cost=20)
+    StrategyAttributedPosition.objects.create(strategy_instance=b,portfolio=portfolio,instrument=put,quantity=-130,average_cost=30)
+    settlement={**NIFTY_PUT,"execution_id":"FFP-100000000009-001","broker_order_id":"100000000009",
+                "permanent_id":"100000000009","internal_id":"FFP-EXPIRY-100000000009","side":"BOT","quantity":"65",
+                "price":"12.50","commission":"0","kind":"EXPIRY","executed_at":"2026-11-24T10:05:00+00:00"}
+    assert sync_executions([settlement],gateway_session=session)==[]
+    held={row.strategy_instance_id:row.quantity for row in StrategyAttributedPosition.objects.filter(instrument=put)}
+    assert held=={a.pk:0,b.pk:0}
+    rows={row.strategy_instance_id:(row.quantity,row.price) for row in StrategySettlement.objects.all()}
+    assert rows=={a.pk:(Decimal("-65"),Decimal("12.5")),b.pk:(Decimal("130"),Decimal("12.5"))}
+    assert [e["settlement"] for e in attributed_fills(a) if e.get("settlement")]==["EXPIRY"]
+    # A replay of the same settlement settles nothing twice.
+    assert sync_executions([settlement],gateway_session=session)==[]
+    assert StrategySettlement.objects.count()==2

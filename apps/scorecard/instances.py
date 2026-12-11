@@ -20,6 +20,9 @@ DEFAULT_SETTINGS = {
     "risk_free": {"INR": 0.053},          # analyst's 91-day T-bill; other currencies are not assumed
     "min_days_cagr": 350, "min_days_any": 90, "min_returns": 60, "min_weeks_tail": 40, "min_trades": 20,
     "stale_mark_seconds": 900, "close_retry_minutes": 20, "eod_delay_minutes": 30, "reconcile_tolerance": 1.0,
+    # {instance_key: "YYYY-MM-DD"}: measures start that day. Set by `void_stale_strategy_positions` when positions
+    # the broker had lost were voided (errorfixx.md F8): days and trades before it stay visible but unscored.
+    "measured_from": {},
 }
 
 

@@ -144,6 +144,18 @@ def _apply_late_commission(fill, raw_event, incoming_commission):
     return fill
 
 
+def attribution_base_quantity(attributions, order):
+    """What a fill is a fraction of when it is split across the strategies behind the order.
+
+    The allocations add up to the net trade the strategies planned. Sizing or a risk check can send a smaller
+    order; dividing by the order's quantity then credited the strategies with the whole plan on a full fill, more
+    than the broker filled (errorfixx.md F4). Dividing by the planned net makes the strategies' shares add up to
+    exactly the fill. Without a resize the two are equal, so nothing changes.
+    """
+    planned = abs(sum((Decimal(item.allocated_quantity) for item in attributions), Decimal(0)))
+    return planned if planned else Decimal(order.quantity)
+
+
 def apply_attributed_quantity(strategy_instance, portfolio, instrument, signed_quantity, price):
     """Move one strategy's attributed position by `signed_quantity` at `price` (a fill or an internal cross)."""
     from apps.strategies.models import StrategyAttributedPosition
@@ -163,6 +175,45 @@ def apply_attributed_quantity(strategy_instance, portfolio, instrument, signed_q
     strategy_position.quantity=updated
     strategy_position.save(update_fields=["quantity","average_cost","updated_at"])
     return strategy_position
+
+
+@transaction.atomic
+def settle_strategy_claims(portfolio, instrument, *, reason, reference, when, price=None, note=""):
+    """Close every strategy's attributed position on one contract without an order (errorfixx.md F9, F8).
+
+    reason EXPIRY: at `price`, the broker's settlement price of the expired contract.
+    reason VOIDED: at each strategy's own average cost, so no profit or loss is invented.
+    Idempotent per (reason, reference, strategy, contract). Returns the settlement rows created.
+    """
+    from apps.allocation.models import StrategySettlement
+    from apps.strategies.models import StrategyAttributedPosition
+
+    if reason == StrategySettlement.Reason.EXPIRY and price is None:
+        raise ValueError("An expiry settlement needs the settlement price")
+    created_rows = []
+    claims = StrategyAttributedPosition.objects.select_for_update().filter(
+        portfolio=portfolio, instrument=instrument).exclude(quantity=0).select_related("strategy_instance")
+    for claim in claims:
+        quantity = -Decimal(claim.quantity)
+        at = Decimal(str(price)) if reason == StrategySettlement.Reason.EXPIRY else Decimal(claim.average_cost)
+        row, created = StrategySettlement.objects.get_or_create(
+            idempotency_key=f"settle:{reason}:{reference}:{claim.strategy_instance_id}:{instrument.pk}"[:160],
+            defaults={"portfolio": portfolio, "instrument": instrument, "strategy_instance": claim.strategy_instance,
+                      "reason": reason, "quantity": quantity, "price": at, "currency": instrument.currency or "",
+                      "reference": str(reference)[:160], "note": str(note)[:500], "settled_at": when},
+        )
+        if created:
+            apply_attributed_quantity(claim.strategy_instance, portfolio, instrument, quantity, at)
+            created_rows.append(row)
+    if created_rows:
+        AuditEvent.objects.get_or_create(
+            idempotency_key=f"audit:settle:{reason}:{reference}:{instrument.pk}"[:128],
+            defaults={"event_type": f"strategy.settlement.{str(reason).lower()}", "actor": "system",
+                      "aggregate_type": "instrument", "aggregate_id": str(instrument.pk),
+                      "data": {"portfolio_id": portfolio.pk, "reference": str(reference), "note": note,
+                               "strategies": {str(r.strategy_instance_id): str(r.quantity) for r in created_rows}}},
+        )
+    return created_rows
 
 
 @transaction.atomic
@@ -211,8 +262,8 @@ def apply_execution(order, execution):
     attributions=list(order.intent.attributions.select_for_update(of=("self",)).select_related("strategy_instance"))
     if attributions and order.quantity:
         gross_allocated=sum((abs(Decimal(x.allocated_quantity)) for x in attributions),Decimal(0)) or Decimal(1)
+        fill_fraction=Decimal(fill.quantity)/attribution_base_quantity(attributions,order)
         for attribution in attributions:
-            fill_fraction=fill.quantity/Decimal(order.quantity)
             attributed_signed=Decimal(attribution.allocated_quantity)*fill_fraction
             cost_share=abs(Decimal(attribution.allocated_quantity))/gross_allocated
             attribution.allocated_value+=abs(attributed_signed)*fill.price*multiplier

@@ -480,3 +480,119 @@ def test_the_guard_leaves_a_normal_flatten_alone():
     run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "flatten-normal", target_snapshot=snapshot, automatic=True)
     assert not run.targets.filter(suppression_reason="SHORT_LEG_NOT_COVERED").exists()
     assert OrderIntent.objects.filter(rebalance=run).count() == 4
+
+
+# ------------------------------------------- errorfixx.md F6: stage of an order netted across option strategies
+
+class _Snapshot:
+    def __init__(self, *rows):
+        self.target_contributions = [
+            {"instrument_id": 7, "target_metadata": {"option_strategy": "IRON_CONDOR", **metadata}} for metadata in rows
+        ]
+
+
+@pytest.mark.parametrize("rows, delta, stage", [
+    # One strategy: unchanged (buy protection first, shorts after; exits cover shorts first).
+    (({"hedge_first": True},), Decimal(65), 0),
+    (({"hedge_first": False},), Decimal(-65), 1),
+    (({"exit": True},), Decimal(65), 0),
+    (({"exit": True},), Decimal(-65), 1),
+    # A's long protection and B's short on the same contract, net SELL: it opens a short, so it waits for hedges.
+    (({"hedge_first": True}, {"hedge_first": False}), Decimal(-65), 1),
+    # Net BUY on the same pair: protection, first.
+    (({"hedge_first": True}, {"hedge_first": False}), Decimal(65), 0),
+    # A exits (covers its short) while B enters a short, net SELL: still a sell, after the buys.
+    (({"exit": True}, {"hedge_first": False}), Decimal(-65), 1),
+])
+def test_a_netted_option_order_is_staged_by_its_own_direction(rows, delta, stage):
+    from apps.rebalancing.services import _option_execution_stage
+    assert _option_execution_stage(_Snapshot(*rows), 7, delta) == stage
+
+
+def test_a_contract_without_option_strategies_has_no_option_stage():
+    from apps.rebalancing.services import _option_execution_stage
+    assert _option_execution_stage(None, 7, Decimal(1)) is None
+    snapshot = _Snapshot()
+    snapshot.target_contributions = [{"instrument_id": 7, "target_metadata": {}}]
+    assert _option_execution_stage(snapshot, 7, Decimal(1)) is None
+
+
+# ------------------------------------------------ errorfixx.md F5: strategy books proven to disagree with the broker
+
+def _books(name, *, claim, broker, snapshots=2, books_moved_after_snapshot=False, target=None):
+    from apps.broker_gateway.models import BrokerPositionSnapshot
+    portfolio = make_portfolio(name)
+    instrument = make_instrument(name.upper()[:8])
+    strategy, _v, _r, target_row = make_strategy(portfolio, instrument, "s", state="FLAT")
+    _quantity_target(target_row, claim if target is None else target)
+    PortfolioPosition.objects.create(portfolio=portfolio, instrument=instrument, quantity=broker)
+    position = StrategyAttributedPosition.objects.create(strategy_instance=strategy, portfolio=portfolio,
+                                                         instrument=instrument, quantity=claim)
+    later = timezone.now() + timedelta(seconds=5)
+    StrategyAttributedPosition.objects.filter(pk=position.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+    rows = [{"conid": instrument.broker_contract.conid, "quantity": str(broker)}] if broker else []
+    for index in range(snapshots):
+        BrokerPositionSnapshot.objects.create(
+            broker_account=portfolio.account, snapshot_key=f"{name}-{index}", complete=True, status="COMPLETED",
+            positions=rows, completed_at=timezone.now() - timedelta(minutes=10 - index),
+        )
+    if books_moved_after_snapshot:
+        StrategyAttributedPosition.objects.filter(pk=position.pk).update(updated_at=later)
+    return portfolio, instrument
+
+
+def test_a_claim_the_broker_does_not_hold_is_found():
+    from apps.rebalancing.services import strategy_claims_without_broker_position
+    portfolio, instrument = _books("phantom", claim=65, broker=0)
+    assert strategy_claims_without_broker_position(portfolio, [instrument.pk]) == {
+        instrument.pk: {"strategies": "65", "broker": "0"}}
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"claim": 65, "broker": 65},                                     # books and broker agree
+    {"claim": 65, "broker": 130},                                    # the rest is a manual holding
+    {"claim": -65, "broker": -65},
+    {"claim": 65, "broker": 0, "snapshots": 1},                      # not proven by two broker reports
+    {"claim": 65, "broker": 0, "books_moved_after_snapshot": True},  # a fill may still be on its way
+])
+def test_the_seatbelt_never_fires_without_a_proven_mismatch(kwargs):
+    from apps.rebalancing.services import strategy_claims_without_broker_position
+    portfolio, instrument = _books(f"ok-{abs(hash(str(kwargs))) % 10**6}", **kwargs)
+    assert strategy_claims_without_broker_position(portfolio, [instrument.pk]) == {}
+
+
+def test_the_planner_holds_only_the_order_on_the_mismatched_contract():
+    """11 Dec: the put credit spread's stop-loss exit bought back a short the broker no longer held; the order
+    opened a new long instead of closing anything. Orders are planned as broker quantity plus each strategy's
+    change, so an exit of a claim the broker has not got always opens a position."""
+    portfolio, instrument = _books("phantom-plan", claim=-5, broker=0, target=0)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "phantom-plan", target_snapshot=snapshot, automatic=True)
+    assert not OrderIntent.objects.filter(rebalance=run, eligible=True).exists()
+    from apps.allocation.models import TargetPortfolioPosition
+    row = TargetPortfolioPosition.objects.get(rebalance=run, instrument=instrument)
+    assert row.suppression_reason == "STRATEGY_BOOKS_DO_NOT_MATCH_BROKER"
+    from apps.audit.models import AuditEvent
+    assert AuditEvent.objects.filter(event_type="rebalance.books_mismatch", aggregate_id=str(run.pk)).exists()
+
+
+# ------------------------------- errorfixx.md F10: Zerodha logged out (06:00 IST token expiry) => prices go stale
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_no_order_is_planned_on_a_stale_price_entry_or_exit(stale):
+    from apps.market_streams.models import InstrumentMarketState
+    for name, claim, target in ((f"st-en-{stale}", 0, 5), (f"st-ex-{stale}", 5, 0)):
+        portfolio = make_portfolio(name)
+        instrument = make_instrument(name.upper()[:8])
+        strategy, _v, _r, target_row = make_strategy(portfolio, instrument, "s", state="FLAT")
+        _quantity_target(target_row, target)
+        if claim:
+            StrategyAttributedPosition.objects.create(strategy_instance=strategy, portfolio=portfolio,
+                                                      instrument=instrument, quantity=claim)
+            PortfolioPosition.objects.create(portfolio=portfolio, instrument=instrument, quantity=claim)
+        if stale:
+            InstrumentMarketState.objects.filter(instrument=instrument).update(
+                latest_event_at=timezone.now() - timedelta(hours=8))   # last tick before the token expired
+        PortfolioTargetCoordination.objects.create(portfolio=portfolio, needs_coordination=True)
+        coordinate_portfolio(portfolio.pk)
+        assert OrderIntent.objects.filter(portfolio=portfolio).exists() is not stale, name

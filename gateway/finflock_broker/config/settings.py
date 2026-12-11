@@ -43,6 +43,14 @@ if os.getenv("FINFLOCK_POSTGRES_HOST", "").strip():
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {"connect_timeout": 10},
     }}
+    # ensure_database.py chose a schema in the platform's database because CREATE DATABASE is not allowed: this
+    # child's tables live only there (search_path holds nothing else), apart from the platform's and the IB
+    # Gateway child's tables in "public".
+    _schema = os.getenv("FINFLOCK_POSTGRES_SCHEMA", "").strip()
+    if _schema:
+        if not _schema.replace("_", "").isalnum():
+            raise RuntimeError("FINFLOCK_POSTGRES_SCHEMA must be letters, digits and underscores")
+        DATABASES["default"]["OPTIONS"]["options"] = f"-c search_path={_schema}"
 else:
     DATABASES = {"default": {
         "ENGINE": "django.db.backends.sqlite3",

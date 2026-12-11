@@ -205,6 +205,14 @@ def test_the_plugin_exits_on_the_gate_and_never_reverses_an_exit(monkeypatch, se
     assert run.signal.signal_type == "EXIT_OPTIONS"
     assert "Exit in progress" in run.signal.reason
 
+    # errorfixx.md F7: further bars say it once, and the stored reason stays the original one.
+    for minute in (15, 20, 25):
+        bar = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 11, minute), 27.70)
+        run = _bar(instance, _ist(2026, 11, 16, 11, minute), bar)
+        assert run.signal.reason.count("Exit in progress") == 1
+    instance.refresh_from_db()
+    assert "Exit in progress" not in instance.state_data["exit_reason"]
+
 
 # --- entry: ranked templates only (the two-sided selector was removed on 17 Nov 2026) ----------
 
