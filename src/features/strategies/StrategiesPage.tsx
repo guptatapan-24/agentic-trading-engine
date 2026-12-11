@@ -1,6 +1,6 @@
 import {useMemo, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {CirclePause, Filter, Plus, Power, Search, SlidersHorizontal, Trash2} from 'lucide-react'
+import {CirclePause, Eraser, Filter, Plus, Power, Search, SlidersHorizontal, Trash2} from 'lucide-react'
 import {Link} from 'react-router-dom'
 import {mutationOptions, request} from '../../api/client'
 import {queries} from '../../api/queries'
@@ -8,6 +8,7 @@ import type {StrategyInstance} from '../../api/types'
 import {ConfirmActionDialog, DataTable, DeleteStrategyDialog, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
 import {EXECUTION_MODES} from '../../executionMode'
 import {useSelection} from '../../stores/useSelection'
+import {BooksCleanupDialog} from './BooksCleanupDialog'
 import {canEnable, canFlatten, canPause, refreshAfterStrategyDeletion} from './strategyActions'
 
 export function StrategiesPage() {
@@ -21,6 +22,7 @@ export function StrategiesPage() {
   const [symbol, setSymbol] = useState('')
   const [flattening, setFlattening] = useState<StrategyInstance | null>(null)
   const [deleting, setDeleting] = useState<StrategyInstance | null>(null)
+  const [cleaning, setCleaning] = useState(false)
 
   const action = useMutation({
     mutationFn: ({id, name, reason}: {id: number; name: 'enable' | 'pause' | 'flatten'; reason?: string}) => request<unknown>(`strategy-instances/${id}/${name}/`, mutationOptions('POST', reason ? {reason, event_id: `operator-${name}-${crypto.randomUUID()}`} : {}, true)),
@@ -66,7 +68,7 @@ export function StrategiesPage() {
   ]
 
   return <div className="page-stack">
-    <PageHeader eyebrow="Signal to execution trace" title="Strategies" description="Create portable, schema-driven strategies and follow each target through the shared risk and execution path." actions={<><Freshness updatedAt={strategies.dataUpdatedAt} stale={strategies.isStale} fetching={strategies.isFetching} onRefresh={() => void strategies.refetch()} /><Link to="/strategies/new" className="button-primary"><Plus />Create strategy</Link></>} />
+    <PageHeader eyebrow="Signal to execution trace" title="Strategies" description="Create portable, schema-driven strategies and follow each target through the shared risk and execution path." actions={<><Freshness updatedAt={strategies.dataUpdatedAt} stale={strategies.isStale} fetching={strategies.isFetching} onRefresh={() => void strategies.refetch()} />{selectedPortfolioId ? <button className="button-secondary" onClick={() => setCleaning(true)}><Eraser />Clean up books</button> : null}<Link to="/strategies/new" className="button-primary"><Plus />Create strategy</Link></>} />
     <TerminalPanel id="strategy-table" title="Strategy instances" description="Backend-defined strategies and their current execution state">
       <div className="filter-bar">
         <label className="search-field"><Search /><span className="sr-only">Search strategies</span><input aria-label="Search strategies" placeholder="Search ticker, name, or definition" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -81,6 +83,7 @@ export function StrategiesPage() {
     {action.isError && <ErrorState title="Strategy action failed" error={action.error} compact />}
     {deleteAction.isError && <ErrorState title="Strategy deletion blocked" error={deleteAction.error} compact />}
     <ConfirmActionDialog open={Boolean(flattening)} title={`Flatten ${flattening?.name || 'strategy'} target?`} description="This creates an explicit strategy-attributed flat target. Any executable change still passes through allocation, sizing, risk, OMS, Gateway, ledger, and reconciliation." confirmLabel="Create flat target" pending={action.isPending} onClose={() => setFlattening(null)} onConfirm={(reason) => {if (flattening) action.mutate({id: flattening.id, name: 'flatten', reason})}} />
+    {selectedPortfolioId ? <BooksCleanupDialog portfolioId={selectedPortfolioId} open={cleaning} onClose={() => setCleaning(false)} /> : null}
     <DeleteStrategyDialog open={Boolean(deleting)} strategyName={deleting?.name || ''} pending={deleteAction.isPending} onClose={() => setDeleting(null)} onConfirm={() => {if (deleting) deleteAction.mutate(deleting)}} />
   </div>
 }

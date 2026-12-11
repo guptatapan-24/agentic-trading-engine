@@ -14,7 +14,10 @@ export function useSelection() {
   const setSelectedPortfolio = usePreferencesStore((state) => state.setSelectedPortfolio)
 
   const sessions = sessionsQuery.data || []
-  const session = sessions.find((item) => item.id === selectedSessionId) || sessions[0] || null
+  // A saved choice wins. Without one, a Zerodha session (the one strategies trade on) before any other: the list is
+  // newest first, so a newer IBKR session used to take over after every reload (errorfixx.md F7).
+  const session = sessions.find((item) => item.id === selectedSessionId)
+    || (selectedSessionId && !sessionsQuery.isSuccess ? null : preferredSession(sessions))
   const sessionAccountsQuery = useQuery(queries.brokerSessionAccounts(session?.id))
   const legacyAccountsQuery = useQuery({...queries.accounts(), enabled: !session && !sessionsQuery.isLoading})
   const allPortfolios = portfoliosQuery.data || []
@@ -25,7 +28,13 @@ export function useSelection() {
   const allAccounts = session ? sessionAccountsQuery.data || [] : legacyAccountsQuery.data || []
   const accounts = session ? allAccounts.filter((account) => eligibleAccountIds.has(account.id)) : allAccounts
 
+  // Nothing saved is changed before the data it is checked against has arrived: while the queries load the lists
+  // are empty, and treating that as "the saved session/account/portfolio no longer exists" wiped the choice.
+  const settled = sessionsQuery.isSuccess && portfoliosQuery.isSuccess
+    && (session ? sessionAccountsQuery.isSuccess : legacyAccountsQuery.isSuccess)
+
   useEffect(() => {
+    if (!settled) return
     if (session && session.id !== selectedSessionId) setSelectedSession(session.id)
     if (!session && selectedSessionId) setSelectedSession(null)
     const nextAccount = accounts.find((item) => item.id === selectedAccountId) || accounts[0]
@@ -34,7 +43,7 @@ export function useSelection() {
     if ((!selectedPortfolioId || !eligible.some((portfolio) => portfolio.id === selectedPortfolioId))) {
       setSelectedPortfolio(eligible[0]?.id ?? null, nextAccount?.id ?? null)
     }
-  }, [accounts, portfolios, selectedAccountId, selectedPortfolioId, selectedSessionId, session, setSelectedAccount, setSelectedPortfolio, setSelectedSession])
+  }, [accounts, portfolios, selectedAccountId, selectedPortfolioId, selectedSessionId, session, settled, setSelectedAccount, setSelectedPortfolio, setSelectedSession])
 
   const account = accounts.find((item) => item.id === selectedAccountId) || accounts[0] || null
   const portfolio = portfolios.find((item) => item.id === selectedPortfolioId) || portfolios[0] || null
@@ -57,4 +66,11 @@ export function useSelection() {
     loading: sessionsQuery.isLoading || sessionAccountsQuery.isLoading || legacyAccountsQuery.isLoading || portfoliosQuery.isLoading,
     error: sessionsQuery.error || sessionAccountsQuery.error || legacyAccountsQuery.error || portfoliosQuery.error,
   }
+}
+
+function preferredSession<T extends {broker?: string; connected?: boolean}>(sessions: T[]): T | null {
+  return sessions.find((item) => item.broker === 'ZERODHA' && item.connected)
+    || sessions.find((item) => item.broker === 'ZERODHA')
+    || sessions[0]
+    || null
 }

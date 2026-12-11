@@ -248,4 +248,20 @@ describe('Zerodha pages', () => {
     expect(screen.getByRole('button', {name: /Reset account/})).toBeDisabled()
     expect(screen.queryByText('Broker not connected — log in with Zerodha')).not.toBeInTheDocument()
   })
+
+  test('a reload keeps the chosen Zerodha session although a newer IBKR session sorts first (errorfixx.md F7)', async () => {
+    sessions = [ibkrPaper, zerodhaPaper]
+    usePreferencesStore.setState({selectedSessionId: zerodhaPaper.id})
+    window.history.replaceState({}, '', '/broker-console')
+    render(<App />)
+    await screen.findByLabelText('FinFlock account metrics')
+    expect(usePreferencesStore.getState().selectedSessionId).toBe(zerodhaPaper.id)
+  })
+
+  test('with nothing chosen yet, the Zerodha session is preferred over a newer IBKR one', async () => {
+    sessions = [ibkrPaper, zerodhaPaper]
+    window.history.replaceState({}, '', '/broker-console')
+    render(<App />)
+    await waitFor(() => expect(usePreferencesStore.getState().selectedSessionId).toBe(zerodhaPaper.id))
+  })
 })
