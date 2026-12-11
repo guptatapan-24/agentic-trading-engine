@@ -19,7 +19,8 @@ PDF_TITLE = "Intelligence Report"
 FOOTER_NOTE = "Finflock intelligence layer - advisory only"
 # Helvetica (the built-in PDF font) covers Latin-1 only: map the few other characters we may print.
 _REPLACEMENTS = {"→": "->", "←": "<-", "—": "-", "–": "-", "≥": ">=", "≤": "<=", "≈": "~",
-                 "’": "'", "‘": "'", "“": '"', "”": '"', "•": "-", " ": " ", "−": "-"}
+                 "’": "'", "‘": "'", "“": '"', "”": '"', "•": "-", " ": " ", "−": "-", "₹": "Rs "}
+APPENDIX_TITLE = "Appendix: technical details"
 
 
 class ExportUnavailable(Exception):
@@ -107,13 +108,27 @@ def to_html(report, digest, frozen):
            "table{border-collapse:collapse;width:100%;font-size:12px;margin:8px 0}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left;vertical-align:top}"
            "th{background:#e8edf3}dl{margin:8px 0}dt{font-weight:bold;float:left;clear:left;width:240px}dd{margin:0 0 4px 250px}"
            ".foot{margin-top:32px;font-size:11px;color:#555;border-top:1px solid #bbb;padding-top:6px}"
+           ".card{border:1px solid #c9d3df;border-radius:6px;padding:4px 14px 10px;margin:14px 0;background:#fbfcfe}"
+           ".verdict .result{font-size:20px;font-weight:bold}.verdict blockquote{margin:6px 0;font-size:15px}.src{font-size:11px;color:#555}"
+           ".helped{color:#1b7a3a}.hurt{color:#b3261e}.neutral{color:#8a6d00}.strip{display:flex;flex-wrap:wrap;gap:8px}"
+           ".stat{border:1px solid #d5dbe3;border-radius:4px;padding:4px 8px;min-width:120px}.stat b{display:block;font-size:15px}"
+           ".positive{color:#1b7a3a}.negative{color:#b3261e}.warning{color:#8a6d00}h1.appendix{font-size:18px;margin-top:36px}"
            "@media print{body{margin:0}h2{page-break-after:avoid}table{page-break-inside:auto}tr{page-break-inside:avoid}}</style></head><body>",
            f"<h1>{_h(PDF_TITLE)}: {_h(report['title'])}</h1>"]
+    appendix = False
     for section in report["sections"]:
+        if section.get("importance") == "technical" and not appendix:
+            out.append(f"<h1 class=\"appendix\">{_h(APPENDIX_TITLE)}</h1>")
+            appendix = True
+        card = section.get("importance") == "primary"
+        if card:
+            out.append("<div class=\"card\">")
         out.append(f"<h2>{_h(section['title'])}</h2>")
         for block in section["blocks"]:
             kind = block["type"]
-            if kind == "kv":
+            if kind not in ("kv", "text", "list", "table"):
+                out.append(_html_block(block))
+            elif kind == "kv":
                 out.append("<dl>" + "".join(f"<dt>{_h(r['label'])}</dt><dd>{_h(r['value'])}</dd>" for r in block["rows"]) + "</dl>")
             elif kind == "text":
                 out.append(f"<p>{_h(block['text'])}</p>")
@@ -126,9 +141,70 @@ def to_html(report, digest, frozen):
                     head = "".join(f"<th>{_h(c)}</th>" for c in block["columns"])
                     body = "".join("<tr>" + "".join(f"<td>{_h(c)}</td>" for c in row) + "</tr>" for row in block["rows"])
                     out.append(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
+        if card:
+            out.append("</div>")
     out.append(f"<div class=\"foot\">{_h(FOOTER_NOTE)} | report version {_h(report.get('report_version'))} | content hash "
                f"{_h(digest)} | {'frozen at close' if frozen else 'LIVE VIEW, not frozen (the trade is still open)'}</div></body></html>")
     return "".join(out)
+
+
+def _svg_chart(block):
+    points = block.get("points") or []
+    if len(points) < 2:
+        return ""
+    width, height, pad = 900, 180, 6
+    values = [p["v"] for p in points]
+    lo, hi = min(values + [0.0]), max(values + [0.0])
+    span = (hi - lo) or 1.0
+    step = (width - 2 * pad) / (len(points) - 1)
+    y = lambda v: pad + (hi - v) / span * (height - 2 * pad)  # noqa: E731
+    line = " ".join(f"{pad + i * step:.1f},{y(v):.1f}" for i, v in enumerate(values))
+    zero = y(0.0)
+    return (f"<svg viewBox=\"0 0 {width} {height}\" width=\"100%\" role=\"img\" aria-label=\"P&amp;L path\">"
+            f"<line x1=\"0\" y1=\"{zero:.1f}\" x2=\"{width}\" y2=\"{zero:.1f}\" stroke=\"#bbb\" stroke-dasharray=\"4 3\"/>"
+            f"<polyline fill=\"none\" stroke=\"#1f3a5f\" stroke-width=\"1.5\" points=\"{line}\"/></svg>")
+
+
+def _html_block(block):
+    """HTML for the plain-English block types (verdict, reasons, steps, stat_strip, chart_series, news_impact, gate_checks)."""
+    from . import explain as ex
+    from .report import _fmt_value, block_lines
+
+    kind = block["type"]
+    if kind == "verdict":
+        result = block.get("result") or {}
+        value = result.get("value") or 0
+        tone = "positive" if value > 0 else "negative" if value < 0 else ""
+        source = "AI-written &middot; checked" if block.get("source") == "AI" else "Auto-summary"
+        return (f"<div class=\"verdict\"><span class=\"result {tone}\">"
+                f"{_h(ex.signed_money(result.get('value'), result.get('currency')))}{' so far' if block.get('so_far') else ''}</span> "
+                f"&middot; Verdict: <b>{_h(block.get('label'))}</b><div>{_h(block.get('subtitle'))}</div>"
+                + (f"<blockquote>{_h(block.get('headline'))}</blockquote>" if block.get("headline") else "")
+                + f"<div class=\"src\">{source}</div></div>")
+    if kind == "reasons":
+        rows = "".join(
+            f"<li class=\"{_h(i.get('direction'))}\">{_h(i.get('text'))}"
+            + (f" <span class=\"src\">({_h(ex.signed_money(i['impact'], i.get('currency')))}{', approximate' if i.get('confidence') == 'approx' else ''})</span>"
+               if i.get("impact") is not None and i.get("currency") else "") + "</li>" for i in block.get("items") or [])
+        return (f"<h3>{_h(block['title'])}</h3>" if block.get("title") else "") + f"<ul>{rows}</ul>"
+    if kind == "steps":
+        return (f"<h3>{_h(block['title'])}</h3>" if block.get("title") else "") + "<ol>" + "".join(f"<li>{_h(s)}</li>" for s in block.get("items") or []) + "</ol>"
+    if kind == "stat_strip":
+        return "<div class=\"strip\">" + "".join(
+            f"<div class=\"stat\"><span>{_h(i['label'])}</span><b class=\"{_h(i.get('tone'))}\">{_h(_fmt_value(i))}</b>"
+            + (f"<span class=\"src\">{_h(i['hint'])}</span>" if i.get("hint") else "") + "</div>" for i in block.get("items") or []) + "</div>"
+    if kind == "chart_series":
+        return _svg_chart(block) + "".join(f"<p class=\"src\">{_h(line.lstrip('- '))}</p>" for line in block_lines(block))
+    return "<ul>" + "".join(f"<li>{_h(line.lstrip('- '))}</li>" for line in block_lines(block)) + "</ul>"
+
+
+def _plain_line(line):
+    line = line.replace("**", "")
+    if line.startswith("> "):
+        line = line[2:]
+    if line.startswith("_") and line.endswith("_"):
+        line = line[1:-1]
+    return line
 
 
 # ---- PDF ----------------------------------------------------------------------------------------------
@@ -166,11 +242,20 @@ def to_pdf(report, digest, frozen):
     story = [para(title, h1),
              para(f"Report version {report.get('report_version')} | {'frozen at close' if frozen else 'LIVE VIEW - the trade is still open, not frozen'}"
                   f" | content hash {digest[:16]}", small), Spacer(1, 4)]
+    h1b = ParagraphStyle("h1b", parent=h1, fontSize=14, leading=18, spaceBefore=12)
+    appendix = False
     for section in report["sections"]:
+        if section.get("importance") == "technical" and not appendix:
+            story.append(para(APPENDIX_TITLE, h1b))
+            appendix = True
         pieces = [para(section["title"], h2)]
         for block in section["blocks"]:
             kind = block["type"]
-            if kind == "kv" and block["rows"]:
+            if kind not in ("kv", "text", "list", "table"):
+                from .report import block_lines
+
+                pieces += [para(_plain_line(line)) for line in block_lines(block)]
+            elif kind == "kv" and block["rows"]:
                 data = [[para(r["label"], key), para(r["value"])] for r in block["rows"]]
                 tbl = Table(data, colWidths=[width * 0.34, width * 0.66])
                 tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor("#cccccc")),

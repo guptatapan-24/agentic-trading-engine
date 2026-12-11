@@ -53,7 +53,10 @@ def review_row(review, detail=False):
         "is_fallback": review.is_fallback, "prompt_version": review.prompt_version, "model": review.model,
         "sample_n": review.sample_n, "created_at": review.created_at,
         "net_pnl_at_review": None if review.net_pnl_at_review is None else str(review.net_pnl_at_review),
+        "explain": getattr(review, "explain", None) or {},
     }
+    if review.scope != "TRADE":
+        row["plain_bullets"] = list((row["explain"] or {}).get("plain_bullets") or [])
     if detail:
         row.update({
             "strengths": review.strengths, "open_questions": review.open_questions,

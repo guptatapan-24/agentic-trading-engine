@@ -246,6 +246,8 @@ class TradeReview(models.Model):
     evidence_hash = models.CharField(max_length=64, blank=True)
     net_pnl_at_review = models.DecimalField(max_digits=24, decimal_places=8, null=True, blank=True)
     sample_n = models.PositiveIntegerField(default=0)  # closed episodes of this instance and currency
+    # Readability redesign: plain-English explanation block (prompt trade_review v4 or the template fallback)
+    explain = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -776,6 +778,17 @@ class ContextItem(models.Model):
     story_key = models.CharField(max_length=40, blank=True, db_index=True)  # near-duplicate headlines share one key
     attrs = models.JSONField(default=dict)  # estimate / previous / sentiment / publisher ...
     raw_hash = models.CharField(max_length=64)
+    # Readability redesign (Stream A): relevance tag for NIFTY / Indian markets and the measured market reaction.
+    # `relevance_source` is AI (model classification) or RULE (deterministic fallback from context/tags.py).
+    relevance = models.CharField(max_length=16, null=True, blank=True)  # NIFTY_DIRECT INDIA_MARKET SECTOR GLOBAL_RISK NOT_RELEVANT
+    topic = models.CharField(max_length=16, null=True, blank=True)  # RBI INFLATION RATES FII_FLOWS OIL GEOPOLITICS COMPANY IPO OTHER
+    expected_effect = models.CharField(max_length=12, null=True, blank=True)  # UP DOWN VOLATILITY UNCLEAR
+    relevance_source = models.CharField(max_length=8, blank=True)  # AI | RULE | "" (not classified yet)
+    classified_at = models.DateTimeField(null=True, blank=True)
+    classifier_model = models.CharField(max_length=96, blank=True)
+    # The contract calls this `impact`, but `impact` already holds the calendar impact (low/medium/high), so the
+    # market-reaction JSON lives in `impact_json` (see REDESIGN_CONTRACTS.md section 2).
+    impact_json = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = "intel_context_item"

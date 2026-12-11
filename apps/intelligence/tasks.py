@@ -99,10 +99,21 @@ def poll_context():
     try:
         from .context import poller
 
-        return poller.run()
+        summary = poller.run()
     except Exception:
         logger.exception("intelligence: poll_context failed")
         return {"error": True}
+    # Readability redesign: tag new items for relevance after ingest, in this same worker tick (no beat entry of its own).
+    # Lowest LLM priority (R22); falls back to the rule tag; never raises.
+    if isinstance(summary, dict) and summary.get("skipped") != "disabled":
+        try:
+            from .context.relevance import classify_pending
+
+            summary["relevance"] = classify_pending()
+        except Exception:
+            logger.exception("intelligence: relevance tagging failed")
+            summary["relevance"] = {"error": "unexpected"}
+    return summary
 
 
 @shared_task(name="apps.intelligence.tasks.build_daily_briefs")

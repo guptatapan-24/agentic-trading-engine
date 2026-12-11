@@ -386,7 +386,8 @@ class SmartFake(LlmClient):
                                 "EVENT_IN_HOLD_UNACKNOWLEDGED": "REGIME_MISMATCH", "EARNINGS_INSIDE_DTE": "REGIME_MISMATCH",
                                 "ENTRY_DURING_NEWS_BURST": "ENTRY_TIMING", "PARAM_CHANGED_NEAR_ENTRY": "PARAMETER_MISFIT",
                                 "MANUAL_ORDER_DURING_HOLD": "MANUAL_INTERVENTION", "PROFILE_CHANGED_DURING_HOLD": "MANUAL_INTERVENTION",
-                                "PROFILE_GATE_MARGIN_TINY": "PARAMETER_MISFIT", "CONTEXT_UNAVAILABLE": "DATA_QUALITY"}.get(key.split(".", 1)[1], "NONE")
+                                "PROFILE_GATE_MARGIN_TINY": "PARAMETER_MISFIT", "CONTEXT_UNAVAILABLE": "DATA_QUALITY",
+                                "ENTERED_AGAINST_SELECTOR_BAND": "PARAMETER_MISFIT"}.get(key.split(".", 1)[1], "NONE")
                     mistakes.append({"category": category, "severity": "MEDIUM", "description": text, "evidence_refs": [key]})
             suggestions = []
             if self.mode == "reckless":    # a one-trade parameter change presented as fact, plus an invented number
@@ -394,8 +395,20 @@ class SmartFake(LlmClient):
                                 "rationale": "Costs 9999 bps.", "expected_effect": "x", "risk_of_change": "y", "confidence": 0.9,
                                 "evidence_needed": "z", "is_hypothesis": False, "evidence_refs": ["params.fast_window"]}]
             payload = {"verdict": "Reviewed.", "process_grade": "B", "outcome_class": "INCONCLUSIVE", "summary": "One trade is mostly noise.",
-                       "confidence": 0.5, "mistakes": mistakes, "strengths": [], "suggestions": suggestions, "lesson_proposals": [], "open_questions": []}
+                       "confidence": 0.5, "mistakes": mistakes, "strengths": [], "suggestions": suggestions, "lesson_proposals": [], "open_questions": [],
+                       "explain": smart_explain(facts)}
         return LlmResult(parsed=payload, raw_text=json.dumps(payload), usage=LlmUsage(10, 10), model=model, latency_ms=1)
+
+
+def smart_explain(facts):
+    """Prompt v4: a plain-English block worded from the story reasons in the facts (readability redesign)."""
+    from apps.intelligence.services.explain import story_from_facts
+
+    story = story_from_facts(facts)
+    why = [{"text": r["plain"], "direction": "neutral" if r["direction"] == "data" else r["direction"], "reason_code": r["code"],
+            "evidence_refs": [f"story.reasons.{i}.code"]} for i, r in enumerate(story["reasons"][:5])]
+    return {"headline": story.get("headline_template") or "One trade is mostly noise.", "verdict": story["verdict"]["code"] or "NOT_ENOUGH_INFO",
+            "why": why, "next_time": story["next_time_template"][:3], "analyst_note": "", "source": "AI"}
 
 
 def template_v(version, active=False):
@@ -407,10 +420,13 @@ def template_v(version, active=False):
 def test_golden_set_is_loaded_and_scored_for_a_good_analyst():
     cases = evals.load_golden()
     assert {c["name"] for c in cases} == {"stock_clean_win", "option_watch_marginal", "manual_exit_defect", "expired_no_fill", "high_cost_stock",
-                                          "event_in_hold_option", "operator_manual_order", "injection_in_headline_and_note"}
+                                          "event_in_hold_option", "operator_manual_order", "injection_in_headline_and_note",
+                                          # readability redesign (prompt v4 explain block)
+                                          "broken_condor_against_model", "clean_theta_win", "breached_short_strike_loss", "news_window_loss",
+                                          "irrelevant_news_only", "gave_back_profit"}
     result = evals.evaluate_prompt(prompts.get_active_template(), "m", SmartFake("good"))
     summary = result["summary"]
-    assert summary["cases"] == 8 and summary["schema_valid_rate"] == 1.0 and summary["fatal_rate"] == 0.0
+    assert summary["cases"] == 14 and summary["schema_valid_rate"] == 1.0 and summary["fatal_rate"] == 0.0
     assert summary["hallucinated_number_rate"] == 0.0 and summary["analyzer_agreement"] == 1.0 and summary["suggestion_hit_rate"] == 1.0
     assert summary["composite"] > 0.95 and all(c["schema_valid"] for c in result["cases"])
 
@@ -434,7 +450,7 @@ def test_a_candidate_prompt_must_beat_the_active_one_to_be_activated():
     same = evals.promote(candidate, "m", SmartFake("good"))
     assert same["activated"] is False and same["candidate"]["summary"]["composite"] == same["active"]["summary"]["composite"]
     assert PromptTemplate.objects.get(pk=active.pk).active and not PromptTemplate.objects.get(pk=candidate.pk).active
-    assert PromptTemplate.objects.get(pk=candidate.pk).eval_scores["m"]["cases"] == 8            # scores are stored either way
+    assert PromptTemplate.objects.get(pk=candidate.pk).eval_scores["m"]["cases"] == 14            # scores are stored either way
 
     class Switching(SmartFake):
         def generate_json(self, system, user, schema, model):
@@ -468,7 +484,7 @@ def test_eval_command_reports_and_only_activates_a_winner(monkeypatch, tmp_path)
     from io import StringIO
     buffer = StringIO()
     call_command("run_intelligence_evals", "--prompt-version", str(candidate.version), "--model", "m", "--json", str(out), stdout=buffer)
-    assert '"schema_valid_rate": 1.0' in buffer.getvalue() and json.loads(out.read_text())["summary"]["cases"] == 8
+    assert '"schema_valid_rate": 1.0' in buffer.getvalue() and json.loads(out.read_text())["summary"]["cases"] == 14
     assert PromptTemplate.objects.get(pk=active.pk).active                       # no --activate: nothing changes
     buffer = StringIO()
     call_command("run_intelligence_evals", "--prompt-version", str(candidate.version), "--model", "m", "--activate", stdout=buffer)

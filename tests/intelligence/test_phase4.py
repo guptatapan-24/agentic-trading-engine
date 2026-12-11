@@ -387,7 +387,9 @@ def test_commentary_is_gated_grounded_idempotent_and_throttled(settings, monkeyp
     assert again.status_code == 200 and len(fake.calls) == 1
     assert LlmRunLog.objects.filter(scope="LIVE_COMMENTARY").count() == 1
     settings.INTELLIGENCE_REVIEWS_ENABLED = False
-    assert _post(client, path, "c3").json()["error"]["code"] == "REVIEWS_DISABLED"
+    # readability redesign: with the model off the button still answers, with the code-written explanation
+    off = _post(client, path, "c3").json()["data"]
+    assert off["commentary"] is None and off["source"] == "TEMPLATE" and off["explain"]["source"] == "TEMPLATE"
 
 
 def test_commentary_with_an_invented_number_is_discarded(monkeypatch):
@@ -397,7 +399,10 @@ def test_commentary_with_an_invented_number_is_discarded(monkeypatch):
     bad = FakeLLMClient("valid", {"commentary": "Mark P&L is 424242 right now.", "watch_items": []})
     monkeypatch.setattr("apps.intelligence.services.commentary.get_client", lambda: bad)
     response = _post(staff_client(), f"/api/v1/intelligence/episodes/{episode.pk}/live-commentary/", "k")
-    assert response.status_code == 422 and response.json()["error"]["code"] == "COMMENTARY_REJECTED"
+    # readability redesign: the invented commentary is discarded and the TEMPLATE explanation is returned instead
+    data = response.json()["data"]
+    assert response.status_code == 200 and data["commentary"] is None and data["explain"]["source"] == "TEMPLATE"
+    assert "424242" not in json.dumps(data) and "discarded" in data["fallback_reason"]
     assert LlmRunLog.objects.get(scope="LIVE_COMMENTARY").status == "GROUNDING_FAILED"
 
 
@@ -438,7 +443,9 @@ def test_report_for_the_nifty_condor_has_every_section_and_renders_markdown():
         strengths=[], suggestions=[], summary="The trade made 829 INR net.")))
     data = report.build_report(TradeEpisode.objects.get())
     ids = [s["id"] for s in data["sections"]]
-    assert ids == ["header", "selection", "parameters", "inputs", "context", "timeline", "predicted-vs-actual", "why", "mistakes", "suggestions", "playbook", "learned", "provenance"]
+    # report v3 (readability redesign, contract section 4): plain summary first, review sections, then technical
+    assert ids == ["summary", "numbers", "news", "why", "predicted-vs-actual", "mistakes", "suggestions", "playbook", "learned",
+                   "entry_checks", "legs", "timeline", "context", "inputs", "selection", "metrics", "provenance"]
     md = report.to_markdown(data)
     assert "# NIFTY net credit trade report" in md and "RPS vs threshold: margin +1" in md and "TQS vs threshold: margin +3" in md
     assert "WATCH" in md and "Probability of profit" in md and "calibration needs many trades" in md
@@ -469,7 +476,7 @@ def test_report_for_an_aapl_stock_trade_lists_suggestions_with_decision_links():
     assert "/suggestions/" in row[7] and "accept" in row[7]
     markdown = client.get(f"/api/v1/intelligence/episodes/{episode.pk}/report/?format=markdown")
     assert markdown.status_code == 200 and markdown["Content-Type"].startswith("text/markdown")
-    assert "## Parameters used" in markdown.content.decode() and "| fast_window | 20 |" in markdown.content.decode()
+    assert "## Entry checks and settings used" in markdown.content.decode() and "| fast_window | 20 |" in markdown.content.decode()
     assert client.get(f"/api/v1/intelligence/episodes/{episode.pk}/report/?format=xml").status_code == 400
     assert client.get("/api/v1/intelligence/episodes/99999/report/").status_code == 404
 

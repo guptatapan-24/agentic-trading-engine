@@ -44,7 +44,8 @@ def allowed_numbers(facts):
     for key, value in facts.items():
         if (isinstance(value, bool) or value is None or key == "run_config.intent_note"
                 or (key.startswith("operator.") and key.endswith(".note"))
-                or (key.startswith("context.") and key.endswith((".title", ".reason")))):
+                or (key.startswith("context.") and key.endswith((".title", ".reason")))
+                or (key.startswith(("news.", "story.news.")) and key.endswith(".title"))):
             continue  # operator free text must never make a number "allowed"
         if isinstance(value, (int, float)):
             add(float(value))
@@ -178,3 +179,123 @@ def validate_review(parsed, facts, instance, plugin, defect_exists, sample_n):
             continue
         clean["suggestions"].append(normalized)
     return clean, rejected, fatal
+
+
+# ---- plain-English explanation (prompt v4, contract §3) -------------------------------------------------
+# Internal fact-key prefixes must never appear in operator-facing text.
+BANNED_KEY = re.compile(r"(?<![A-Za-z0-9_])(?:opt|margin|exec|outcome|ctx|story|metrics|analyzer|params|news|session)\.[a-z_]")
+# Causal wording; rejected when the sentence is about news or an event (R19: news is exposure, not proof of cause).
+CAUSAL = re.compile(r"\b(?:caused|causes|cause|causing|because of|due to|led to|leads to|triggered|triggers|drove|drives|driven by|"
+                    r"resulted in|on the back of|thanks to|sparked|prompted)\b", re.IGNORECASE)
+NEWS_WORDS = re.compile(r"\b(?:news|headlines?|announcements?|announced|RBI|Fed|auction|policy|events?|releases?|budget|"
+                        r"inflation|CPI|GDP|rate decision|statement|report(?:ed)?|story|stories)\b", re.IGNORECASE)
+HEADLINE_MAX_WORDS = 25
+WHY_MAX_WORDS = 25
+NEXT_TIME_MAX_WORDS = 20
+
+
+def has_internal_key(text):
+    return bool(BANNED_KEY.search(str(text or "")))
+
+
+def causal_about_news(text, reason_code=None):
+    from .explain import NEWS_CODES
+
+    text = str(text or "")
+    if not CAUSAL.search(text):
+        return False
+    return reason_code in NEWS_CODES or bool(NEWS_WORDS.search(text))
+
+
+def text_problems(text, allowed, *, max_words=None, reason_code=None):
+    """Problems with one operator-facing sentence: invented numbers, internal keys, causal news wording, length."""
+    from .explain import words
+
+    problems = []
+    if not str(text or "").strip():
+        return ["empty text"]
+    bad = bad_numbers(text, allowed)
+    if bad:
+        problems.append(f"quotes numbers not in the evidence: {sorted(set(bad))[:3]}")
+    if has_internal_key(text):
+        problems.append("contains an internal key name")
+    if causal_about_news(text, reason_code):
+        problems.append("says news caused something (use during/after)")
+    if max_words and words(text) > max_words:
+        problems.append(f"longer than {max_words} words")
+    return problems
+
+
+def validate_explain(explain, facts, story, *, expect=True):
+    """Return (clean or None, rejected, headline_errors).
+
+    `why` items are checked one by one and dropped individually: `reason_code` must be one of the story's reasons,
+    `direction` must equal that reason's direction (a `data` reason is written as neutral), the text must quote only
+    numbers in the facts, name no internal key, not claim that news caused anything, and stay short. A problem in the
+    headline (or a missing block when one was expected) is returned in `headline_errors`: the caller repairs once and
+    then uses the TEMPLATE explanation. The verdict is the story's own (code computes, the model only words it)."""
+    from .explain import EXPLAIN_WHY_MAX, NEXT_TIME_MAX, VERDICTS, story_reasons
+
+    if not isinstance(explain, dict):
+        return None, [], (["explain block missing"] if expect else [])
+    allowed = allowed_numbers(facts)
+    rejected, headline_errors = [], []
+    headline = explain.get("headline")
+    problems = text_problems(headline, allowed, max_words=HEADLINE_MAX_WORDS)
+    if problems:
+        headline_errors.append("explain.headline " + "; ".join(problems))
+    reasons = story_reasons(story)
+    by_code = {}
+    for index, reason in enumerate(reasons):
+        by_code.setdefault(reason["code"], (index, reason))
+    why, seen = [], set()
+    for index, item in enumerate(explain.get("why") or []):
+        if not isinstance(item, dict):
+            rejected.append({"item": f"explain.why[{index}]", "reasons": ["not an object"]})
+            continue
+        code = item.get("reason_code")
+        reasons_bad = []
+        if code not in by_code:
+            reasons_bad.append(f"reason_code {code!r} is not one of the story's reasons")
+        else:
+            expected = by_code[code][1].get("direction")
+            expected = "neutral" if expected == "data" else expected
+            if item.get("direction") != expected:
+                reasons_bad.append(f"direction {item.get('direction')!r} does not match the story ({expected})")
+        if code in seen:
+            reasons_bad.append("duplicate reason_code")
+        reasons_bad += text_problems(item.get("text"), allowed, max_words=WHY_MAX_WORDS, reason_code=code)
+        if reasons_bad:
+            refs_given = [r for r in (item.get("evidence_refs") or []) if isinstance(r, str)]
+            rejected.append({"item": f"explain.why[{index}]", "reasons": reasons_bad,
+                             "invalid_refs": [r for r in refs_given if r not in facts]})
+            continue
+        seen.add(code)
+        refs, _bad = _valid_refs(item.get("evidence_refs"), facts)
+        own = f"story.reasons.{by_code[code][0]}.code"
+        if own not in refs:
+            refs.append(own)
+        why.append({"text": str(item["text"]).strip(), "direction": item["direction"], "reason_code": code, "evidence_refs": refs})
+        if len(why) >= EXPLAIN_WHY_MAX:
+            break
+    next_time = []
+    for index, line in enumerate(explain.get("next_time") or []):
+        problems = text_problems(line, allowed, max_words=NEXT_TIME_MAX_WORDS)
+        if problems:
+            rejected.append({"item": f"explain.next_time[{index}]", "reasons": problems})
+            continue
+        next_time.append(str(line).strip())
+        if len(next_time) >= NEXT_TIME_MAX:
+            break
+    note = str(explain.get("analyst_note") or "").strip()
+    if note:
+        problems = text_problems(note, allowed)
+        if problems:
+            rejected.append({"item": "explain.analyst_note", "reasons": problems})
+            note = ""
+    story_verdict = ((story or {}).get("verdict") or {}).get("code")
+    verdict = story_verdict if story_verdict in VERDICTS else explain.get("verdict") if explain.get("verdict") in VERDICTS else "NOT_ENOUGH_INFO"
+    if headline_errors:
+        return None, rejected, headline_errors
+    return {"headline": str(headline).strip(), "verdict": verdict, "why": why, "next_time": next_time,
+            "analyst_note": note, "source": "AI"}, rejected, []

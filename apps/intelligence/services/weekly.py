@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 NAME = "weekly_review"
 VERSION = 1
 SCOPE_LOG = "WEEKLY_REVIEW"
+PLAIN_MAX_EPISODES = 60  # stories built per weekly run (bounded work)
+PLAIN_MAX_BULLETS = 6
 
 SYSTEM = (
     "You are a cautious research analyst reviewing the AGGREGATED record of ONE automated trading strategy for a human "
@@ -64,7 +66,69 @@ def get_template():
     return PromptTemplate.objects.filter(name=NAME, active=True).order_by("-version").first()
 
 
-def build_facts(strategy_key, now=None, days=7):
+def reason_totals(strategy_key, now=None, days=7, episodes=None):
+    """Reason-code totals over the strategy's trades closed in the window, per currency (R5: never summed across
+    currencies). Returns {currency: {"n": trades, "losses": n, "wins": n, "codes": {CODE: {"trades", "losses_with",
+    "wins_with", "total_impact", "min_impact", "max_impact"}}}}. Deterministic; reads stored rows only."""
+    from .explain import safe_story, story_reasons
+
+    now = now or timezone.now()
+    if episodes is None:
+        episodes = list(TradeEpisode.objects.filter(strategy_key=strategy_key, status__in=["CLOSED", "EXPIRED"],
+                                                    closed_at__gte=now - timedelta(days=days)).order_by("-closed_at")[:PLAIN_MAX_EPISODES])
+    out = {}
+    for episode in episodes:
+        bucket = out.setdefault(episode.currency, {"n": 0, "losses": 0, "wins": 0, "codes": {}})
+        bucket["n"] += 1
+        lost = episode.net_pnl < 0
+        bucket["losses" if lost else "wins"] += 1
+        story = safe_story(episode)
+        seen = set()
+        for reason in story_reasons(story):
+            code = reason["code"]
+            if code in seen:
+                continue
+            seen.add(code)
+            entry = bucket["codes"].setdefault(code, {"trades": 0, "losses_with": 0, "wins_with": 0, "total_impact": 0.0,
+                                                       "min_impact": None, "max_impact": None, "with_impact": 0})
+            entry["trades"] += 1
+            entry["losses_with" if lost else "wins_with"] += 1
+            impact = reason.get("impact")
+            if isinstance(impact, (int, float)) and reason.get("currency", episode.currency) == episode.currency:
+                entry["with_impact"] += 1
+                entry["total_impact"] = round(entry["total_impact"] + float(impact), 2)
+                entry["min_impact"] = float(impact) if entry["min_impact"] is None else min(entry["min_impact"], float(impact))
+                entry["max_impact"] = float(impact) if entry["max_impact"] is None else max(entry["max_impact"], float(impact))
+    return out
+
+
+def plain_bullets(totals):
+    """Plain sentences from reason totals, with n and the range, e.g. "7 of 12 losing trades had a missing leg
+    (incomplete structure) (-₹4,200.00 in total; per trade -₹900.00 to -₹200.00)". Most frequent first."""
+    from .explain import REASON_PHRASES, money
+
+    bullets = []
+    for currency, bucket in sorted(totals.items()):
+        ranked = []
+        for code, entry in bucket["codes"].items():
+            group, count, base = ("losing", entry["losses_with"], bucket["losses"]) if entry["losses_with"] else ("winning", entry["wins_with"], bucket["wins"])
+            if not count:
+                continue
+            money_part = ""
+            if entry["with_impact"]:
+                money_part = f" ({money(entry['total_impact'], currency)} in total"
+                if entry["with_impact"] > 1:
+                    money_part += f"; per trade {money(entry['min_impact'], currency)} to {money(entry['max_impact'], currency)}"
+                money_part += f", n = {entry['with_impact']})"
+            text_ = f"{count} of {base} {group} {currency} trade{'s' if base != 1 else ''} {REASON_PHRASES.get(code, code.replace('_', ' ').lower())}{money_part}."
+            ranked.append(((0 if group == "losing" else 1, -count, code), text_))
+        bullets += [t for _, t in sorted(ranked)]
+        if bucket["n"] < 5:
+            bullets.append(f"Only {bucket['n']} {currency} trade(s) in this window: these counts are a hint, not evidence.")
+    return bullets[:PLAIN_MAX_BULLETS + len(totals)]
+
+
+def build_facts(strategy_key, now=None, days=7, plain=None):
     now = now or timezone.now()
     since = now - timedelta(days=days)
     facts = {"strategy.key": sanitize_text(strategy_key, 64), "window.days": days}
@@ -98,6 +162,16 @@ def build_facts(strategy_key, now=None, days=7):
     flatten(dict(flags), "flags_window", facts)
     outcomes = Counter(SuggestionOutcome.objects.filter(suggestion__strategy_key=strategy_key).values_list("result", flat=True))
     flatten(dict(outcomes), "suggestion_outcomes", facts)
+    if plain is not None:  # the plain reason totals and their sentences (readability redesign), cited like any fact
+        totals, bullets = plain
+        for currency, bucket in totals.items():
+            base = f"reasons.{currency}"
+            facts.update({f"{base}.n": bucket["n"], f"{base}.losses": bucket["losses"], f"{base}.wins": bucket["wins"]})
+            for code, entry in sorted(bucket["codes"].items()):
+                for field in ("trades", "losses_with", "wins_with", "total_impact", "min_impact", "max_impact"):
+                    facts[f"{base}.{code}.{field}"] = entry[field]
+        for index, line in enumerate(bullets):
+            facts[f"plain_bullets[{index}]"] = line
     calib = CalibrationStat.objects.filter(metric="POP", bin="ALL", strategy_key=strategy_key).first()
     if calib is not None:
         facts.update({"calibration.n": calib.n, "calibration.predicted": calib.predicted_mean,
@@ -110,14 +184,16 @@ def _digest(facts):
 
 
 def _persist(strategy_key, template, model, facts, *, verdict, summary, confidence, findings, hypotheses, questions,
-             rejected, log, is_fallback, scope="WEEKLY"):
+             rejected, log, is_fallback, scope="WEEKLY", bullets=None):
     n = int(facts.get("history.n_closed_trades", 0))
+    explain = {"plain_bullets": list(bullets or []), "source": "TEMPLATE"}
     return TradeReview.objects.create(
         scope=scope, episode=None, strategy_key=strategy_key, instance_id=0, instance_name="", instrument_symbol="",
         currency="MULTI", execution_mode="", verdict=verdict[:400], process_grade="", outcome_class="INCONCLUSIVE",
         summary=summary, confidence=confidence, is_fallback=is_fallback, strengths=findings, open_questions=questions,
         lesson_proposals=hypotheses, rejected_items=rejected, llm_run=log,
-        prompt_version=f"{template.name}:v{template.version}", model=model, evidence_hash=_digest(facts), sample_n=n)
+        prompt_version=f"{template.name}:v{template.version}", model=model, evidence_hash=_digest(facts), sample_n=n,
+        explain=explain)
 
 
 def weekly_review(strategy_key, *, client=None, now=None, scope="WEEKLY"):
@@ -125,7 +201,13 @@ def weekly_review(strategy_key, *, client=None, now=None, scope="WEEKLY"):
     data are insufficient, and falls back to a deterministic summary on any model problem."""
     template = get_template()
     model = conf.model_for("deep") or conf.model_for("review")
-    facts = build_facts(strategy_key, now=now)
+    try:
+        totals = reason_totals(strategy_key, now=now)
+        bullets = plain_bullets(totals)
+    except Exception:
+        logger.exception("intelligence: weekly plain bullets failed for %s", strategy_key)
+        totals, bullets = {}, []
+    facts = build_facts(strategy_key, now=now, plain=(totals, bullets))
     digest = _digest(facts)
     prompt_version = f"{template.name}:v{template.version}"
     existing = TradeReview.objects.filter(scope=scope, strategy_key=strategy_key, evidence_hash=digest,
@@ -145,7 +227,7 @@ def weekly_review(strategy_key, *, client=None, now=None, scope="WEEKLY"):
                 existing.delete()
             return _persist(strategy_key, template, model, facts, verdict="Insufficient data" if insufficient else "Deterministic summary only",
                             summary=summary, confidence=None, findings=[], hypotheses=[], questions=[],
-                            rejected=rejected or [], log=log, is_fallback=not insufficient, scope=scope)
+                            rejected=rejected or [], log=log, is_fallback=not insufficient, scope=scope, bullets=bullets)
         except IntegrityError:
             return TradeReview.objects.filter(scope=scope, strategy_key=strategy_key, evidence_hash=digest,
                                               prompt_version=prompt_version, model=model).first()
@@ -195,7 +277,8 @@ def weekly_review(strategy_key, *, client=None, now=None, scope="WEEKLY"):
     try:
         return _persist(strategy_key, template, model, facts, verdict="Insufficient data" if insufficient else "Aggregated review",
                         summary=parsed["summary"], confidence=confidence, findings=findings, hypotheses=hypotheses,
-                        questions=list(parsed.get("open_questions") or []), rejected=rejected, log=log, is_fallback=False, scope=scope)
+                        questions=list(parsed.get("open_questions") or []), rejected=rejected, log=log, is_fallback=False, scope=scope,
+                        bullets=bullets)
     except IntegrityError:
         return TradeReview.objects.filter(scope=scope, strategy_key=strategy_key, evidence_hash=digest,
                                           prompt_version=prompt_version, model=model).first()

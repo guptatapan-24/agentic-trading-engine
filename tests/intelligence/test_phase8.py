@@ -281,11 +281,11 @@ def test_report_has_selection_and_inputs_sections_and_markdown_shows_them():
     strat, episode = closed_aapl_episode(key="rp")
     report = report_service.build_report(TradeEpisode.objects.get(pk=episode.pk))
     ids = [s["id"] for s in report["sections"]]
-    assert ids.index("selection") < ids.index("parameters") < ids.index("inputs")
+    assert ids.index("entry_checks") < ids.index("inputs") < ids.index("selection")  # report v3 order (contract section 4)
     selection = next(s for s in report["sections"] if s["id"] == "selection")
     rows = {r["label"]: r["value"] for r in selection["blocks"][0]["rows"]}
     assert rows["Ticker"] == "AAPL" and rows["Timeframe (duration)"] == "1d" and rows["Risk profile"].startswith("none")
-    assert report["report_version"] == "2" and report["provenance"]["evidence_hash"]
+    assert report["report_version"] == "3" and report["provenance"]["evidence_hash"]
     md = report_service.to_markdown(report)
     assert "## What you selected" in md and "## Your inputs around this trade" in md
 

@@ -13,7 +13,7 @@ from .models import EpisodeLiveSnapshot, LiveAlert, LlmRunLog, TradeEpisode
 from .services import commentary as commentary_service
 from .services import report as report_service
 from .services import report_export
-from .views import _episode_row
+from .views import _episode_row, open_story
 
 MAX_LIMIT = 200
 HISTORY_POINTS = 120
@@ -58,7 +58,20 @@ def episode_live(request, episode_id):
         "series": [{"t": s.observed_at, "mark_pnl": None if s.mark_pnl is None else str(s.mark_pnl)} for s in reversed(snapshots)],
         "alerts": [_alert_row(a) for a in alerts], "notes": [LIVE_NOTE],
         "is_open": episode.status == TradeEpisode.Status.OPEN,
+        "story_now": _story_now(episode),
     })
+
+
+def _story_now(episode):
+    """{headline, reasons[:3], verdict} from the code-written story (cached 60 s); None when there is no story."""
+    try:
+        story = open_story(episode)
+        if not story.get("available"):
+            return None
+        return {"headline": story.get("headline_template"), "reasons": (story.get("reasons") or [])[:3],
+                "verdict": story.get("verdict"), "as_of": story.get("as_of"), "source": "TEMPLATE"}
+    except Exception:
+        return None
 
 
 @staff_required

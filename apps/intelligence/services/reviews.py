@@ -16,6 +16,7 @@ from apps.intelligence.models import (
 )
 
 from . import facts as facts_module
+from . import explain as explain_module
 from . import grounding, prompts
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def _fallback_summary(episode, reason):
             "only the rule-based findings below are shown, and no suggestions were generated.")
 
 
-def _persist(episode, instance, template, model, log, clean, findings, rejected, *, is_fallback, sample_n, snapshot):
+def _persist(episode, instance, template, model, log, clean, findings, rejected, *, is_fallback, sample_n, snapshot, explain=None):
     confidence = None
     if clean and clean.get("confidence") is not None:
         confidence = Decimal(str(min(1.0, max(0.0, float(clean["confidence"]))))).quantize(Decimal("0.0001"))
@@ -84,7 +85,8 @@ def _persist(episode, instance, template, model, log, clean, findings, rejected,
             strengths=(clean or {}).get("strengths", []), open_questions=(clean or {}).get("open_questions", []),
             lesson_proposals=(clean or {}).get("lesson_proposals", []), rejected_items=rejected,
             llm_run=log, prompt_version=f"{template.name}:v{template.version}", model=model,
-            evidence_hash=snapshot.evidence_hash, net_pnl_at_review=episode.net_pnl, sample_n=sample_n)
+            evidence_hash=snapshot.evidence_hash, net_pnl_at_review=episode.net_pnl, sample_n=sample_n,
+            explain=explain or {})
         for finding in findings:
             MistakeFinding.objects.create(
                 review=review, category=finding.category, severity=finding.severity, description=finding.description,
@@ -143,7 +145,10 @@ def review_episode(episode_id, *, client=None):
             return existing
         existing.delete()
     instance = StrategyInstance.objects.filter(pk=episode.instance_id).select_related("definition").first()
-    facts, findings, _trimmed = facts_module.build_facts(episode, conf.max_input_tokens())
+    story = explain_module.safe_story(episode)
+    template_explain = explain_module.template_explain(story)
+    expect_explain = prompts.expects_explain(template)
+    facts, findings, _trimmed = facts_module.build_facts(episode, conf.max_input_tokens(), story=story)
     sample_n = int(facts.get("sample.n_closed_same_instance_currency") or 0)
     defect_exists = any(f.is_defect for f in findings)
 
@@ -154,7 +159,7 @@ def review_episode(episode_id, *, client=None):
                 episode, instance, template, model, log,
                 {"verdict": "Deterministic review only (language model unavailable)",
                  "summary": _fallback_summary(episode, reason), "mistakes": [], "suggestions": []},
-                findings, rejected or [], is_fallback=True, sample_n=sample_n, snapshot=snapshot)
+                findings, rejected or [], is_fallback=True, sample_n=sample_n, snapshot=snapshot, explain=template_explain)
         except IntegrityError:
             return TradeReview.objects.filter(episode=episode, evidence_hash=snapshot.evidence_hash,
                                               prompt_version=prompt_version, model=model).first()
@@ -165,7 +170,7 @@ def review_episode(episode_id, *, client=None):
         client = client or get_client()
     except Exception as exc:
         return fallback(f"client unavailable: {str(exc)[:120]}")
-    user = prompts.build_user_prompt(facts)
+    user = prompts.build_user_prompt(facts, story_first=expect_explain)
     key = f"review:{episode.pk}:{snapshot.evidence_hash}:{prompt_version}:{model}:a{attempt}"
     log, _created = run_llm(client=client, scope=SCOPE, idempotency_key=key, system=template.system_prompt,
                             user=user, schema=template.output_schema, model=model, prompt_template=template,
@@ -176,25 +181,36 @@ def review_episode(episode_id, *, client=None):
         return fallback("strategy instance no longer exists", log)
     plugin = get_plugin(instance.definition)
     clean, rejected, fatal = grounding.validate_review(log.parsed_output, facts, instance, plugin, defect_exists, sample_n)
-    if fatal:
-        repair_user = (user + "\nYour previous answer was rejected for these reasons: " + "; ".join(fatal)
-                       + ". Answer again, quoting only numbers that appear in the facts.")
+    explain, explain_rejected, explain_errors = (grounding.validate_explain(
+        log.parsed_output.get("explain"), facts, story, expect=True) if expect_explain else (None, [], []))
+    if fatal or explain_errors:
+        repair_user = (user + "\nYour previous answer was rejected for these reasons: " + "; ".join(fatal + explain_errors)
+                       + ". Answer again, quoting only numbers that appear in the facts, in plain words without internal "
+                         "key names, and never saying that news caused a result.")
         log2, _ = run_llm(client=client, scope=SCOPE, idempotency_key=key + ":repair", system=template.system_prompt,
                           user=repair_user, schema=template.output_schema, model=model, prompt_template=template,
                           evidence_hash=snapshot.evidence_hash, episode_id=episode.pk)
         if log2.status == LlmRunLog.Status.OK:
-            clean, rejected, fatal = grounding.validate_review(log2.parsed_output, facts, instance, plugin,
-                                                               defect_exists, sample_n)
-            log = log2
+            clean2, rejected2, fatal2 = grounding.validate_review(log2.parsed_output, facts, instance, plugin,
+                                                                  defect_exists, sample_n)
+            if not fatal2 or fatal:  # take the repaired answer, unless it broke a review that was already fine
+                explain, explain_rejected, explain_errors = (grounding.validate_explain(
+                    log2.parsed_output.get("explain"), facts, story, expect=True) if expect_explain else (None, [], []))
+                clean, rejected, fatal, log = clean2, rejected2, fatal2, log2
         if fatal:
             LlmRunLog.objects.filter(pk=log.pk).update(status=LlmRunLog.Status.GROUNDING_FAILED,
                                                        validation_errors=fatal + [str(r) for r in rejected][:20])
             return fallback("grounding failed: " + fatal[0][:120], log, rejected)
+    if explain is None:  # v3 template, or the explanation failed grounding after the repair: the code-written one is used
+        explain = template_explain
+        if explain_errors:
+            explain_rejected = explain_rejected + [{"item": "explain", "reasons": explain_errors}]
+    rejected = rejected + explain_rejected
     if rejected:
         LlmRunLog.objects.filter(pk=log.pk).update(validation_errors=[str(r)[:300] for r in rejected][:30])
     try:
         review = _persist(episode, instance, template, model, log, clean, findings, rejected, is_fallback=False,
-                          sample_n=sample_n, snapshot=snapshot)
+                          sample_n=sample_n, snapshot=snapshot, explain=explain)
         try:
             from . import learning
 

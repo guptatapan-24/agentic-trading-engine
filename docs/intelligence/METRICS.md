@@ -1,4 +1,4 @@
-# Episode metrics catalogue (metrics_version 3)
+# Episode metrics catalogue (metrics_version 5)
 
 Source: `apps/intelligence/services/metrics.py`. Flat dotted keys, stored in `intel_episode_metrics.metrics`. Lessons and citations (Phases 3 and 5) may only use these keys. Bump `METRICS_VERSION` on any definition change; episodes built with an older version are recomputed by the next sweep or `backfill_episodes`. Everything is deterministic Python; no LLM is involved.
 
@@ -96,3 +96,17 @@ From the operator journal and the run-config snapshot of the strategy version in
 | operator.changes_during_hold | count | Settings changes while the trade was open. |
 | operator.manual_orders_during_hold | count | Manual orders on this instrument while the trade was open. |
 | operator.profile_changed_during_hold | bool | The risk profile changed while the trade was open. |
+
+## Trade story (metrics_version 5, closed trades only)
+
+Source: `apps/intelligence/services/story.py` (`metrics_for_closed`, called from `metrics.compute_metrics`), the same deterministic story the report and the live page show (REDESIGN_CONTRACTS.md section 1). All keys are unitless and DSL-safe; absent means "not measurable" (for example no live snapshots, so no attribution), never zero. Frozen evidence snapshots of older episodes are never rewritten; episodes built with version 4 are recomputed by the next sweep like any version bump.
+
+| Key | Unit | Definition |
+|---|---|---|
+| story.against_model | bool | Entered although the model said NO_TRADE, gave size multiplier 0, or any entry check failed (RPS, IV score, TQS, and the breach ceilings when the strategy sets them). Option trades with entry evidence only. |
+| story.structure_complete | bool | Every planned leg filled. Planned legs come from the selection snapshot's `selected_legs` (read-only), else the engine's option template for the selected structure; roles are matched by instrument id, else by side and right. Absent when the plan is unknown. |
+| story.attr_time_pct_risk / attr_price_pct_risk / attr_vol_pct_risk | % of risk | Time-decay, price-move and volatility parts of the approximate P&L attribution, divided by `outcome.risk_basis` (max loss for options) x 100. Attribution: each sampled live snapshot's leg IV is back-solved with Black-Scholes from the leg mark and the underlying (rate / dividend `rps_pop_risk_free_rate` / `rps_pop_dividend_yield`, else 0.068 / 0.012, the engine defaults); each step is split into delta+gamma, theta and vega. The rest (step error, fill to first sample, last sample to exit) is `other`. At most 600 evenly spaced snapshots plus the extremes are used. |
+| story.giveback_pct | % | (best marked P&L - final P&L) / best x 100, when the best was a profit. |
+| story.min_short_distance_pct | % | Closest approach of the underlying to a sold strike over the sampled path (negative = crossed). |
+| story.news_hit | bool | A relevant news item published while the trade was open had a BIG or SMALL market reaction in the 30 minutes after it, and this trade's mark changed in that window (timing, not cause: R19). |
+| ctx.news_topic_in_hold | text | Comma list (sorted) of the topics of relevant news published while open (`""` = none); absent until any item has been tagged. DSL: `==`, `!=`, `in` on the whole list. |

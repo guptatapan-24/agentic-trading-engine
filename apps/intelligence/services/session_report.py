@@ -5,13 +5,18 @@ Only stored data is shown. A section without data says so; a source that is not 
 """
 from datetime import date, datetime
 
-from apps.intelligence.models import SessionRecord
+from collections import Counter
 
+from apps.intelligence.models import SessionRecord, TradeEpisode, TradeReview
+
+from . import explain as explain_module
 from . import session as session_service
 from .metrics import _zone
-from .report import kv, table, text, bullets
+from .report import kv, section, table, text, bullets
 
-DAILY_REPORT_VERSION = "D1"
+DAILY_REPORT_VERSION = "D2"  # D2: plain "Today" sections first (contract section 4), the D1 sections follow as technical
+DAY_TOP = 3
+DAY_MAX_TRADES = 60  # stories built for one daily report (bounded work)
 EVIDENCE_ROWS = 14
 DECISION_ORDER = ("ENTERED", "EXITED", "HOLDING", "ORDERS_WORKING", "TARGET_SET", "NO_TRADE", "AWAITING_QUOTES", "NOT_EVALUATED", "ERROR")
 
@@ -236,6 +241,164 @@ def provenance_section(rows):
           _short_time(r["finalized_at"]) if r["finalized_at"] else ""] for r in rows])]}
 
 
+# ---- the "Today" page (readability redesign) ------------------------------------------------------------
+def day_trades(contents):
+    """One row per trade of the day (closed in the session or open at its end), with its result and its plain story.
+    Money stays per trade with its own currency. Deterministic; reads stored rows only."""
+    rows = []
+    for content in contents:
+        for kind, items in (("closed", content.get("closed_trades") or []), ("open", content.get("open_positions") or [])):
+            rows += [(content, kind, item) for item in items if item.get("episode_id") is not None]
+    rows = rows[:DAY_MAX_TRADES]
+    ids = [item["episode_id"] for _, _, item in rows]
+    episodes = {e.pk: e for e in TradeEpisode.objects.filter(pk__in=ids)}
+    explains = {}
+    for episode_id, value in (TradeReview.objects.filter(episode_id__in=ids, scope="TRADE").order_by("episode_id", "created_at")
+                              .values_list("episode_id", "explain")):
+        if isinstance(value, dict) and value.get("headline"):
+            explains[episode_id] = value
+    out, seen = [], set()
+    for content, kind, item in rows:
+        episode = episodes.get(item["episode_id"])
+        if episode is None or episode.pk in seen:
+            continue
+        seen.add(episode.pk)
+        story = explain_module.safe_story(episode, include_news=False)  # the day's news is computed once, below
+        is_open = kind == "open"
+        explain = explains.get(episode.pk) if not is_open else None
+        explain = explain or explain_module.template_explain(story)
+        outcome = story.get("outcome") or {}
+        if is_open:
+            pnl = outcome.get("net_pnl")
+            if pnl is None:
+                pnl = ((item.get("latest_mark") or {}).get("mark_pnl"))
+        else:
+            pnl = item.get("net_pnl")
+        try:
+            pnl = None if pnl is None else float(pnl)
+        except (TypeError, ValueError):
+            pnl = None
+        out.append({"episode_id": episode.pk, "zone": content["zone"], "instance": item.get("instance"), "instrument": item.get("instrument"),
+                    "currency": item.get("currency") or episode.currency, "is_open": is_open, "pnl": pnl,
+                    "headline": explain.get("headline"), "verdict": explain.get("verdict"), "source": explain.get("source"),
+                    "reasons": explain_module.story_reasons(story)})
+    return out
+
+
+def _top_reason(trade, direction):
+    for reason in trade["reasons"]:
+        if reason.get("direction") == direction:
+            return reason
+    return trade["reasons"][0] if trade["reasons"] else {}
+
+
+def _trade_item(trade, direction):
+    reason = _top_reason(trade, direction)
+    what = f"{trade['instance']} · {trade['instrument']}{' (open)' if trade['is_open'] else ''}"
+    because = reason.get("plain") or trade.get("headline") or "the reason is unclear from the stored data"
+    return {"direction": direction, "text": f"{what}: {because}", "impact": trade["pnl"], "currency": trade["currency"],
+            "confidence": reason.get("confidence") or "high", "code": reason.get("code"), "episode_id": trade["episode_id"],
+            "headline": trade.get("headline"), "link": f"/api/v1/intelligence/episodes/{trade['episode_id']}/report/"}
+
+
+def common_thread(trades):
+    """Reason-code counts across the day's trades: "3 of 4 losing trades saw the price come close to a sold strike"."""
+    lines, codes = [], []
+    for label, group, direction in (("losing", [t for t in trades if (t["pnl"] or 0) < 0], "hurt"),
+                                    ("winning", [t for t in trades if (t["pnl"] or 0) > 0], "helped")):
+        if not group:
+            continue
+        counts = Counter(code for t in group for code in {r["code"] for r in t["reasons"] if r.get("direction") == direction})
+        for code, count in counts.most_common(3):
+            if count < 2 and len(group) > 1:
+                continue
+            phrase = explain_module.REASON_PHRASES.get(code, code.replace("_", " ").lower())
+            lines.append(f"{count} of {len(group)} {label} trade{'s' if len(group) != 1 else ''} {phrase}.")
+            codes.append({"group": label, "code": code, "count": count, "of": len(group)})
+    return lines, codes
+
+
+def day_facts(contents):
+    """Flat facts for the daily narrative (`day.*`): the day's trades, the common thread and the news items."""
+    from .facts import flatten
+
+    trades = day_trades(contents)
+    facts = {}
+    flatten([{"instrument": t["instrument"], "currency": t["currency"], "is_open": t["is_open"], "pnl": t["pnl"],
+              "verdict": t["verdict"], "headline": t["headline"],
+              "main_reason": (_top_reason(t, "hurt" if (t["pnl"] or 0) < 0 else "helped").get("plain"))} for t in trades], "day.trades", facts)
+    lines, _codes = common_thread(trades)
+    flatten(lines, "day.common_thread", facts)
+    news = []
+    for content in contents:
+        news += [n for n in (explain_module.safe_news_for_day(content["zone"], _as_date(content["session_date"])) or [])]
+    flatten([{"published_ist": explain_module.ist(n.get("published_at")), "title": n.get("title"), "plain": n.get("plain")} for n in news[:6]],
+            "day.news", facts)
+    from .evidence import sanitize_values
+
+    return sanitize_values(facts)
+
+
+def _as_date(value):
+    return value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
+def _day_summary_text(contents, narratives):
+    ai = [n for n in narratives if n and n.get("status") == "OK" and n.get("summary")]
+    lines = []
+    for content in contents:
+        h, cur = content["headline"], content["currency"]
+        lines.append(f"{content['label']}: {h['closed_trades']} trade{'s' if h['closed_trades'] != 1 else ''} closed "
+                     f"({h['winning_trades']} winning), net {explain_module.signed_money(h['net_pnl'], cur)} after costs; "
+                     f"{h['open_at_asof']} open at {explain_module.ist(content['asof'], with_date=False)} IST.")
+    return lines, ai
+
+
+def day_primary_sections(contents, narratives):
+    """Contract section 4 daily: day_summary (text + stat_strip), went_well, went_badly (reasons), common_thread (list),
+    news (news_impact). Never mixes currencies: each exchange has its own stat strip, each trade its own currency."""
+    trades = day_trades(contents)
+    lines, ai = _day_summary_text(contents, narratives)
+    blocks = []
+    if ai:
+        blocks += [text(" ".join(n["summary"] for n in ai)), text("AI-written · checked")]
+    blocks += [bullets(lines)] if lines else [text("No exchange had strategies on this day.")]
+    for content in contents:
+        h, cur = content["headline"], content["currency"]
+        open_pnl = [t["pnl"] for t in trades if t["is_open"] and t["zone"] == content["zone"] and t["pnl"] is not None]
+        items = [{"label": f"{content['label']} net P&L (closed)", "value": float(h["net_pnl"]), "unit": cur, "currency": cur,
+                  "tone": "positive" if float(h["net_pnl"]) > 0 else "negative" if float(h["net_pnl"]) < 0 else "neutral"},
+                 {"label": "Winners / losers", "value": f"{h['winning_trades']} / {h['closed_trades'] - h['winning_trades']}", "unit": "text", "tone": "neutral"},
+                 {"label": "Open trades", "value": h["open_at_asof"], "unit": "number", "tone": "neutral"}]
+        if open_pnl:
+            total = round(sum(open_pnl), 2)
+            items.append({"label": "Open P&L now", "value": total, "unit": cur, "currency": cur,
+                          "tone": "positive" if total > 0 else "negative" if total < 0 else "neutral", "hint": "marked to the latest prices"})
+        blocks.append({"type": "stat_strip", "items": items, "zone": content["zone"]})
+    if not ai:
+        blocks.append(text("Auto-summary (written by code from the stored numbers)."))
+    sections = [section("day_summary", "What happened today", blocks, "primary")]
+    good = sorted([t for t in trades if (t["pnl"] or 0) > 0], key=lambda t: -t["pnl"])[:DAY_TOP]
+    bad = sorted([t for t in trades if (t["pnl"] or 0) < 0], key=lambda t: t["pnl"])[:DAY_TOP]
+    sections.append(section("went_well", "Went well", [{"type": "reasons", "items": [_trade_item(t, "helped") for t in good]}] if good
+                            else [text("No trade was in profit today.")], "primary"))
+    sections.append(section("went_badly", "Went badly", [{"type": "reasons", "items": [_trade_item(t, "hurt") for t in bad]}] if bad
+                            else [text("No trade was losing today.")], "primary"))
+    thread, codes = common_thread(trades)
+    sections.append(section("common_thread", "Common thread", [{"type": "list", "items": thread, "codes": codes}] if thread
+                            else [text("No reason repeated across today's trades (or there were too few trades to say).")], "primary"))
+    news = []
+    for content in contents:
+        news += [n for n in (explain_module.safe_news_for_day(content["zone"], _as_date(content["session_date"])) or [])]
+    from .evidence import sanitize_tree
+
+    sections.append(section("news", "News that mattered today", [
+        {"type": "news_impact", "items": sanitize_tree(news, 300)},
+        text("Shows what the market and the open trades did during or after each item: timing, not proof of cause.")] if news
+        else [text("No relevant news was stored for today.")], "primary"))
+    return sections
+
+
 def daily_report(day=None, now=None, zones=None):
     """The combined report for `day` (the exchange-local session date; each exchange's own current date when omitted).
     Returns (report dict, frozen) where frozen is True only when every included record is FINAL."""
@@ -244,6 +407,7 @@ def daily_report(day=None, now=None, zones=None):
     now = now or timezone.now()
     zones = zones or session_service.zones_with_strategies()
     sections, prov, frozen, shown_day = [], [], True, day
+    contents, narratives = [], []
     for zone in zones:
         d = day or session_service.local_date(zone, now)
         shown_day = shown_day or d
@@ -256,12 +420,25 @@ def daily_report(day=None, now=None, zones=None):
             narrative, status, built, finalized, digest = {}, "LIVE", now.isoformat(), "", session_service.content_hash(content)
         frozen = frozen and status == SessionRecord.Status.FINAL
         sections += zone_sections(content, narrative, status if status != "LIVE" else None)
+        contents.append(content)
+        narratives.append(narrative)
         prov.append({"label": content["label"], "session_date": content["session_date"], "status": status,
                      "record_version": content["record_version"], "content_hash": digest, "built_at": built, "finalized_at": finalized})
     if not zones:
         sections.append({"id": "no-strategies", "title": "No strategies", "blocks": [text("No strategy instance exists, so there is no session to report.")]})
         frozen = False
     sections.append(provenance_section(prov))
+    for item in sections:  # the D1 sections are kept, folded as technical detail
+        item.setdefault("importance", "technical")
+        item.setdefault("default_open", False)
+    try:
+        primary = day_primary_sections(contents, narratives) if contents else []
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("intelligence: daily primary sections failed")
+        primary = [section("day_summary", "What happened today", [text("The plain summary could not be built; the technical sections below are complete.")], "primary")]
+    sections = primary + sections
     day_for_title = shown_day if isinstance(shown_day, date) else session_service.local_date(zones[0], now) if zones else now.date()
     return {"scope": "daily", "date": day_for_title.isoformat(), "title": f"Intelligence Report - {_title_date(day_for_title)}",
             "report_version": DAILY_REPORT_VERSION,

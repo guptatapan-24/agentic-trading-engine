@@ -11,6 +11,55 @@ from .llm.runner import spent_today_usd
 from .models import TradeEpisode
 
 MAX_LIMIT = 200
+STORY_CACHE_SECONDS = 60
+MAX_OPEN_STORIES_PER_PAGE = 25  # bounds the work of one list request (each open-trade story reads its live snapshots)
+
+
+def open_story(episode):
+    """The template story of an OPEN trade, cached per episode for 60 s (per process; it is display-only). Never raises."""
+    from django.core.cache import cache
+
+    from .services.explain import safe_story
+
+    key = f"intel:story:{episode.pk}"
+    try:
+        story = cache.get(key)
+    except Exception:
+        story = None
+    if story is None:
+        story = safe_story(episode, include_news=False)
+        try:
+            cache.set(key, story, STORY_CACHE_SECONDS)
+        except Exception:
+            pass
+    return story
+
+
+def _verdict_fields(episodes):
+    """{episode_id: {verdict, verdict_label, headline}}: closed trades from the latest review's explanation, open trades from
+    their code-written story (bounded: at most MAX_OPEN_STORIES_PER_PAGE stories per request)."""
+    from .models import TradeReview
+    from .services.explain import verdict_label
+
+    out = {e.pk: {"verdict": None, "verdict_label": None, "headline": None} for e in episodes}
+    closed = [e.pk for e in episodes if e.status != TradeEpisode.Status.OPEN]
+    if closed:
+        for episode_id, explain in (TradeReview.objects.filter(episode_id__in=closed, scope="TRADE")
+                                    .order_by("episode_id", "created_at").values_list("episode_id", "explain")):
+            if isinstance(explain, dict) and explain.get("headline"):  # later rows overwrite: the latest review wins
+                out[episode_id] = {"verdict": explain.get("verdict"), "verdict_label": verdict_label(explain.get("verdict")),
+                                   "headline": explain.get("headline"), "source": explain.get("source")}
+    budget = MAX_OPEN_STORIES_PER_PAGE
+    for episode in episodes:
+        if episode.status != TradeEpisode.Status.OPEN or budget <= 0:
+            continue
+        budget -= 1
+        story = open_story(episode)
+        if story.get("available"):
+            code = (story.get("verdict") or {}).get("code")
+            out[episode.pk] = {"verdict": code, "verdict_label": verdict_label(code, so_far=True),
+                               "headline": story.get("headline_template"), "source": "TEMPLATE"}
+    return out
 
 
 def _extras():
@@ -119,5 +168,7 @@ def episodes(request, episode_id=None):
     except ValueError:
         return error(400, "INVALID_PAGINATION", "limit and offset must be integers")
     total = query.count()
-    rows = [_episode_row(item) for item in query.order_by("-opened_at", "-pk")[offset:offset + limit]]
+    page = list(query.order_by("-opened_at", "-pk")[offset:offset + limit])
+    verdicts = _verdict_fields(page)
+    rows = [{**_episode_row(item), **verdicts.get(item.pk, {})} for item in page]
     return response(rows, meta={"limit": limit, "offset": offset, "total": total})

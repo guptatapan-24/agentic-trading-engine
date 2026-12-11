@@ -13,6 +13,7 @@ from apps.intelligence.llm.base import validate_against_schema
 from apps.intelligence.llm.runner import run_llm
 from apps.intelligence.models import PromptTemplate
 
+from . import explain as explain_module
 from . import grounding, prompts
 from ..analyzers import rules
 
@@ -42,13 +43,13 @@ def evaluate_case(case, template, model, client, run_label):
     findings = rules.analyze(facts)
     for finding in findings:
         facts[f"analyzer.{finding.rule_id}"] = finding.description
-    user = prompts.build_user_prompt(facts)
+    user = prompts.build_user_prompt(facts, story_first=prompts.expects_explain(template))
     log, _ = run_llm(client=client, scope="EVAL", idempotency_key=f"eval:{run_label}:{template.version}:{model}:{case['name']}",
                      system=template.system_prompt, user=user, schema=template.output_schema, model=model,
                      prompt_template=template)
     result = {"case": case["name"], "status": log.status, "schema_valid": False, "fatal": False, "items_total": 0,
               "items_accepted": 0, "hallucinated_items": 0, "param_total": 0, "param_valid": 0, "analyzer_agreement": None,
-              "advice_discipline_ok": None, "expectation_met": None}
+              "advice_discipline_ok": None, "expectation_met": None, "explain": None}
     parsed = log.parsed_output if log.status == "OK" else None
     if parsed is None:
         return result
@@ -80,7 +81,72 @@ def evaluate_case(case, template, model, client, run_label):
     result["advice_discipline_ok"] = not (expect.get("no_unflagged_parameter_change") and unflagged)
     wanted = set(expect.get("categories_any") or [])
     result["expectation_met"] = (not wanted or bool(wanted & llm_cats)) and result["advice_discipline_ok"]
+    if prompts.expects_explain(template):
+        result["explain"] = score_explain(parsed.get("explain"), facts, case)
     return result
+
+
+def score_explain(explain, facts, case=None):
+    """Raw-output scores for the plain-English block (before grounding drops anything): schema validity, reason-code
+    validity, direction agreement, internal-key and causal-news wording, readability (headline and bullets <= 25 words)."""
+    from apps.intelligence.llm.base import validate_against_schema as check
+
+    story = explain_module.story_from_facts(facts)
+    out = {"present": isinstance(explain, dict), "schema_valid": False, "why_total": 0, "reason_code_valid": 0,
+           "direction_agrees": 0, "texts_total": 0, "banned_key_texts": 0, "causal_news_texts": 0, "readable_texts": 0,
+           "headline_ok": False, "required_codes_met": None}
+    if not isinstance(explain, dict):
+        return out
+    out["schema_valid"] = not check(explain, prompts.explain_schema())
+    reasons = {r["code"]: r for r in story.get("reasons") or []}
+    why = [w for w in (explain.get("why") or []) if isinstance(w, dict)]
+    out["why_total"] = len(why)
+    texts = [("headline", explain.get("headline"), None)] + [("why", w.get("text"), w.get("reason_code")) for w in why] \
+        + [("next", t, None) for t in explain.get("next_time") or []]
+    for w in why:
+        reason = reasons.get(w.get("reason_code"))
+        if reason is not None:
+            out["reason_code_valid"] += 1
+            expected = "neutral" if reason.get("direction") == "data" else reason.get("direction")
+            out["direction_agrees"] += int(w.get("direction") == expected)
+    for kind, value, code in texts:
+        out["texts_total"] += 1
+        out["banned_key_texts"] += int(grounding.has_internal_key(value))
+        out["causal_news_texts"] += int(grounding.causal_about_news(value, code))
+        limit = grounding.NEXT_TIME_MAX_WORDS if kind == "next" else grounding.HEADLINE_MAX_WORDS
+        out["readable_texts"] += int(0 < explain_module.words(value) <= limit)
+    _clean, _rejected, errors = grounding.validate_explain(explain, facts, story, expect=True)
+    out["headline_ok"] = not errors
+    wanted = set(((case or {}).get("expect") or {}).get("reason_codes_any") or [])
+    if wanted:
+        out["required_codes_met"] = bool(wanted & {w.get("reason_code") for w in why})
+    return out
+
+
+def aggregate_explain(results):
+    """Explain scores over the cases that were scored (None when the template does not produce `explain`)."""
+    scored = [r["explain"] for r in results if r.get("explain") is not None]
+    if not scored:
+        return None
+    why = sum(e["why_total"] for e in scored)
+    texts = sum(e["texts_total"] for e in scored)
+    codes = [e["required_codes_met"] for e in scored if e["required_codes_met"] is not None]
+    summary = {
+        "cases": len(scored),
+        "explain_schema_valid_rate": _rate(sum(1 for e in scored if e["schema_valid"]), len(scored)),
+        "reason_code_validity": _rate(sum(e["reason_code_valid"] for e in scored), why) if why else 1.0,
+        "direction_agreement": _rate(sum(e["direction_agrees"] for e in scored), sum(e["reason_code_valid"] for e in scored))
+        if sum(e["reason_code_valid"] for e in scored) else 1.0,
+        "banned_key_rate": _rate(sum(e["banned_key_texts"] for e in scored), texts) if texts else 0.0,
+        "causal_wording_rate": _rate(sum(e["causal_news_texts"] for e in scored), texts) if texts else 0.0,
+        "readability": _rate(sum(e["readable_texts"] for e in scored), texts) if texts else 0.0,
+        "headline_ok_rate": _rate(sum(1 for e in scored if e["headline_ok"]), len(scored)),
+        "expected_reason_rate": _rate(sum(1 for c in codes if c), len(codes)) if codes else None,
+    }
+    parts = [summary["explain_schema_valid_rate"], summary["reason_code_validity"], summary["direction_agreement"],
+             1 - summary["banned_key_rate"], 1 - summary["causal_wording_rate"], summary["readability"], summary["headline_ok_rate"]]
+    summary["composite"] = sum(parts) / len(parts)
+    return summary
 
 
 def _rate(num, den):
@@ -112,18 +178,42 @@ def aggregate(results):
 def evaluate_prompt(template, model, client, cases=None, run_label="manual"):
     cases = cases if cases is not None else load_golden()
     results = [evaluate_case(case, template, model, client, run_label) for case in cases]
-    return {"template": f"{template.name}:v{template.version}", "model": model, "summary": aggregate(results), "cases": results}
+    summary = aggregate(results)
+    explain_summary = aggregate_explain(results)
+    if explain_summary is not None:
+        summary["explain"] = explain_summary
+    return {"template": f"{template.name}:v{template.version}", "model": model, "summary": summary, "cases": results}
+
+
+EXPLAIN_GATES = {"explain_schema_valid_rate": 0.9, "banned_key_rate": 0.05, "causal_wording_rate": 0.0, "reason_code_validity": 0.9}
+
+
+def explain_gates_ok(explain):
+    """Hard floor for a prompt that writes the plain-English block (v4+)."""
+    return (explain["explain_schema_valid_rate"] >= EXPLAIN_GATES["explain_schema_valid_rate"]
+            and explain["banned_key_rate"] <= EXPLAIN_GATES["banned_key_rate"]
+            and explain["causal_wording_rate"] <= EXPLAIN_GATES["causal_wording_rate"]
+            and explain["reason_code_validity"] >= EXPLAIN_GATES["reason_code_validity"])
 
 
 def beats(candidate, active):
-    """The candidate must not regress on any hard metric and must have a strictly better composite."""
+    """The candidate must not regress on any hard metric and must have a strictly better composite. A candidate that
+    writes the plain-English `explain` block must also pass its gates; it then also wins a composite TIE against an
+    active template that writes no `explain` (or a worse one), because the block is the improvement it brings."""
+    cand_explain = candidate.get("explain")
+    if cand_explain is not None and not explain_gates_ok(cand_explain):
+        return False
     if active is None:
         return candidate["schema_valid_rate"] >= 0.9 and candidate["fatal_rate"] <= 0.1 and candidate["hallucinated_number_rate"] <= 0.1
     if candidate["schema_valid_rate"] < active["schema_valid_rate"]:
         return False
     if candidate["fatal_rate"] > active["fatal_rate"] or candidate["hallucinated_number_rate"] > active["hallucinated_number_rate"]:
         return False
-    return candidate["composite"] > active["composite"]
+    if candidate["composite"] > active["composite"]:
+        return True
+    active_explain = (active.get("explain") or {}).get("composite", 0.0) if active.get("explain") else 0.0
+    return (cand_explain is not None and candidate["composite"] >= active["composite"]
+            and cand_explain["composite"] > active_explain)
 
 
 def promote(candidate_template, model, client, cases=None):

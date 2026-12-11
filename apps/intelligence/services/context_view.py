@@ -159,3 +159,373 @@ def link(episode, block):
             rows.append(EpisodeContext(episode=episode, item_id=line["id"], relation=relation))
     EpisodeContext.objects.bulk_create(rows, ignore_conflicts=True)
     return len(rows)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Readability redesign (Stream A): news relevance and market reaction (REDESIGN_CONTRACTS.md section 2).
+#
+# For each relevant NEWS / ANNOUNCEMENT item: how far the underlying moved 15 / 30 / 60 minutes AFTER it was published,
+# against the move that is normal for that time of day (mean absolute move over the same window and time of day on the
+# last >= 10 trading days; `baseline_n` says how many), and how much each trade open in that window gained or lost.
+# Prices: latest-version LIVE MarketBar rows (read-only, bounded), else the underlying price the live monitor stored in
+# EpisodeLiveSnapshot. DELAYED (paper) bars are shifted +15 minutes to wall clock, as metrics.py does, and flagged.
+# Point in time (R18): only items published inside the window being described; nothing is fetched. R19: the wording is
+# "after" / "during", never "caused"; a reaction is timing, not proof.
+# ---------------------------------------------------------------------------------------------------
+import bisect  # noqa: E402
+import logging  # noqa: E402
+import math  # noqa: E402
+from collections import Counter  # noqa: E402
+from contextlib import contextmanager  # noqa: E402
+from datetime import datetime, timezone as dt_utc  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+NEWS_WINDOWS = (15, 30, 60)
+HEADLINE_WINDOW = 30
+BASELINE_MIN_DAYS = 10
+BASELINE_MAX_DAYS = 20
+BASELINE_LOOKBACK_DAYS = 35
+RELEVANT = ("NIFTY_DIRECT", "INDIA_MARKET", "SECTOR", "GLOBAL_RISK")
+NEWS_IMPACT_LIMIT = 8
+CANDIDATE_LIMIT = 40
+BAR_INTERVALS = (("1m", 60), ("5m", 300), ("15m", 900))
+DELAY_SECONDS = 900
+SNAPSHOT_TOLERANCE_SECONDS = 300
+READ_TIMEOUT_MS = 5000
+IMPACT_VERSION = "N1"
+
+
+@contextmanager
+def _bounded_reads(ms=READ_TIMEOUT_MS):
+    """Statement timeout for intelligence reads of engine tables (R16). A no-op outside PostgreSQL."""
+    from django.db import connection, transaction
+
+    if connection.vendor != "postgresql":
+        yield
+        return
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL statement_timeout = %s", [f"{int(ms)}ms"])
+        yield
+
+
+class _Series:
+    """Sorted (time, value) points with an as-of lookup."""
+
+    def __init__(self, points, tolerance, source, delayed=False, interval=None):
+        points = sorted(points, key=lambda p: p[0])
+        self.times = [p[0] for p in points]
+        self.values = [p[1] for p in points]
+        self.tolerance = timedelta(seconds=tolerance)
+        self.source, self.delayed, self.interval = source, delayed, interval
+
+    def __len__(self):
+        return len(self.times)
+
+    def at(self, moment):
+        """(time, value) of the last point at or before `moment`, if it is recent enough; else None."""
+        i = bisect.bisect_right(self.times, moment) - 1
+        if i < 0 or moment - self.times[i] > self.tolerance:
+            return None
+        return self.times[i], self.values[i]
+
+
+def _bar_series(instrument_id, start, end):
+    from apps.market_streams.models import MarketBar
+
+    for interval, seconds in BAR_INTERVALS:
+        with _bounded_reads():
+            rows = list(MarketBar.objects.filter(instrument_id=instrument_id, interval=interval, processing_mode="LIVE",
+                                                 window_end__gte=start - timedelta(hours=1), window_end__lte=end + timedelta(hours=1))
+                        .values_list("bar_id", "version", "window_end", "close", "market_data_type")[:40000])
+        if len(rows) < 2:
+            continue
+        latest = {}
+        for bar_id, version, window_end, close, data_type in rows:
+            if bar_id not in latest or version > latest[bar_id][0]:
+                latest[bar_id] = (version, window_end, close, data_type)
+        delayed = any(v[3] == "DELAYED" for v in latest.values())
+        points = [(we + timedelta(seconds=DELAY_SECONDS if dt == "DELAYED" else 0), float(close))
+                  for _v, we, close, dt in latest.values() if close is not None]
+        return _Series(points, max(2 * seconds, 120), "BARS", delayed, interval)
+    return None
+
+
+def _snapshot_series(instrument_id, start, end):
+    """Underlying prices the live monitor stored for any trade on this instrument (fallback when bars are missing)."""
+    from apps.intelligence.models import EpisodeLiveSnapshot, TradeEpisode
+
+    episodes = dict(TradeEpisode.objects.filter(instrument_id=instrument_id, opened_at__lte=end)
+                    .exclude(closed_at__lt=start).values_list("pk", "data_quality_flags")[:200])
+    if not episodes:
+        return None
+    rows = (EpisodeLiveSnapshot.objects.filter(episode_id__in=list(episodes), observed_at__gte=start, observed_at__lte=end)
+            .order_by("observed_at").values_list("observed_at", "distances")[:40000])
+    points = []
+    for observed_at, distances in rows:
+        try:
+            price = float((distances or {}).get("underlying"))
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            points.append((observed_at, price))
+    if len(points) < 2:
+        return None
+    delayed = any("PAPER_DELAYED_DATA" in (flags or []) for flags in episodes.values())
+    return _Series(points, SNAPSHOT_TOLERANCE_SECONDS, "LIVE_SNAPSHOTS", delayed)
+
+
+def price_series(instrument_id, start, end):
+    """Bars first, live-monitor snapshots second, None when neither exists."""
+    try:
+        series = _bar_series(instrument_id, start, end)
+    except Exception:
+        series = None
+    if series is None:
+        series = _snapshot_series(instrument_id, start, end)
+    return series
+
+
+def _change_pct(series, t0, minutes):
+    first = series.at(t0)
+    last = series.at(t0 + timedelta(minutes=minutes))
+    if first is None or last is None or last[0] <= first[0] or not first[1]:
+        return None
+    return (last[1] / first[1] - 1.0) * 100.0
+
+
+def _expected_abs_pct(series, t0, minutes, zone_name):
+    """Mean absolute move over the same window and local time of day on the previous trading days (newest first)."""
+    tz = _tz(zone_name)
+    local = t0.astimezone(tz)
+    cache = series.__dict__.setdefault("_days", {})
+    if zone_name not in cache:
+        cache[zone_name] = sorted({t.astimezone(tz).date() for t in series.times}, reverse=True)
+    days = [d for d in cache[zone_name] if d < local.date()]
+    moves = []
+    for day in days:
+        moment = datetime.combine(day, local.timetz().replace(tzinfo=None), tzinfo=tz).astimezone(dt_utc.utc)
+        change = _change_pct(series, moment, minutes)
+        if change is not None:
+            moves.append(abs(change))
+        if len(moves) >= BASELINE_MAX_DAYS:
+            break
+    if len(moves) < BASELINE_MIN_DAYS:
+        return None, len(moves)
+    return sum(moves) / len(moves), len(moves)
+
+
+def _tz(zone_name):
+    from zoneinfo import ZoneInfo
+
+    return ZoneInfo({"XNSE": "Asia/Kolkata", "XNYS": "America/New_York"}.get(zone_name, "Asia/Kolkata"))
+
+
+def _label(change, expected):
+    if change is None:
+        return "UNAVAILABLE"
+    if expected is None:
+        return "UNAVAILABLE"
+    if abs(change) >= 2 * expected:
+        return "BIG"
+    if abs(change) > expected:
+        return "SMALL"
+    return "NONE"
+
+
+def reaction_for(series, published_at, zone_name, underlying, paper_delayed=False):
+    """The `reaction` block of one news-impact item: the 30-minute window first, with all three windows listed."""
+    windows = []
+    for minutes in NEWS_WINDOWS:
+        change = expected = None
+        baseline_n = 0
+        if series is not None:
+            change = _change_pct(series, published_at, minutes)
+            if change is not None:
+                expected, baseline_n = _expected_abs_pct(series, published_at, minutes, zone_name)
+        abnormal = None
+        if change is not None and expected is not None:
+            abnormal = math.copysign(max(0.0, abs(change) - expected), change)
+        windows.append({"window_minutes": minutes, "change_pct": None if change is None else round(change, 4),
+                        "expected_abs_pct": None if expected is None else round(expected, 4),
+                        "abnormal_pct": None if abnormal is None else round(abnormal, 4), "baseline_n": baseline_n,
+                        "label": _label(change, expected)})
+    head = next(w for w in windows if w["window_minutes"] == HEADLINE_WINDOW)
+    reaction = {**head, "underlying": underlying, "paper_delayed": bool(paper_delayed or (series is not None and series.delayed)),
+                "source": series.source if series is not None else None, "windows": windows}
+    if series is None:
+        reaction["reason"] = "no stored prices for the underlying"
+    elif head["change_pct"] is None:
+        reaction["reason"] = "no prices in the 30 minutes after publication (market closed or data gap)"
+    elif head["expected_abs_pct"] is None:
+        reaction["reason"] = f"the time-of-day baseline needs {BASELINE_MIN_DAYS} trading days of prices (have {head['baseline_n']})"
+    return reaction
+
+
+def _pnl_series(episode_id, start, end):
+    from apps.intelligence.models import EpisodeLiveSnapshot
+
+    rows = (EpisodeLiveSnapshot.objects.filter(episode_id=episode_id, observed_at__gte=start, observed_at__lte=end)
+            .exclude(mark_pnl__isnull=True).order_by("observed_at").values_list("observed_at", "mark_pnl")[:20000])
+    return _Series([(t, float(v)) for t, v in rows], SNAPSHOT_TOLERANCE_SECONDS, "LIVE_SNAPSHOTS")
+
+
+def _trade_change(pnl, published_at, minutes=HEADLINE_WINDOW):
+    first = pnl.at(published_at)
+    last = pnl.at(published_at + timedelta(minutes=minutes))
+    if first is None or last is None or last[0] <= first[0]:
+        return None
+    return round(last[1] - first[1], 2)
+
+
+def _impact_plain(item_title, reaction, trades):
+    from .plain import fmt_money
+
+    underlying = reaction.get("underlying") or "The underlying"
+    change = reaction.get("change_pct")
+    if change is None:
+        text = f"No market reaction could be measured after this ({reaction.get('reason', 'no data')})."
+    else:
+        verb = "rose" if change > 0 else "fell" if change < 0 else "was unchanged"
+        size = f" {abs(change):.2f}%" if change else ""
+        text = f"{underlying} {verb}{size} in the {reaction['window_minutes']} minutes after this"
+        if reaction.get("expected_abs_pct") is not None:
+            text += f" (a typical move then is {reaction['expected_abs_pct']:.2f}%)"
+        text += "."
+    moved = [t for t in trades if t.get("pnl_change") is not None]
+    if moved:
+        parts = [f"{t['strategy']} {'gained' if t['pnl_change'] > 0 else 'lost' if t['pnl_change'] < 0 else 'was flat at'} "
+                 f"{fmt_money(t['pnl_change'], t['currency'])}" for t in moved[:4]]
+        text = text[:-1] + "; " + "; ".join(parts) + " in that window."
+    if reaction.get("paper_delayed"):
+        text += " Paper data runs about 15 minutes behind; times were aligned."
+    return text
+
+
+def _item_dict(item, reaction, trades):
+    from apps.intelligence.context.relevance import tag_for
+
+    tag = tag_for(item)
+    return {"item_id": item.pk, "published_at": item.published_at.isoformat() if item.published_at else None,
+            "source": item.source, "title": item.title, "kind": item.kind, "relevance": tag["relevance"],
+            "topic": tag["topic"], "expected_effect": tag.get("expected_effect"), "relevance_source": tag["relevance_source"],
+            "reaction": reaction, "trades": trades, "plain": _impact_plain(item.title, reaction, trades)}
+
+
+def _relevant_items(start, end, now):
+    """Relevant news published inside [start, end] and no later than now (R18), newest first, one per story."""
+    qs = (ContextItem.objects.filter(kind__in=NEWS_KINDS, published_at__gt=start, published_at__lte=min(end, now))
+          .order_by("-published_at", "-pk"))
+    from apps.intelligence.context.relevance import tag_for
+
+    seen, out = set(), []
+    for item in qs[:CANDIDATE_LIMIT * 4]:
+        key = item.story_key or f"id:{item.pk}"
+        if key in seen or tag_for(item)["relevance"] not in RELEVANT:
+            continue
+        seen.add(key)
+        out.append(item)
+        if len(out) >= CANDIDATE_LIMIT:
+            break
+    return out
+
+
+def _persist(item, reaction, trades, now):
+    """Store the measured reaction once every window has passed (a partial window is never frozen)."""
+    if item.published_at is None or now < item.published_at + timedelta(minutes=max(NEWS_WINDOWS)):
+        return
+    try:
+        stored = dict(item.impact_json or {})
+        merged = {t["episode_id"]: t for t in stored.get("trades") or [] if isinstance(t, dict) and t.get("episode_id")}
+        merged.update({t["episode_id"]: t for t in trades})
+        payload = {"version": IMPACT_VERSION, "reaction": reaction, "trades": list(merged.values()),
+                   "computed_at": now.isoformat()}
+        if stored.get("reaction") != reaction or stored.get("trades") != payload["trades"]:
+            ContextItem.objects.filter(pk=item.pk).update(impact_json=payload)
+    except Exception:
+        logger.exception("intelligence: could not store the news reaction of item %s", item.pk)
+
+
+def _sort_key(entry):
+    abnormal = (entry["reaction"] or {}).get("abnormal_pct")
+    change = max((abs(t["pnl_change"]) for t in entry["trades"] if t.get("pnl_change") is not None), default=0.0)
+    return (abnormal is None, -(abs(abnormal) if abnormal is not None else 0.0), -change)
+
+
+def news_impact_for_episode(episode, now=None):
+    """News-impact items (contract section 2) for news published while this trade was open, with this trade's P&L change
+    in the window. Newest relevant stories, measured, sorted by abnormal move. [] when there is none. Never raises."""
+    import logging
+
+    try:
+        now = now or timezone.now()
+        end = episode.closed_at or now
+        items = _relevant_items(episode.opened_at, end, now)
+        if not items:
+            return []
+        zone_name = "XNSE" if episode.currency == "INR" else "XNYS"
+        first = min(i.published_at for i in items)
+        last = max(i.published_at for i in items) + timedelta(minutes=max(NEWS_WINDOWS))
+        series = price_series(episode.instrument_id, first - timedelta(days=BASELINE_LOOKBACK_DAYS), last)
+        pnl = _pnl_series(episode.pk, first - timedelta(minutes=15), last)
+        delayed = "PAPER_DELAYED_DATA" in (episode.data_quality_flags or [])
+        out = []
+        for item in items:
+            reaction = reaction_for(series, item.published_at, zone_name, episode.instrument_symbol, delayed)
+            trades = [{"episode_id": episode.pk, "strategy": episode.instance_name, "pnl_change": _trade_change(pnl, item.published_at),
+                       "currency": episode.currency}]
+            _persist(item, reaction, trades, now)
+            out.append(_item_dict(item, reaction, trades))
+        out.sort(key=_sort_key)
+        return out[:NEWS_IMPACT_LIMIT]
+    except Exception:
+        logging.getLogger(__name__).exception("intelligence: news impact failed for episode %s", getattr(episode, "pk", None))
+        return []
+
+
+def news_impact_for_day(zone, day, now=None):
+    """News-impact items for one exchange day: relevant news published that local day, the reaction of the underlying
+    traded that day (the most common one), and every trade of that zone's currency open in each window."""
+    import logging
+
+    from apps.intelligence.models import TradeEpisode
+
+    from .session import SESSIONS, window
+
+    try:
+        now = now or timezone.now()
+        start, end, _open, _close = window(zone, day)
+        items = _relevant_items(start, end, now)
+        if not items:
+            return []
+        currency = SESSIONS[zone]["currency"]
+        episodes = list(TradeEpisode.objects.filter(currency=currency, opened_at__lte=end).exclude(closed_at__lt=start)
+                        .order_by("opened_at")[:50])
+        common = Counter(e.instrument_id for e in episodes if e.instrument_id).most_common(1)
+        underlying_id = common[0][0] if common else None
+        underlying = next((e.instrument_symbol for e in episodes if e.instrument_id == underlying_id), None)
+        first = min(i.published_at for i in items)
+        last = max(i.published_at for i in items) + timedelta(minutes=max(NEWS_WINDOWS))
+        series = price_series(underlying_id, first - timedelta(days=BASELINE_LOOKBACK_DAYS), last) if underlying_id else None
+        pnls = {e.pk: _pnl_series(e.pk, first - timedelta(minutes=15), last) for e in episodes}
+        delayed = any("PAPER_DELAYED_DATA" in (e.data_quality_flags or []) for e in episodes if e.instrument_id == underlying_id)
+        out = []
+        for item in items:
+            reaction = reaction_for(series, item.published_at, zone, underlying, delayed)
+            if underlying_id is None:
+                reaction["reason"] = "no trade was open on this exchange that day, so no underlying to measure"
+            trades = []
+            window_end = item.published_at + timedelta(minutes=HEADLINE_WINDOW)
+            for e in episodes:
+                if e.opened_at <= item.published_at and (e.closed_at is None or e.closed_at >= window_end):
+                    change = _trade_change(pnls[e.pk], item.published_at)
+                    if change is not None:
+                        trades.append({"episode_id": e.pk, "strategy": e.instance_name, "pnl_change": change, "currency": e.currency})
+            _persist(item, reaction, trades, now)
+            out.append(_item_dict(item, reaction, trades))
+        out.sort(key=_sort_key)
+        return out[:NEWS_IMPACT_LIMIT]
+    except Exception:
+        logging.getLogger(__name__).exception("intelligence: news impact failed for %s %s", zone, day)
+        return []

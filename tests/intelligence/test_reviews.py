@@ -56,6 +56,9 @@ def good_response(**overrides):
             "risk_of_change": "More whipsaws.", "confidence": 0.3, "evidence_needed": "More closed trades.",
             "is_hypothesis": True, "evidence_refs": ["params.fast_window"]}],
         "lesson_proposals": [], "open_questions": ["Is one trade enough to judge?"],
+        # prompt v4 (readability redesign): a minimal plain-English block; without it the review asks for one repair
+        "explain": {"headline": "The trade closed with a profit; one trade is mostly noise.", "verdict": "NOT_ENOUGH_INFO",
+                    "why": [], "next_time": [], "analyst_note": "", "source": "AI"},
     }
     base.update(overrides)
     return base
@@ -71,7 +74,7 @@ def test_valid_review_is_stored_with_grounded_items_and_proposed_suggestion():
     strat, episode = closed_stock()
     review, client = run(episode, good_response())
     assert review.is_fallback is False and review.process_grade == "B" and review.sample_n == 1
-    assert review.prompt_version == "trade_review:v3" and review.model == MODEL
+    assert review.prompt_version == "trade_review:v4" and review.model == MODEL  # v4: readability redesign
     assert PromptTemplate.objects.get(name="trade_review").active
     log = LlmRunLog.objects.get()
     assert log.status == "OK" and log.scope == "TRADE_REVIEW" and log.episode_id == episode.pk

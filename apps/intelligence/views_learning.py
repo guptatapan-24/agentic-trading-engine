@@ -4,6 +4,7 @@ from apps.core.views import method_guard, response
 from .api_utils import error, staff_required
 from .models import CalibrationStat, ChangePointState, LearningEvent, Lesson, LessonEvidence, PerformanceStat, Suggestion
 from .services import digest as digest_service
+from .services import plain
 
 MAX_LIMIT = 200
 NOTE = ("n is always shown. Lessons stay hypotheses until they hold up over many trades; with few trades per strategy "
@@ -22,6 +23,7 @@ def lesson_row(lesson, detail=False):
         "supported_at": lesson.supported_at, "established_at": lesson.established_at,
         "last_matched_at": lesson.last_matched_at, "created_at": lesson.created_at,
     }
+    row.update(_safe_plain(lambda: plain.lesson_plain(lesson)))
     if detail:
         row["evidence"] = [{"episode_id": e.episode_id, "verdict": e.verdict, "outcome_value": e.outcome_value,
                             "weight": e.weight, "forward": e.forward_only, "origin": e.is_origin}
@@ -29,6 +31,31 @@ def lesson_row(lesson, detail=False):
         row["note"] = ("The trade that proposed this lesson is shown with weight 0: it never counts as evidence for it. "
                        "Paper and delayed-data trades count at half weight.")
     return row
+
+
+def _safe_plain(build):
+    """Plain-English fields (REDESIGN_CONTRACTS.md section 5) are additive and must never break the technical response."""
+    try:
+        return build() or {}
+    except Exception:
+        return {}
+
+
+def _after_mean_bps(state):
+    """Average net return (bps) of the trades from the estimated change onwards, read from stored metrics. Only for a
+    RETURN alarm; None otherwise. Same series and order as changepoint.refresh (closed trades in closing order)."""
+    if state.metric != "RETURN" or not state.change_index or state.status not in ("EDGE_DECAY", "EDGE_IMPROVEMENT"):
+        return None
+    from .models import TradeEpisode
+
+    values = []
+    for metrics in (TradeEpisode.objects.filter(strategy_key=state.strategy_key, currency=state.currency, status__in=["CLOSED", "EXPIRED"])
+                    .order_by("closed_at", "pk").values_list("metrics_row__metrics", flat=True)[:2000]):
+        value = (metrics or {}).get("outcome.net_return_bps")
+        if value is not None:
+            values.append(float(value))
+    after = values[state.change_index - 1:]
+    return sum(after) / len(after) if after else None
 
 
 def _int(request, name, default, minimum=0, maximum=None):
@@ -51,9 +78,9 @@ def learning_feed(request):
     query = LearningEvent.objects.filter(pk__gt=since)
     if request.GET.get("type"):
         query = query.filter(type=request.GET["type"])
-    rows = list(query.order_by("pk")[:limit])
+    rows = list(query.select_related("lesson").order_by("pk")[:limit])
     data = [{"id": e.pk, "type": e.type, "episode_id": e.episode_id, "lesson_id": e.lesson_id, "payload": e.payload,
-             "created_at": e.created_at} for e in rows]
+             "created_at": e.created_at, **_safe_plain(lambda e=e: plain.feed_plain(e, e.lesson))} for e in rows]
     return response(data, meta={"cursor": rows[-1].pk if rows else since, "limit": limit, "note": NOTE})
 
 
@@ -94,7 +121,8 @@ def performance(request):
              "regime": s.regime, "structure": s.structure, "mode": s.mode, "risk_profile": s.risk_profile, "context": s.context,
              "currency": s.currency, "n": s.n, "wins": s.wins, "mean_return_bps": s.mean_return_bps, "ci_low_bps": s.ci_low,
              "ci_high_bps": s.ci_high, "shrunk_mean_bps": s.shrunk_mean_bps, "shrunk_sd_bps": s.shrunk_sd_bps, "shrinkage": s.shrinkage,
-             "sum_net_pnl": str(s.sum_net_pnl), "as_of": s.as_of}
+             "sum_net_pnl": str(s.sum_net_pnl), "as_of": s.as_of,
+             **_safe_plain(lambda s=s: {"plain_summary": plain.performance_plain(s)})}
             for s in query.order_by("strategy_key", "instrument", "currency")[:500]]
     return response(rows, meta={"note": "Money is per currency and never summed across currencies. Intervals are 95% "
                                         "bootstrap; a missing interval means fewer than 2 trades. The shrunk mean pulls slices with few "
@@ -111,7 +139,9 @@ def calibration(request):
     if request.GET.get("strategy_key") is not None:
         query = query.filter(strategy_key=request.GET["strategy_key"])
     rows = [{"metric": c.metric, "strategy_key": c.strategy_key, "bin": c.bin, "n": c.n, "predicted_mean": c.predicted_mean,
-             "observed_rate": c.observed_rate, "brier": c.brier, "as_of": c.as_of} for c in query.order_by("strategy_key", "bin")]
+             "observed_rate": c.observed_rate, "brier": c.brier, "as_of": c.as_of,
+             **_safe_plain(lambda c=c: {"plain_summary": plain.calibration_plain(c)})}
+            for c in query.order_by("strategy_key", "bin")]
     return response(rows, meta={"note": "Calibration needs many trades. Bins with small n are shown for transparency only "
                                         "and never raise an alarm."})
 
@@ -180,7 +210,8 @@ def changepoints(request):
         query = query.filter(strategy_key=request.GET["strategy_key"])
     rows = [{"strategy_key": c.strategy_key, "currency": c.currency, "metric": c.metric, "status": c.status, "n": c.n,
              "statistic": c.statistic, "threshold": c.threshold, "reference_n": c.reference_n, "baseline_mean": c.baseline_mean,
-             "baseline_sd": c.baseline_sd, "change_index": c.change_index, "change_at": c.change_at, "note": c.note, "as_of": c.as_of}
+             "baseline_sd": c.baseline_sd, "change_index": c.change_index, "change_at": c.change_at, "note": c.note, "as_of": c.as_of,
+             **_safe_plain(lambda c=c: plain.changepoint_plain(c, _after_mean_bps(c)))}
             for c in query.order_by("strategy_key", "currency", "metric")]
     return response(rows, meta={"note": "A flag to look at a strategy, not a verdict: it needs at least 15 trades, small samples raise false "
                                         "alarms, and a benign change in market conditions looks the same as a broken edge."})

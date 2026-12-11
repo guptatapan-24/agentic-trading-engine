@@ -79,13 +79,40 @@ def _learning_facts(episode, metrics, facts):
         facts["strategy_stats.ci_high_bps"] = None if stat.ci_high is None else round(stat.ci_high, 2)
 
 
-def build_facts(episode, max_tokens):
-    """Return (facts, analyzer_findings, trimmed_groups). `facts` fits in `max_tokens` (estimated)."""
+def story_first_facts(episode, story=None, now=None):
+    """The plain-English groups that lead the fact pack (readability redesign): `story.*` (ranked reasons, outcome,
+    decision gates, verdict), `news.*` (news impact items, as published, sanitised) and IST display strings. Never raises."""
+    from .evidence import sanitize_values
+    from .explain import episode_news, ist, news_facts, safe_story, story_facts
+
+    try:
+        story = story if story is not None else safe_story(episode, now=now)
+        out = story_facts(story)
+        out.update(news_facts(episode_news(episode, story, now=now)))
+        for name, value in (("opened", getattr(episode, "opened_at", None)), ("closed", getattr(episode, "closed_at", None))):
+            if value:
+                out[f"times.{name}_ist"] = ist(value)
+        return sanitize_values(out)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("intelligence: story facts failed for episode %s", getattr(episode, "pk", None))
+        return {"story.available": False}
+
+
+STORY_PREFIXES = ("story.", "news.", "times.")
+
+
+def build_facts(episode, max_tokens, story=None):
+    """Return (facts, analyzer_findings, trimmed_groups). `facts` fits in `max_tokens` (estimated).
+
+    The `story` / `news` groups come FIRST (dict order; `prompts.build_user_prompt(story_first=True)` keeps that order
+    in the prompt); the raw evidence and metric groups follow and are the ones trimmed when over the budget."""
     from apps.intelligence.analyzers.rules import analyze
 
     snapshot = episode.evidence_snapshot
     pack = snapshot.pack
-    facts = {}
+    facts = story_first_facts(episode, story)
     flatten(pack.get("episode") or {}, "episode", facts)
     flatten(pack.get("params") or {}, "params", facts)
     facts.update(_param_schema_facts(pack))
@@ -110,7 +137,9 @@ def build_facts(episode, max_tokens):
     trimmed = []
     for label, prefix in (("rankings", "decision.option_selection.rankings"), ("risk_checks", "execution.risk_checks"),
                           ("previous_indicators", "metrics.entry.prev."), ("selection_evidence", "decision.option_selection.selection_evidence"),
-                          ("entry_context", "decision.entry_context"), ("recent", "recent")):
+                          ("entry_context", "decision.entry_context"), ("recent", "recent"),
+                          ("raw_metrics", "metrics."), ("context", "context."), ("operator", "operator."),
+                          ("execution", "execution."), ("decision", "decision.")):
         if estimate_tokens(json.dumps(facts, default=str)) <= max_tokens:
             break
         victims = [k for k in facts if k.startswith(prefix)]

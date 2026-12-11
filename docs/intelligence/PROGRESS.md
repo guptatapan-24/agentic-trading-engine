@@ -472,3 +472,67 @@ Checked against the live API and the code; nothing changed yet.
 - F2 built: frontend 35e9fd5 (Ai-frontend), EpisodesPage drawer shows the live mark for open trades; test added.
 - Tests: tests/intelligence/test_session13.py (9). Intelligence suite 365 passed; full backend 1494 passed, same 21 unrelated failures as before.
 - Engine files touched: config/settings.py (beat entry only, R13(a)).
+
+## Session 14: readability redesign, plan only (11 Dec 2026)
+- Trigger: the operator found trade reports hard to read (raw keys, UTC microseconds, repeated alerts, unrelated news) and wants plain-English "what happened today / why a trade went well or badly / did the news matter", readable by an analyst, with the learning loop kept.
+- Written: `docs/intelligence/REDESIGN_PLAN.md`. It edits the existing layer only (facts, rules, analytics, live, context, prompts v4 with an `explain` block, grounding additions, report block types, Today page, Learning in plain words). The learning loop is kept unchanged in its statistics. No strategy or engine changes.
+- Number bugs found in review (live % of max loss sign, 3-of-4 legs not detected, alert life cycle, GLOBAL news, overlapping event windows, no legs section): the operator reports these as already fixed or in progress; re-check during testing.
+- Code changed: none. Engine files touched: none.
+- Next: operator OK on the plan, then the TEST-episode mockup, then build step 1 (trade story).
+
+## Session 15 (Stream A): trade story, news relevance and reaction, learning in plain words (11 Dec 2026)
+Built against `REDESIGN_PLAN.md` / `REDESIGN_CONTRACTS.md` (sections 1, 2, 5, 6), in parallel with Stream B (LLM / report files, not touched here).
+
+### 1. What changed
+- **Models + migration `0011_readability_story_news`** (additive): `ContextItem.relevance`, `topic`, `expected_effect`, `relevance_source` (AI / RULE), `classified_at`, `classifier_model`, `impact_json`; `TradeReview.explain`. The flush guard and `export_intelligence_dataset` pick the fields up automatically (guard: app registry; export: `.values()` of tables already listed). **Deviation:** the contract's `ContextItem.impact` is named `impact_json` because `impact` already holds the calendar impact (low/medium/high); REDESIGN_CONTRACTS.md section 2 updated.
+- **`services/story.py`** `build_story(episode, *, now=None, include_news=True)`: contract S1 (outcome, structure planned vs filled, entry gates with plain meaning, ranked reasons with rupee impact, approximate Black-Scholes attribution with the remainder in `other`, news, verdict, headline / next-time templates). Plus `flatten_story`, `story_now`, `metric_keys`, `metrics_for_closed`. Never raises.
+- **Metrics v5** (`METRICS_VERSION = "5"`): `story.against_model`, `story.structure_complete`, `story.attr_time/price/vol_pct_risk`, `story.giveback_pct`, `story.min_short_distance_pct`, `story.news_hit`, `ctx.news_topic_in_hold` (closed trades only). DSL accepts them. METRICS.md updated.
+- **`context/relevance.py`**: batched FAST-model classification of new items (sanitised quoted data, schema-validated, ids must be in the batch, idempotent per item and model, R22 lowest priority: only while today's spend is below half the daily budget, circuit and budget via `run_llm`), deterministic keyword rule tag otherwise. Hooked into `tasks.poll_context` after `poller.run()` (no new beat entry; `poller.run()` itself is unchanged because existing tests assert its exact summary).
+- **`services/context_view.py`** (new functions only): `news_impact_for_episode`, `news_impact_for_day`, `price_series`, `reaction_for`. Underlying move 15/30/60 min after publication vs the mean absolute move at that time of day over the last 10-20 trading days (`baseline_n`), latest-version LIVE 1m/5m/15m bars (statement timeout on PostgreSQL), else live-snapshot underlying prices; DELAYED bars shifted +15 min and flagged; per-trade mark change in the window. Reactions are frozen into `impact_json` only after the 60-minute window has passed. Wording "after" only.
+- **`services/plain.py`**: Indian money / IST time formatting, a plain phrase for every DSL key, predicate to English, `lesson_plain` (title, summary, label, proof from the stored Beta posterior, permutation p, BH q, bootstrap interval; the "likely range" is the stored posterior's 95% credible interval), `feed_plain`, `changepoint_plain`, `performance_plain`, `calibration_plain`. No statistical method or threshold changed.
+- **`views_learning.py`**: additive `plain_title` / `plain_summary` / `confidence_label` / `proof` on lessons and the learning feed, `plain_title` / `plain_summary` on change points, `plain_summary` on performance and calibration rows. A failure in the plain fields never breaks the technical response.
+
+### 2. Tests
+`tests/intelligence/test_story_news_plain.py` (28): open broken condor (3 of 4 legs, NO_TRADE, TQS below threshold) is LUCKY_WIN so far with INCOMPLETE_STRUCTURE, ENTERED_AGAINST_MODEL, PRICE_NEAR_SHORT_STRIKE and an attribution that sums to the marked P&L; closed clean condor is GOOD_TRADE without attribution; closing a monitored condor writes the v5 attribution keys; never raises; stale quotes; news window reason; DSL keys; relevance valid / malformed / injection / budget / idempotency / poll hook / rule tags; news reaction on synthetic bars (abnormal return, baseline_n, delayed-bar shift, unavailable, short baseline, point in time, freeze only after the window); plain sentences and proof for every status; learning views. Two existing tests updated for metrics version 5. Intelligence suite: 394 passed (366 before + 28).
+
+### 3. Assumptions
+- Planned legs: `OptionSelectionSnapshot.selected_legs` (role, side, right; NAME_MAP row 21), else `strategies/option_templates.OPTION_TEMPLATES[selected_strategy]` (read-only import). Stock trades have no model gates, so their verdict is NOT_ENOUGH_INFO.
+- Enforced gates: RPS, IV score and the breach ceilings are entry gates in `option_analytics/entry_signal.py`; TQS is a graded shortfall (`runtime.py`), shown with `enforced: false`.
+- Attribution uses calendar time to expiry (15:30 IST for INR, 16:00 New York for USD) and the engine's 0.068 / 0.012 rate / dividend defaults unless the strategy sets `rps_pop_risk_free_rate` / `rps_pop_dividend_yield`.
+- Planned max profit / loss are not shown as % for an incomplete structure (they belong to the plan, not the legs held).
+
+### 4. Risks
+- `build_story(include_news=True)` reads bars for the news reaction; list and live endpoints should call it with `include_news=False` (Stream B owns those views). Reading a story may write `impact_json` (intel_ table only) once a news window is complete.
+- The attribution is an approximation on 20-60 s marks; thinning to 600 points and overnight steps push more into `other`. Leg marks with no solvable IV (deep OTM near zero) are left unexplained.
+- The rule tag is keyword-based and conservative (direction always UNCLEAR); `NOT_RELEVANT` items are hidden from the plain sections only.
+- The time-of-day baseline needs 10 trading days of intraday LIVE bars or live snapshots of the same underlying; until then reactions say UNAVAILABLE with the reason.
+
+### 5. Engine files touched
+None. (Read-only use of `strategies.OptionSelectionSnapshot`, `strategies.StrategyInstance.parameters`, `strategies.option_templates`, `market_streams.MarketBar`.)
+
+## Session 15 (Stream B): plain-English explanation, report v3, Today page (11 Dec 2026)
+Built against `REDESIGN_PLAN.md` / `REDESIGN_CONTRACTS.md` (sections 3, 4, 6) on top of Stream A's `story.py` and news functions.
+
+### 1. What changed
+- **New `services/explain.py`**: IST / money formatting, `safe_story` (lazy `build_story`, never raises), `story_facts` (via `story.flatten_story`), `news_facts`, `template_explain(story)` (the TEMPLATE fallback, contract section 3), verdict labels, reason phrases.
+- **`facts.py`**: `build_facts(episode, max_tokens, story=None)` puts `story.*`, `news.*` (titles sanitised, never "allowed numbers") and `times.*_ist` FIRST; existing groups and keys unchanged; trimming removes raw evidence/metric groups first, never the story.
+- **`prompts.py`**: `trade_review` **v4** = v3 text + explain rules; schema = v3 + optional `explain` (`output_schema_v3()` kept). `build_user_prompt(..., story_first=True)` for v4.
+- **`grounding.py`**: `validate_explain` (reason_code in story, direction equals story's, `data` read as neutral, internal-key regex, causal-verb-about-news regex, numbers in facts, length limits 25/25/20 words); why / next_time items dropped one by one; headline problems -> one repair retry -> TEMPLATE. The verdict is always the story's.
+- **`reviews.py`**: persists `TradeReview.explain` (AI or TEMPLATE); fallback reviews get the TEMPLATE explain; idempotency unchanged (new prompt_version -> new key).
+- **`commentary.py`**: "Explain so far" returns `explain` + `source`; FAST model; on model off / failure / ungrounded commentary it returns 200 with the TEMPLATE explain, `commentary: null` and `fallback_reason` (only NO_LIVE_DATA and RATE_LIMITED remain errors). Run key gains `:v2`.
+- **`report.py` (REPORT_VERSION 3) / `report_export.py`**: contract section 4 order (summary, numbers, news | review sections secondary | entry_checks, legs, timeline, context, inputs, selection, metrics, provenance technical), `importance` + `default_open` everywhere, new blocks verdict / reasons / steps / stat_strip / chart_series (<= 400 points, markers entry/alert/news/peak/worst/exit) / news_impact / gate_checks, legs table, IST timeline (raw ISO in `iso_times`), alerts once with first/last seen and count, context hides items tagged NOT_RELEVANT. Markdown/HTML/PDF: primary sections as cards, technical as an appendix. New version -> new hash; stored artifacts untouched.
+- **Daily (`session_report.py` D2, `session_narrative.py` session_summary v2)**: primary `day_summary` (text + one stat_strip per exchange), `went_well` / `went_badly` (top 3, episode links), `common_thread` (reason counts), `news` (`news_impact_for_day`); the D1 sections follow as technical. Narrative gets `day.*` facts and is rejected on internal keys / causal news wording.
+- **`weekly.py`**: `reason_totals`, `plain_bullets` (per currency, n, total and per-trade range) passed to the deep model as `reasons.*` / `plain_bullets[i]` facts; stored in `TradeReview.explain.plain_bullets` (weekly prompt text unchanged).
+- **Views**: `GET episodes/` rows gain `verdict`, `verdict_label`, `headline` (latest review explain; open trades from the template story, cached 60 s, `include_news=False`, max 25 per page); `GET episodes/<id>/live/` gains `story_now`; review rows gain `explain` (+ `plain_bullets` for weekly).
+- **Evals**: 6 golden cases (broken_condor_against_model, clean_theta_win, breached_short_strike_loss, news_window_loss, irrelevant_news_only, gave_back_profit); explain scores (schema validity, reason_code validity, direction agreement, banned-key rate, causal-wording rate, readability, headline ok); a v4+ candidate must pass explain gates and wins a v3-metrics tie only through a better explain composite.
+
+### 2. How prompt v4 is activated
+On a database where v3 is active, v4 is created as an inactive candidate on first use (existing rule). Activate it only by beating v3 on the golden set: `python manage.py run_intelligence_evals --prompt-version 4 --activate` (costs real tokens). On a fresh database v4 is active from the start. While v3 stays active every review gets the TEMPLATE explain.
+
+### 3. Tests
+`tests/intelligence/test_readability_b.py` (28). Expectations updated on purpose: `test_reviews` (prompt v4, `good_response` carries a minimal explain), `test_phase4` (report v3 section ids, `Entry checks and settings used`, commentary fallback returns 200 TEMPLATE instead of 409/422), `test_phase8` (report_version 3, section order), `test_phase6` (14 golden cases, SmartFake writes explain, maps the new ENTERED_AGAINST_SELECTOR_BAND rule). Intelligence suite: 422 passed.
+
+### 4. Risks
+- v4 asks for one repair call when the model omits or breaks the headline (extra cost under the $2 budget).
+- Daily and weekly build one story per trade (bounded at 60); the daily page skips per-trade news (the day's news is computed once).
+- Grounding allows numbers from IST display strings and story `plain` texts, which slightly widens the allowed-number set.

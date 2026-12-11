@@ -11,7 +11,7 @@ from decimal import Decimal
 logger = logging.getLogger(__name__)
 D = Decimal
 ZERO = Decimal(0)
-METRICS_VERSION = "4"  # 4: opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv
+METRICS_VERSION = "5"  # 4: opt.iv_at_entry, opt.realized_vol_at_entry, opt.iv_rv; 5: story.* and ctx.news_topic_in_hold
 
 ZONES = {"XNSE": "Asia/Kolkata", "XNYS": "America/New_York"}
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "1d": 86400}
@@ -352,6 +352,20 @@ def _operator(instance, summary, out):
         out["error.operator"] = True
 
 
+def _story(instance, summary, ctx, entry_info, out):
+    """Metrics v5: unitless `story.*` keys (entered against the model, structure complete, attribution as % of risk,
+    giveback, closest approach to a sold strike, news reaction while open) and `ctx.news_topic_in_hold`, from the
+    deterministic trade story (services/story.py). Closed trades only; never raises."""
+    if not summary["closed"]:
+        return
+    try:
+        from .story import metrics_for_closed
+
+        out.update(metrics_for_closed(instance, summary, ctx, entry_info, out))
+    except Exception:
+        out["error.story"] = True
+
+
 def compute_metrics(instance, summary, ctx, entry_info, exit_info, flags):
     out = {"metrics_version": METRICS_VERSION, "asset_family": summary["family"]}
     _common(instance, summary, ctx, entry_info, exit_info, out)
@@ -361,5 +375,6 @@ def compute_metrics(instance, summary, ctx, entry_info, exit_info, flags):
         _option(instance, summary, ctx, entry_info, exit_info, out)
     _context(instance, summary, entry_info, out)
     _operator(instance, summary, out)
+    _story(instance, summary, ctx, entry_info, out)
     out["flags"] = sorted(flags)
     return {k: v for k, v in out.items() if v is not None}
