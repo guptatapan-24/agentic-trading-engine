@@ -1,13 +1,95 @@
-import {useState} from 'react'
+import {useState, type ReactNode} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {useSearchParams} from 'react-router-dom'
 import {mutationOptions, request} from '../../api/client'
-import {ConfirmActionDialog, DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber} from '../../components/ui'
+import {ConfirmActionDialog, DataTable, DetailDrawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TerminalPanel, formatNumber} from '../../components/ui'
+import {formatIst} from './time'
 import {IntelligenceTabs} from './IntelligenceTabs'
 import {intelligenceQueries} from './queries'
+import {Term} from './Term'
+import {pct} from './format'
 import type {CalibrationRow, ChangePointRow, ExperimentRow, IntelligenceLesson, LearningEventRow, PerformanceRow} from './types'
+import './intelligence.css'
 
 const VIEWS = ['Feed', 'Lessons', 'Experiments', 'Edge monitor', 'Performance', 'Calibration', 'Weekly', 'What-if'] as const
 type View = typeof VIEWS[number]
+
+/** One plain line at the top of each view (REDESIGN_PLAN.md §8). */
+export const VIEW_DESCRIPTIONS: Record<View, string> = {
+  'Feed': 'A running log of what the system noticed after each closed trade.',
+  'Lessons': 'Patterns being tested over many trades: Early hint, then Looks real, then Proven. One trade never proves anything.',
+  'Experiments': '"Try this next time" plans, tracked on later trades. Nothing about a strategy is changed.',
+  'Edge monitor': 'An alarm when a strategy\'s results suddenly get better or worse.',
+  'Performance': 'Average results by slice (strategy, version, risk profile, context), with likely ranges. Currencies are never added together.',
+  'Calibration': 'Whether predicted chances (like the chance of profit) matched what actually happened over many trades.',
+  'Weekly': 'An AI-written weekly review for each strategy, built from the totals.',
+  'What-if': 'What if the entry filter had been stricter? Simulated on past trades, so treat it as a hint.',
+}
+
+const CONFIDENCE_FROM_STATUS: Record<string, string> = {HYPOTHESIS: 'Early hint', SUPPORTED: 'Looks real', ESTABLISHED: 'Proven', REFUTED: 'Didn\'t hold up', RETIRED: 'Didn\'t hold up'}
+
+function ViewDescription({view}: {view: View}) {
+  return <p className="intel-view-description">{VIEW_DESCRIPTIONS[view]}</p>
+}
+
+/** "Plain summary first, the table one click away", used when the backend sends plain_* fields. */
+function Folded({summary, children}: {summary: string; children: ReactNode}) {
+  return <details className="intel-fold"><summary>{summary}</summary>{children}</details>
+}
+
+const range = (values?: [number, number] | null, asPct = false, digits = 0) =>
+  values && values.length === 2 ? (asPct ? `${pct(values[0], digits)}–${pct(values[1], digits)}` : `${formatNumber(values[0], 1)} to ${formatNumber(values[1], 1)}`) : null
+
+/** The compact numbers line under a lesson: n, hits and rate with its range, effect with its range, q-value. */
+export function ProofLine({lesson}: {lesson: IntelligenceLesson}) {
+  const proof = lesson.proof ?? {}
+  const n = proof.n ?? lesson.n
+  const parts: ReactNode[] = [<span key="n"><Term term="n">n</Term> = {n} trade{n === 1 ? '' : 's'}</span>]
+  if (proof.hits !== undefined && proof.hits !== null) parts.push(<span key="h">{proof.hits} matched{proof.rate !== null && proof.rate !== undefined ? ` (${pct(proof.rate)})` : ''}</span>)
+  const rateRange = range(proof.interval, true)
+  if (rateRange) parts.push(<span key="i"><Term term="Bootstrap interval">range</Term> {rateRange}</span>)
+  const effect = proof.effect_bps ?? lesson.effect_size_bps
+  if (effect !== null && effect !== undefined) {
+    const effectRange = range(proof.effect_interval_bps ?? (lesson.effect_ci_low !== null && lesson.effect_ci_high !== null ? [lesson.effect_ci_low, lesson.effect_ci_high] : null))
+    parts.push(<span key="e">effect {formatNumber(effect, 1)} bps{effectRange ? ` (${effectRange})` : ''}</span>)
+  }
+  const q = proof.q_value ?? lesson.q_value
+  parts.push(<span key="q"><Term term="q-value">q</Term> = {q === null || q === undefined ? 'not testable yet' : q.toFixed(3)}</span>)
+  return <div className="intel-proof" aria-label="Proof">{parts.map((part, index) => <span key={index}>{index > 0 && ' · '}{part}</span>)}</div>
+}
+
+function LessonCard({lesson, onOpen}: {lesson: IntelligenceLesson; onOpen: () => void}) {
+  const label = lesson.confidence_label || CONFIDENCE_FROM_STATUS[lesson.status] || lesson.status
+  const tone = STATUS_TONE[lesson.status] ?? 'neutral'
+  return <article className="intel-card" aria-label={`Lesson ${lesson.id}`}>
+    <div className="intel-card-head">
+      <h3 className="intel-card-title"><button type="button" onClick={onOpen}>{lesson.plain_title || lesson.statement}</button></h3>
+      <span className={`intel-chip intel-chip-${tone}`}>{label}</span>
+    </div>
+    {lesson.plain_summary && <p className="intel-note">{lesson.plain_summary}</p>}
+    <ProofLine lesson={lesson} />
+    <Folded summary="Technical details">
+      <dl className="detail-list">
+        <div><dt>Statement</dt><dd>{lesson.statement}</dd></div>
+        <div><dt>Strategy</dt><dd>{lesson.strategy_key}</dd></div>
+        <div><dt>Status</dt><dd><StatusBadge status={lesson.status} tone={STATUS_TONE[lesson.status]} /></dd></div>
+        <div><dt>Pattern</dt><dd className="mono">{describePredicate(lesson.predicate)}</dd></div>
+        <div><dt>Trades</dt><dd className="mono">n = {lesson.n} ({lesson.supporting_trades} for, {lesson.contradicting_trades} against) · {lesson.forward_trades} later</dd></div>
+        <div><dt><Term term="Posterior">Posterior</Term></dt><dd className="mono">{(lesson.proof?.posterior ?? lesson.posterior_mean)?.toFixed?.(2) ?? '—'}</dd></div>
+        <div><dt>p / q</dt><dd className="mono">{lesson.p_value ?? '—'} / {lesson.q_value ?? '—'}</dd></div>
+        <div><dt>Effect (bps)</dt><dd className="mono">{lesson.effect_size_bps === null ? '—' : `${formatNumber(lesson.effect_size_bps, 1)} (${interval(lesson.effect_ci_low, lesson.effect_ci_high)})`}</dd></div>
+        {lesson.proof?.method && <div><dt>Method</dt><dd>{lesson.proof.method}</dd></div>}
+      </dl>
+    </Folded>
+  </article>
+}
+
+function PlainList({items}: {items: {key: string; title?: string; summary: string; badge?: ReactNode}[]}) {
+  return <div className="intel-cards">{items.map((item) => <article key={item.key} className="intel-card">
+    <div className="intel-card-head">{item.title ? <h3 className="intel-card-title">{item.title}</h3> : <span />}{item.badge}</div>
+    <p className="intel-note">{item.summary}</p>
+  </article>)}</div>
+}
 
 const CHANGE_TONE: Record<string, 'positive' | 'info' | 'warning' | 'critical' | 'neutral'> = {
   EDGE_DECAY: 'critical', EDGE_IMPROVEMENT: 'positive', STABLE: 'neutral', INSUFFICIENT: 'warning',
@@ -46,7 +128,9 @@ export function describeEvent(event: LearningEventRow): string {
 const interval = (low: number | null, high: number | null) => (low === null || high === null ? 'no interval (n < 2)' : `${formatNumber(low, 1)} to ${formatNumber(high, 1)}`)
 
 export function LearningPage() {
-  const [view, setView] = useState<View>('Feed')
+  const [searchParams] = useSearchParams()
+  const requested = searchParams.get('view')
+  const [view, setView] = useState<View>(VIEWS.find((name) => name === requested) ?? 'Feed')
   const [currency, setCurrency] = useState('')
   const [lessonId, setLessonId] = useState<number | null>(null)
   const [strategyKey, setStrategyKey] = useState('')
@@ -107,7 +191,7 @@ export function LearningPage() {
   return <>
     <PageHeader eyebrow="Intelligence" title="What the system has learned" description="Lessons and statistics kept in the database from your closed trades. Nothing is trained: a lesson is a tested statement, and it stays a hypothesis until it holds up over many trades." />
     <IntelligenceTabs />
-    {digest.data && <TerminalPanel id="intelligence-learning-digest" title={`Last ${digest.data.window_days} days`}>
+    {digest.data?.closed_trades && digest.data.lessons && <TerminalPanel id="intelligence-learning-digest" title={`Last ${digest.data.window_days} days`}>
       <dl className="detail-list">
         <div><dt>Closed trades</dt><dd>{digest.data.closed_trades.total}{Object.entries(digest.data.closed_trades.per_currency).map(([code, e]) => ` · ${code}: n = ${e.n}, ${e.wins} winning`).join('')}</dd></div>
         <div><dt>Lessons</dt><dd>{Object.entries(digest.data.lessons.by_status).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(', ')}</dd></div>
@@ -119,30 +203,51 @@ export function LearningPage() {
     </TerminalPanel>}
     <div className="tabs" role="tablist" aria-label="Learning views">{VIEWS.map((name) => <button key={name} role="tab" aria-selected={view === name} className={view === name ? 'active' : ''} onClick={() => setView(name)}>{name}</button>)}</div>
     {view === 'Feed' && (feed.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-feed" title="After every trade, what changed">
+      <ViewDescription view="Feed" />
       {feed.isError ? <ErrorState error={feed.error} compact /> : (feed.data ?? []).length === 0
         ? <EmptyState title="Nothing learned yet" description="After each closed trade this lists new hypotheses, lessons that were supported or contradicted, and shifts in the statistics." />
-        : <ul>{[...(feed.data ?? [])].reverse().map((event) => <li key={event.id}><small>{formatDateTime(event.created_at)}</small> {describeEvent(event)}</li>)}</ul>}
+        : <ul>{[...(feed.data ?? [])].reverse().map((event) => <li key={event.id}><small>{formatIst(event.created_at)}</small> {describeEvent(event)}</li>)}</ul>}
     </TerminalPanel>)}
     {view === 'Lessons' && (lessons.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-lessons" title="Lessons">
-      {lessons.isError ? <ErrorState error={lessons.error} compact /> : <DataTable rows={lessons.data ?? []} columns={lessonColumns} getRowKey={(l) => l.id} selectedRowKey={lessonId} onRowSelect={(l) => setLessonId(l.id)} caption="Lessons" emptyTitle="No lessons yet" emptyDescription="Lessons appear when a review proposes a testable pattern. They stay hypotheses for a long time, which is correct." />}
+      <ViewDescription view="Lessons" />
+      {lessons.isError ? <ErrorState error={lessons.error} compact /> : (lessons.data ?? []).some((l) => l.plain_title)
+        ? <div className="intel-cards">{(lessons.data ?? []).map((l) => <LessonCard key={l.id} lesson={l} onOpen={() => setLessonId(l.id)} />)}</div>
+        : <DataTable rows={lessons.data ?? []} columns={lessonColumns} getRowKey={(l) => l.id} selectedRowKey={lessonId} onRowSelect={(l) => setLessonId(l.id)} caption="Lessons" emptyTitle="No lessons yet" emptyDescription="Lessons appear when a review proposes a testable pattern. They stay hypotheses for a long time, which is correct." />}
     </TerminalPanel>)}
     {view === 'Performance' && (performance.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-performance" title="Performance by slice (per currency, never summed across currencies)" actions={<select aria-label="Currency filter" value={currency} onChange={(event) => setCurrency(event.target.value)}><option value="">All currencies</option>{currencies.map((code) => <option key={code} value={code}>{code}</option>)}</select>}>
-      {performance.isError ? <ErrorState error={performance.error} compact /> : <DataTable rows={performance.data ?? []} columns={performanceColumns} getRowKey={(r) => `${r.strategy_key}|${r.strategy_version}|${r.instrument}|${r.regime}|${r.structure}|${r.mode}|${r.currency}`} caption="Performance" emptyTitle="No statistics yet" emptyDescription="Statistics appear after the first closed trade." />}
+      <ViewDescription view="Performance" />
+      {performance.isError ? <ErrorState error={performance.error} compact /> : (() => {
+        const rows = performance.data ?? []
+        const key = (r: PerformanceRow) => `${r.strategy_key}|${r.strategy_version}|${r.instrument}|${r.regime}|${r.structure}|${r.mode}|${r.currency}|${r.risk_profile ?? ''}|${r.context ?? ''}`
+        const table = <DataTable rows={rows} columns={performanceColumns} getRowKey={key} caption="Performance" emptyTitle="No statistics yet" emptyDescription="Statistics appear after the first closed trade." />
+        const plain = rows.filter((r) => r.plain_summary)
+        if (!plain.length) return table
+        return <><PlainList items={plain.map((r) => ({key: key(r), title: [r.strategy_key, r.currency].filter(Boolean).join(' · '), summary: r.plain_summary ?? '', badge: <small className="intel-proof"><Term term="n">n</Term> = {r.n}</small>}))} /><Folded summary="Show the full table">{table}</Folded></>
+      })()}
     </TerminalPanel>)}
     {view === 'Calibration' && (calibration.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-calibration" title="Is the model's probability of profit right?">
-      {calibration.isError ? <ErrorState error={calibration.error} compact /> : <DataTable rows={calibration.data ?? []} columns={calibrationColumns} getRowKey={(r) => `${r.strategy_key}|${r.bin}`} caption="Calibration" emptyTitle="No calibration data" emptyDescription="Needs closed option trades with a recorded probability of profit." />}
+      <ViewDescription view="Calibration" />
+      {calibration.isError ? <ErrorState error={calibration.error} compact /> : (() => {
+        const rows = calibration.data ?? []
+        const table = <DataTable rows={rows} columns={calibrationColumns} getRowKey={(r) => `${r.strategy_key}|${r.bin}`} caption="Calibration" emptyTitle="No calibration data" emptyDescription="Needs closed option trades with a recorded probability of profit." />
+        const plain = rows.filter((r) => r.plain_summary)
+        if (!plain.length) return table
+        return <><PlainList items={plain.map((r) => ({key: `${r.strategy_key}|${r.bin}`, title: r.strategy_key || 'All strategies', summary: r.plain_summary ?? '', badge: <small className="intel-proof"><Term term="n">n</Term> = {r.n}{r.brier !== null ? <> · <Term term="Brier score">Brier</Term> {r.brier.toFixed(3)}</> : null}</small>}))} /><Folded summary="Show the full table">{table}</Folded></>
+      })()}
       <small>Calibration needs many trades. Small bins are shown for transparency and never raise an alarm.</small>
     </TerminalPanel>)}
     {view === 'Weekly' && <TerminalPanel id="intelligence-learning-weekly" title="Aggregated strategy reviews (hypotheses with test plans, never instructions)" actions={<div className="row-actions">
       <input aria-label="Strategy key" placeholder="STRATEGY_KEY" value={strategyKey} onChange={(event) => setStrategyKey(event.target.value)} />
       <button className="button-secondary" disabled={!strategyKey.trim() || requestWeekly.isPending} onClick={() => requestWeekly.mutate()}>{requestWeekly.isPending ? 'Queuing…' : 'Review now'}</button>
     </div>}>
+      <ViewDescription view="Weekly" />
       {requestWeekly.isSuccess && <small>Queued. It appears here when the model has answered.</small>}
       {weekly.isLoading ? <Skeleton lines={4} /> : weekly.isError ? <ErrorState error={weekly.error} compact /> : (weekly.data ?? []).length === 0
         ? <EmptyState title="No weekly reviews yet" description="They run once a week per strategy, and say 'insufficient data' until there are enough closed trades." />
-        : (weekly.data ?? []).map((row) => <article key={row.id} className="panel"><header className="row-actions"><strong>{row.strategy_key}</strong><StatusBadge status={row.is_fallback ? 'RULE-BASED' : row.verdict} tone={row.is_fallback ? 'warning' : 'neutral'} /><small>n = {row.sample_n} · {formatDateTime(row.created_at)}</small></header><p>{row.summary}</p></article>)}
+        : (weekly.data ?? []).map((row) => <article key={row.id} className="panel"><header className="row-actions"><strong>{row.strategy_key}</strong><StatusBadge status={row.is_fallback ? 'RULE-BASED' : row.verdict} tone={row.is_fallback ? 'warning' : 'neutral'} /><small>n = {row.sample_n} · {formatIst(row.created_at)}</small></header>{(row.plain_bullets ?? []).length > 0 && <ul>{(row.plain_bullets ?? []).map((bullet, index) => <li key={index}>{bullet}</li>)}</ul>}<p>{row.summary}</p></article>)}
     </TerminalPanel>}
     {view === 'What-if' && <TerminalPanel id="intelligence-learning-whatif" title="What if the entry gates had been tighter? (option trades, hypotheses only)" actions={<input aria-label="Strategy key" placeholder="STRATEGY_KEY" value={strategyKey} onChange={(event) => setStrategyKey(event.target.value)} />}>
+      <ViewDescription view="What-if" />
       {!strategyKey.trim() ? <EmptyState title="Enter a strategy key" description="For example RPS_OPTIONS_AUTO_SELECTOR." /> : sweep.isLoading ? <Skeleton lines={4} /> : sweep.isError ? <ErrorState error={sweep.error} compact /> : sweep.data && <>
         <ul>{sweep.data.warnings.map((w) => <li key={w}><small>{w}</small></li>)}</ul>
         <DataTable rows={sweep.data.results} getRowKey={(r) => `${r.filter}|${r.threshold}`} caption="Filter sweep" emptyTitle="Nothing to show" emptyDescription={`n = ${sweep.data.n_trades} option trades.`} columns={[
@@ -156,6 +261,7 @@ export function LearningPage() {
       </>}
     </TerminalPanel>}
     {view === 'Experiments' && (experiments.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-experiments" title="Try next time: measurement plans (hypotheses, nothing is changed)">
+      <ViewDescription view="Experiments" />
       {experiments.isError ? <ErrorState error={experiments.error} compact /> : <>
         <p><small>Each plan compares trades with and without a condition that looked relevant. A result only counts after the minimum number of matching trades, and is judged together with the other plans so luck is not mistaken for a pattern.</small></p>
         <DataTable rows={experiments.data ?? []} getRowKey={(e) => e.id} caption="Experiments" emptyTitle="No experiments yet" emptyDescription="After a closed trade, the rule findings can propose up to three measurement plans." columns={[
@@ -173,8 +279,10 @@ export function LearningPage() {
       </>}
     </TerminalPanel>)}
     {view === 'Edge monitor' && (changePoints.isLoading ? <Skeleton lines={5} /> : <TerminalPanel id="intelligence-learning-edge" title="Is a strategy's edge fading? (per currency, always with n)">
+      <ViewDescription view="Edge monitor" />
       {changePoints.isError ? <ErrorState error={changePoints.error} compact /> : <>
-        <DataTable rows={changePoints.data ?? []} getRowKey={(c) => `${c.strategy_key}|${c.currency}|${c.metric}`} caption="Edge monitor" emptyTitle="Nothing monitored yet" emptyDescription="The monitor needs at least 15 closed trades of a strategy before it can say anything." columns={[
+        {(changePoints.data ?? []).some((c) => c.plain_summary) && <PlainList items={(changePoints.data ?? []).filter((c) => c.plain_summary).map((c) => ({key: `${c.strategy_key}|${c.currency}|${c.metric}`, title: c.plain_title || `${c.strategy_key} · ${c.currency}`, summary: c.plain_summary ?? '', badge: <span className="row-actions"><StatusBadge status={c.status.replaceAll('_', ' ')} tone={CHANGE_TONE[c.status]} /><small className="intel-proof"><Term term="n">n</Term> = {c.n} · <Term term="CUSUM">CUSUM</Term></small></span>}))} />}
+        {(() => { const table = <DataTable rows={changePoints.data ?? []} getRowKey={(c) => `${c.strategy_key}|${c.currency}|${c.metric}`} caption="Edge monitor" emptyTitle="Nothing monitored yet" emptyDescription="The monitor needs at least 15 closed trades of a strategy before it can say anything." columns={[
           {id: 's', header: 'Strategy', cell: (c: ChangePointRow) => <div className="primary-cell"><strong>{c.strategy_key}</strong><span>{c.currency} · {SERIES_LABEL[c.metric] ?? c.metric}</span></div>},
           {id: 'status', header: 'Status', cell: (c: ChangePointRow) => <StatusBadge status={c.status.replaceAll('_', ' ')} tone={CHANGE_TONE[c.status]} />},
           {id: 'n', header: 'n', align: 'right' as const, className: 'mono', cell: (c: ChangePointRow) => c.n},
@@ -182,6 +290,7 @@ export function LearningPage() {
           {id: 'drift', header: 'Cumulative drift', align: 'right' as const, className: 'mono', cell: (c: ChangePointRow) => c.statistic === null || c.threshold === null ? '—' : `${c.statistic.toFixed(1)} of ${c.threshold.toFixed(0)}`},
           {id: 'note', header: 'What it says', cell: (c: ChangePointRow) => c.note},
         ]} />
+        return (changePoints.data ?? []).some((c) => c.plain_summary) ? <Folded summary="Show the full table">{table}</Folded> : table })()}
         <small>A flag to look at a strategy, not a verdict: small samples raise false alarms (about 1 stable strategy in 20 within 50 trades), small drops need many trades to be seen, and a change in market conditions looks the same as a broken edge.</small>
       </>}
     </TerminalPanel>)}

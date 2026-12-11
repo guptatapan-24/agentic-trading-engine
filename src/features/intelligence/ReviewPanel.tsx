@@ -3,6 +3,7 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {ApiError, mutationOptions, request} from '../../api/client'
 import {ConfirmActionDialog, DataTable, EmptyState, ErrorState, Skeleton, StatusBadge, TerminalPanel} from '../../components/ui'
 import {intelligenceQueries} from './queries'
+import {ExplainView} from './story'
 import type {IntelligenceMistake, IntelligenceSuggestion} from './types'
 
 type Decision = 'accept' | 'acknowledge' | 'reject'
@@ -59,7 +60,9 @@ function SuggestionCard({suggestion, onDecide, busy}: {suggestion: IntelligenceS
   </article>
 }
 
-export function ReviewPanel({episodeId}: {episodeId: number}) {
+/** The AI review of a closed trade. `storyShown` hides the headline and "why" of the explanation when the caller
+ *  already shows them above (the episode drawer), so they are not repeated. */
+export function ReviewPanel({episodeId, storyShown = false}: {episodeId: number; storyShown?: boolean}) {
   const queryClient = useQueryClient()
   const review = useQuery(intelligenceQueries.review(episodeId))
   const [pending, setPending] = useState<{suggestion: IntelligenceSuggestion; decision: Decision} | null>(null)
@@ -95,6 +98,9 @@ export function ReviewPanel({episodeId}: {episodeId: number}) {
   return <>
     {item.is_fallback && <ErrorState title="Rule-based review only" error={new Error('The language-model review was not available for this trade, so only deterministic findings are shown and no suggestions were generated.')} compact />}
     {item.needs_rereview && <ErrorState title="Net P&L changed after this review" error={new Error('A late commission correction moved the result materially. A re-run is recommended.')} compact />}
+    {item.explain && (!storyShown || (item.explain.next_time ?? []).length > 0 || item.explain.analyst_note) && <TerminalPanel id="intelligence-review-explain" title={storyShown ? 'Next time' : 'What happened and why'} collapsible={false}>
+      <ExplainView explain={item.explain} show={storyShown ? 'rest' : 'all'} />
+    </TerminalPanel>}
     <TerminalPanel id="intelligence-review-summary" title="Review" badge={<StatusBadge status={item.is_fallback ? 'FALLBACK' : item.outcome_class} tone="neutral" />}>
       <dl className="detail-list">
         <div><dt>Process grade</dt><dd>{item.process_grade || 'not graded'}</dd></div>

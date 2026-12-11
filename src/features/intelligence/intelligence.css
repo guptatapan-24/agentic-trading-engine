@@ -1,0 +1,128 @@
+/* Intelligence feature styles. Every class is prefixed with intel- so nothing leaks into other pages. */
+
+.intel-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.intel-muted { color: var(--text-muted); font-size: .78rem; }
+.intel-note { color: var(--text-soft); line-height: 1.6; }
+.intel-subheading { margin: .9rem 0 .45rem; color: var(--text-soft); font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.intel-headline { margin: .5rem 0; color: var(--text); font-size: 1rem; line-height: 1.55; }
+.intel-view-description { margin: 0 0 .9rem; color: var(--text-soft); font-size: .82rem; line-height: 1.5; }
+
+/* Glossary term */
+.intel-term { border-bottom: 1px dotted var(--text-muted); cursor: help; }
+.intel-term:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 2px; }
+
+/* Chips and tags */
+.intel-chip { display: inline-flex; align-items: center; padding: .22rem .6rem; border: 1px solid transparent; border-radius: 999px; font-size: .74rem; font-weight: 650; white-space: nowrap; }
+.intel-chip-positive { color: var(--positive); background: var(--positive-soft); border-color: var(--border-positive); }
+.intel-chip-critical { color: var(--critical); background: var(--critical-soft); border-color: var(--border-critical); }
+.intel-chip-warning { color: var(--warning); background: var(--warning-soft); border-color: var(--border-warning); }
+.intel-chip-info { color: var(--info); background: var(--info-soft); }
+.intel-chip-neutral { color: var(--text-soft); background: var(--neutral-soft); border-color: var(--border); }
+.intel-tag { display: inline-block; margin-left: .4rem; padding: .05rem .35rem; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-muted); font-size: .66rem; }
+.intel-source { color: var(--text-muted); font-size: .72rem; }
+.intel-source-ai { color: var(--info); }
+
+/* Sections */
+.intel-section-primary { border-color: var(--border-strong); }
+.intel-technical-divider { margin: 1.6rem 0 .6rem; color: var(--text-muted); font-size: .7rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.intel-block + .intel-block { margin-top: 1rem; }
+
+/* Verdict card */
+.intel-verdict { display: grid; gap: .7rem; padding: .4rem .2rem; }
+.intel-verdict-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .6rem 1.2rem; }
+.intel-verdict-result { font-size: 1.9rem; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.intel-verdict-result small { margin-left: .5rem; color: var(--text-muted); font-size: .8rem; font-weight: 500; }
+.intel-verdict-meta, .intel-explain-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
+.intel-flags { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
+.intel-flags li { display: flex; gap: .45rem; align-items: flex-start; color: var(--warning); font-size: .8rem; }
+.intel-flags svg { width: 15px; height: 15px; flex: 0 0 auto; margin-top: .1rem; }
+
+/* Reasons */
+.intel-reasons ul { display: grid; gap: .2rem; margin: 0; padding: 0; list-style: none; }
+.intel-reason { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: start; gap: .65rem; padding: .55rem .2rem; border-bottom: 1px solid var(--border); line-height: 1.5; }
+.intel-reason:last-child { border-bottom: 0; }
+.intel-reason-icon { width: 17px; height: 17px; margin-top: .15rem; }
+.intel-reason-helped .intel-reason-icon { color: var(--positive); }
+.intel-reason-hurt .intel-reason-icon { color: var(--critical); }
+.intel-reason-neutral .intel-reason-icon { color: var(--warning); }
+.intel-reason-data .intel-reason-icon { color: var(--text-muted); }
+.intel-reason-impact { text-align: right; white-space: nowrap; }
+
+/* Numbered steps */
+.intel-steps { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+.intel-steps li { display: flex; gap: .7rem; align-items: flex-start; line-height: 1.5; }
+.intel-step-number { display: inline-grid; place-items: center; width: 22px; height: 22px; flex: 0 0 auto; border: 1px solid var(--border-strong); border-radius: 50%; color: var(--text-soft); font-size: .72rem; font-weight: 700; }
+
+/* Stat strip */
+.intel-stat-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .8rem; }
+.intel-stat-warning .metric-card-value { color: var(--warning); }
+
+/* Chart */
+.intel-chart { margin: 0; }
+.intel-chart-markers { display: flex; flex-wrap: wrap; gap: .35rem 1.1rem; margin: .6rem 0 0; padding: 0; list-style: none; color: var(--text-soft); font-size: .76rem; }
+.intel-chart-markers b { color: var(--text); font-weight: 600; }
+
+/* News cards */
+.intel-news { display: grid; gap: .8rem; }
+.intel-news-card { display: grid; gap: .5rem; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-subtle); }
+.intel-news-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; color: var(--text-muted); font-size: .74rem; }
+.intel-news-title { margin: 0; color: var(--text); font-size: .9rem; font-weight: 600; }
+.intel-news-reaction { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; color: var(--text-soft); font-size: .78rem; }
+.intel-news-trades { display: grid; gap: .2rem; margin: 0; padding: 0; list-style: none; font-size: .8rem; }
+.intel-news-trades li { display: flex; justify-content: space-between; gap: 1rem; }
+.intel-footnote { margin: .7rem 0 0; color: var(--text-muted); font-size: .72rem; font-style: italic; }
+
+/* Gate checks */
+.intel-gates { display: grid; gap: 0; }
+.intel-gate { display: grid; grid-template-columns: minmax(140px, 1.2fr) auto minmax(120px, 1fr) auto; align-items: center; gap: .4rem 1rem; padding: .7rem .2rem; border-bottom: 1px solid var(--border); }
+.intel-gate:last-child { border-bottom: 0; }
+.intel-gate-name { font-weight: 600; }
+.intel-gate-values { color: var(--text-soft); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.intel-gate-plain { grid-column: 1 / -1; margin: 0; color: var(--text-muted); font-size: .78rem; line-height: 1.5; }
+
+/* Explain / story */
+.intel-explain { display: grid; gap: .4rem; margin-bottom: 1rem; }
+.intel-story { display: grid; gap: .6rem; margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-raised); }
+.intel-now { display: grid; gap: .5rem; }
+
+/* Folds */
+.intel-fold { margin-top: .7rem; }
+.intel-fold > summary { cursor: pointer; color: var(--text-soft); font-size: .78rem; }
+.intel-fold[open] > summary { margin-bottom: .6rem; }
+
+/* Lesson / learning cards */
+.intel-cards { display: grid; gap: .8rem; }
+.intel-card { display: grid; gap: .5rem; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-subtle); }
+.intel-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem 1rem; }
+.intel-card-title { margin: 0; color: var(--text); font-size: .95rem; font-weight: 600; line-height: 1.45; }
+.intel-card-title button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.intel-card-title button:hover { text-decoration: underline; }
+.intel-proof { color: var(--text-soft); font-size: .76rem; font-variant-numeric: tabular-nums; line-height: 1.6; }
+
+/* Live: strike distance bar */
+.intel-strike-row { display: grid; grid-template-columns: minmax(150px, auto) minmax(80px, 1fr); align-items: center; gap: .8rem; padding: .3rem 0; }
+.intel-bar { height: 6px; border-radius: 3px; background: var(--neutral-soft); overflow: hidden; }
+.intel-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--positive); }
+.intel-bar-warning > span { background: var(--warning); }
+.intel-bar-critical > span { background: var(--critical); }
+.intel-alert-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.intel-alert-list li { line-height: 1.5; }
+
+/* Episodes table */
+.intel-verdict-cell { display: grid; gap: .25rem; max-width: 340px; }
+.intel-verdict-cell span:last-child:not(.intel-chip) { overflow: hidden; color: var(--text-muted); font-size: .74rem; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Today page */
+.intel-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.intel-toggle > * { padding: .35rem .85rem; border: 0; background: transparent; color: var(--text-soft); font-size: .78rem; text-decoration: none; cursor: pointer; }
+.intel-toggle > .active { background: var(--accent-soft); color: var(--text); }
+.intel-dayline { margin: 0 0 .8rem; color: var(--text-soft); font-size: .86rem; }
+
+@media (max-width: 720px) {
+  .intel-gate { grid-template-columns: 1fr auto; }
+  .intel-gate-values { grid-column: 1 / -1; }
+  .intel-reason { grid-template-columns: 20px minmax(0, 1fr); }
+  .intel-reason-impact { grid-column: 2; text-align: left; }
+  .intel-verdict-result { font-size: 1.5rem; }
+  .intel-strike-row { grid-template-columns: 1fr; gap: .3rem; }
+}

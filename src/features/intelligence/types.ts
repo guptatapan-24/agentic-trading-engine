@@ -39,6 +39,9 @@ export interface IntelligenceEpisode {
   exit_subtype: string
   data_quality_flags: string[]
   fill_count: number
+  verdict?: VerdictCode | string | null
+  verdict_label?: string | null
+  headline?: string | null
 }
 
 export interface IntelligenceEpisodeLeg {
@@ -124,6 +127,7 @@ export interface IntelligenceReview {
   mistakes: IntelligenceMistake[]
   suggestions: IntelligenceSuggestion[]
   needs_rereview: boolean
+  explain?: TradeExplain | null
 }
 
 export interface LiveSnapshot {
@@ -150,6 +154,10 @@ export interface LiveAlertRow {
   occurrences: number
   first_seen: string
   last_seen: string
+  /** Optional alert life cycle (when the backend provides it). Without it every alert is treated as active. */
+  active?: boolean
+  status?: string
+  cleared_at?: string | null
 }
 
 export interface OpenEpisodeRow extends IntelligenceEpisode {
@@ -164,6 +172,7 @@ export interface EpisodeLive {
   alerts: LiveAlertRow[]
   notes: string[]
   is_open: boolean
+  story_now?: StoryNow | null
 }
 
 export interface LiveCommentary {
@@ -172,6 +181,85 @@ export interface LiveCommentary {
   label: string
   snapshot_id: number
   model: string
+  explain?: TradeExplain | null
+}
+
+// ------------------------------------------------------------------ readability redesign (REDESIGN_CONTRACTS.md)
+export type VerdictCode = 'GOOD_TRADE' | 'LUCKY_WIN' | 'UNLUCKY_LOSS' | 'BAD_TRADE' | 'NOT_ENOUGH_INFO'
+export type ReasonDirection = 'helped' | 'hurt' | 'neutral' | 'data'
+export type ReasonConfidence = 'high' | 'approx' | 'low'
+
+export interface StoryReason {
+  code?: string
+  direction: ReasonDirection
+  /** Report blocks use `text`; the story itself uses `plain`. */
+  text?: string
+  plain?: string
+  impact?: number | null
+  currency?: string
+  confidence?: ReasonConfidence
+  numbers?: Record<string, unknown>
+  evidence_refs?: string[]
+}
+
+export interface GateCheck {
+  key: string
+  name: string
+  plain?: string
+  value: number | null
+  threshold: number | null
+  margin?: number | null
+  passed: boolean | null
+  enforced?: boolean
+}
+
+export interface NewsReaction {
+  window_minutes?: number
+  underlying?: string
+  change_pct?: number | null
+  expected_abs_pct?: number | null
+  abnormal_pct?: number | null
+  baseline_n?: number | null
+  label?: 'BIG' | 'SMALL' | 'NONE' | 'UNAVAILABLE' | string
+  paper_delayed?: boolean
+}
+
+export interface NewsImpactItem {
+  item_id?: number
+  published_at?: string | null
+  source?: string
+  title?: string
+  kind?: string
+  relevance?: string | null
+  topic?: string | null
+  relevance_source?: string
+  reaction?: NewsReaction | null
+  trades?: {episode_id: number; strategy?: string; pnl_change: number | null; currency: string}[]
+  plain?: string
+}
+
+export interface StatItem {
+  label: string
+  value: number | string | null
+  unit?: 'INR' | '%' | 'days' | 'text' | 'number' | string
+  currency?: string
+  tone?: 'positive' | 'negative' | 'neutral' | 'warning'
+  hint?: string
+}
+
+export type ChartMarkerKind = 'entry' | 'alert' | 'news' | 'peak' | 'worst' | 'exit'
+
+export interface VerdictBlock {
+  type: 'verdict'
+  verdict?: VerdictCode | string | null
+  label?: string
+  headline?: string
+  so_far?: boolean
+  source?: 'AI' | 'TEMPLATE' | string
+  result?: {value: number | string | null; currency?: string; basis?: string} | null
+  status?: string
+  flags?: string[]
+  subtitle?: string
 }
 
 export type ReportBlock =
@@ -179,11 +267,44 @@ export type ReportBlock =
   | {type: 'table'; columns: string[]; rows: (string | number)[][]}
   | {type: 'text'; text: string}
   | {type: 'list'; items: string[]}
+  | VerdictBlock
+  | {type: 'reasons'; title?: string; items?: StoryReason[]}
+  | {type: 'stat_strip'; items?: StatItem[]}
+  | {type: 'chart_series'; unit?: string; currency?: string; points?: {t: string; v: number | null}[]; markers?: {t: string; kind: ChartMarkerKind | string; label?: string}[]}
+  | {type: 'news_impact'; items?: NewsImpactItem[]}
+  | {type: 'gate_checks'; items?: GateCheck[]}
+  | {type: 'steps'; items?: string[]}
+
+export type SectionImportance = 'primary' | 'secondary' | 'technical'
+
+export interface ReportSection {
+  id: string
+  title: string
+  importance?: SectionImportance
+  default_open?: boolean
+  blocks: ReportBlock[]
+}
+
+/** AI (or template) explanation stored on a review and returned by live commentary (contract §3). */
+export interface TradeExplain {
+  headline?: string
+  verdict?: VerdictCode | string
+  why?: {text: string; direction?: ReasonDirection; reason_code?: string; evidence_refs?: string[]}[]
+  next_time?: string[]
+  analyst_note?: string
+  source?: 'AI' | 'TEMPLATE' | string
+}
+
+export interface StoryNow {
+  headline?: string
+  reasons?: StoryReason[]
+  verdict?: {code?: string; so_far?: boolean; plain?: string} | null
+}
 
 export interface TradeReport {
   episode_id: number
   title: string
-  sections: {id: string; title: string; blocks: ReportBlock[]}[]
+  sections: ReportSection[]
   report_version?: string
   content_hash?: string
   frozen?: boolean
@@ -216,6 +337,22 @@ export interface IntelligenceLesson {
   created_at: string
   evidence?: {episode_id: number; verdict: string; outcome_value: number | null; weight: number; forward: boolean; origin: boolean}[]
   note?: string
+  plain_title?: string
+  plain_summary?: string
+  confidence_label?: string
+  proof?: LessonProof | null
+}
+
+export interface LessonProof {
+  n?: number
+  hits?: number | null
+  rate?: number | null
+  interval?: [number, number] | null
+  effect_bps?: number | null
+  effect_interval_bps?: [number, number] | null
+  q_value?: number | null
+  posterior?: number | null
+  method?: string
 }
 
 export interface LearningEventRow {
@@ -285,6 +422,8 @@ export interface ChangePointRow {
   change_index: number | null
   change_at: string | null
   note: string
+  plain_title?: string
+  plain_summary?: string
 }
 
 export interface PerformanceRow {
@@ -306,6 +445,7 @@ export interface PerformanceRow {
   shrunk_mean_bps?: number | null
   shrunk_sd_bps?: number | null
   shrinkage?: number | null
+  plain_summary?: string
 }
 
 export interface CalibrationRow {
@@ -316,6 +456,7 @@ export interface CalibrationRow {
   predicted_mean: number | null
   observed_rate: number | null
   brier: number | null
+  plain_summary?: string
 }
 
 export interface LearningDigest {
@@ -359,6 +500,8 @@ export interface WeeklyReviewRow {
   created_at: string
   strengths?: {description: string; evidence_refs: string[]}[]
   lesson_proposals?: {statement: string; test_plan: string; evidence_refs: string[]}[]
+  /** Plain-English bullets (contract §5, "weekly reviews gain plain bullets"); field name assumed. */
+  plain_bullets?: string[]
 }
 
 export interface CounterfactualResult {
@@ -390,7 +533,7 @@ export interface DailyReport {
   content_hash: string
   frozen: boolean
   artifact_id: number | null
-  sections: {id: string; title: string; blocks: ReportBlock[]}[]
+  sections: ReportSection[]
 }
 
 export interface SessionRow {

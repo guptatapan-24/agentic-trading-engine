@@ -66,7 +66,7 @@ test('commentary is on demand, idempotent and clearly labelled', async () => {
   mockApi()
   const user = userEvent.setup()
   wrap(<LivePage />)
-  await user.click(await screen.findByRole('button', {name: 'Explain these numbers'}))
+  await user.click(await screen.findByRole('button', {name: 'Explain so far'}))
   expect(await screen.findByText(/not an alert and not advice/)).toBeInTheDocument()
   const post = calls.find((c) => c.method === 'POST')!
   expect(post.path).toContain('/live-commentary')
@@ -167,7 +167,7 @@ test('the sessions page shows the daily report, the live-view notice and stored 
   expect(screen.getByLabelText('Report provenance')).toHaveTextContent('Live view (not frozen')
   expect(screen.getByLabelText('Report provenance')).toHaveTextContent('content hash cdcdcdcdcdcdcdcd')
   expect(await screen.findByLabelText('Stored sessions')).toHaveTextContent('XNSE 2026-10-14 (final)')
-  expect(screen.getByRole('tab', {name: 'Sessions'})).toBeInTheDocument()
+  expect(screen.getByRole('tab', {name: 'Today'})).toBeInTheDocument()
 })
 
 test('choosing an exchange asks the server for exactly that report and downloads the PDF under the server file name', async () => {

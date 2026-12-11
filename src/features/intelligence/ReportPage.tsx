@@ -22,8 +22,8 @@ export function ReportPage() {
   }
 
   return <>
-    <PageHeader eyebrow="Intelligence / Report" title={report.data?.title ?? 'Trade report'} description="Facts, parameters, predicted versus actual, and the checked model commentary for one trade."
-      actions={<><Link className="button-secondary" to="/intelligence/episodes">Back to episodes</Link>
+    <PageHeader eyebrow="Intelligence / Trades / Report" title={report.data?.title ?? 'Trade report'} description="What happened and why first; the full technical record is folded below. Downloads follow the same order."
+      actions={<><Link className="button-secondary" to="/intelligence/episodes">Back to trades</Link>
         <button className="button-secondary" onClick={() => void download('pdf')} disabled={!report.data}>Download PDF</button>
         <button className="button-secondary" onClick={() => void download('html')} disabled={!report.data}>Download HTML</button>
         <button className="button-secondary" onClick={() => void download('markdown')} disabled={!report.data}>Download Markdown</button></>} />

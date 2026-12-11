@@ -5,7 +5,10 @@ import {intelligenceQueries} from './queries'
 import {Link} from 'react-router-dom'
 import {IntelligenceTabs} from './IntelligenceTabs'
 import {ReviewPanel} from './ReviewPanel'
-import type {IntelligenceEpisode, LiveSnapshot} from './types'
+import {signedMoney} from './format'
+import {ReasonList, SourceLabel, VerdictChip} from './story'
+import type {IntelligenceEpisode, IntelligenceEpisodeDetail, LiveSnapshot, StoryReason} from './types'
+import './intelligence.css'
 
 const FLAG_HELP: Record<string, string> = {
   PAPER_DELAYED_DATA: 'Paper trading on delayed market data: bar timestamps lag the fills.',
@@ -52,6 +55,30 @@ function OpenTradeLive({episodeId, currency}: {episodeId: number; currency: stri
   </TerminalPanel>
 }
 
+/** The plain story at the top of the drawer: result, verdict, headline and the main reasons (when the backend has them). */
+function EpisodeStory({detail, row}: {detail: IntelligenceEpisodeDetail; row?: IntelligenceEpisode}) {
+  const isOpen = detail.status === 'OPEN'
+  const review = useQuery(intelligenceQueries.review(isOpen ? null : detail.id))
+  const live = useQuery(intelligenceQueries.live(isOpen ? detail.id : null))
+  const explain = review.data?.explain ?? null
+  const storyNow = live.data?.story_now ?? null
+  const verdict = explain?.verdict ?? storyNow?.verdict?.code ?? row?.verdict ?? null
+  const headline = explain?.headline ?? storyNow?.headline ?? row?.headline ?? null
+  const reasons: StoryReason[] = explain?.why?.length
+    ? explain.why.map((item) => ({direction: item.direction ?? 'neutral', text: item.text, code: item.reason_code}))
+    : (storyNow?.reasons ?? []).slice(0, 3)
+  if (!verdict && !headline && !reasons.length) return null
+  const result = isOpen ? live.data?.latest?.mark_pnl ?? null : detail.net_pnl
+  return <section className="intel-story" aria-label="Trade story">
+    <div className="intel-verdict-top">
+      <div className={`intel-verdict-result ${tone(result)}`}>{result === null ? '—' : signedMoney(result, detail.currency)}<small>{isOpen ? 'so far (open)' : detail.pnl_basis === 'FILLS' ? 'net, from fills' : 'net, estimated'}</small></div>
+      <div className="intel-verdict-meta"><VerdictChip code={verdict} soFar={isOpen} label={row?.verdict_label} /><SourceLabel source={explain?.source ?? (storyNow ? 'TEMPLATE' : null)} /></div>
+    </div>
+    {headline && <p className="intel-headline">{headline}</p>}
+    {reasons.length > 0 && <ReasonList items={reasons} title="Why" />}
+  </section>
+}
+
 export function EpisodesPage() {
   const [status, setStatus] = useState('')
   const [currency, setCurrency] = useState('')
@@ -81,12 +108,15 @@ export function EpisodesPage() {
     {id: 'opened', header: 'Opened', cell: (row: IntelligenceEpisode) => formatDateTime(row.opened_at)},
     {id: 'hold', header: 'Held', cell: (row: IntelligenceEpisode) => duration(row.hold_seconds)},
     {id: 'exit', header: 'Exit', cell: (row: IntelligenceEpisode) => row.exit_reason ? row.exit_reason.replaceAll('_', ' ') : '—'},
+    {id: 'verdict', header: 'Verdict', cell: (row: IntelligenceEpisode) => row.verdict || row.headline
+      ? <div className="intel-verdict-cell"><VerdictChip code={row.verdict} soFar={row.status === 'OPEN'} label={row.verdict_label} />{row.headline && <span title={row.headline}>{row.headline}</span>}</div>
+      : '—'},
     {id: 'net', header: 'Net P&L', align: 'right' as const, className: 'mono', cell: (row: IntelligenceEpisode) => <span className={tone(row.net_pnl)}>{formatNumber(row.net_pnl, 2)} {row.currency}{row.pnl_basis !== 'FILLS' ? ' (est.)' : ''}{row.status === 'OPEN' ? ' (so far)' : ''}</span>},
     {id: 'flags', header: 'Flags', align: 'right' as const, cell: (row: IntelligenceEpisode) => row.data_quality_flags.length ? <span title={row.data_quality_flags.join(', ')}>{row.data_quality_flags.length}</span> : '—'},
   ]
 
   return <>
-    <PageHeader eyebrow="Intelligence" title="Trade episodes" description="Every round trip of every strategy, rebuilt from attributed fills. Advisory only: nothing here places or changes a trade." />
+    <PageHeader eyebrow="Intelligence" title="Trades" description="Every trade from first fill to full exit as one row. Click a row for its story, the AI review and the full report. Advisory only: nothing here places or changes a trade." />
     <IntelligenceTabs />
     {episodes.isError && <ErrorState title="Could not load episodes" error={episodes.error} onRetry={() => void episodes.refetch()} />}
     {episodes.isLoading && <Skeleton lines={6} height={320} />}
@@ -107,6 +137,9 @@ export function EpisodesPage() {
       {detail.isLoading && <Skeleton lines={5} />}
       {detail.isError && <ErrorState error={detail.error} compact />}
       {detail.data && <>
+        <EpisodeStory detail={detail.data} row={rows.find((row) => row.id === detail.data?.id)} />
+        <p><Link className="button-secondary" to={`/intelligence/episodes/${detail.data.id}/report`}>Open the full report</Link></p>
+        <TerminalPanel id="intelligence-episode-facts" title="Numbers and identifiers" defaultOpen={false}>
         <dl className="detail-list">
           <div><dt>Status</dt><dd><StatusBadge status={detail.data.status} /></dd></div>
           <div><dt>{detail.data.status === 'OPEN' ? 'Realised gross P&L (closed legs)' : 'Gross P&L'}</dt><dd className="mono">{formatNumber(detail.data.gross_pnl, 2)} {detail.data.currency}</dd></div>
@@ -116,10 +149,10 @@ export function EpisodesPage() {
           <div><dt>Exit</dt><dd>{detail.data.exit_reason ? `${detail.data.exit_reason.replaceAll('_', ' ')}${detail.data.exit_subtype ? ` · ${detail.data.exit_subtype}` : ''}` : '—'}</dd></div>
           <div><dt>Evidence frozen</dt><dd className="mono">{detail.data.evidence_hash ? detail.data.evidence_hash.slice(0, 12) : 'not yet (trade open)'}</dd></div>
         </dl>
+        </TerminalPanel>
         {detail.data.status === 'OPEN' && <OpenTradeLive episodeId={detail.data.id} currency={detail.data.currency} />}
-        <p><Link className="button-secondary" to={`/intelligence/episodes/${detail.data.id}/report`}>Open the full report</Link></p>
         {detail.data.data_quality_flags.length > 0 && <TerminalPanel id="intelligence-episode-flags" title="Data-quality flags"><ul>{detail.data.data_quality_flags.map((flag) => <li key={flag}><StatusBadge status={flag} tone="warning" /> <span>{FLAG_HELP[flag] ?? ''}</span></li>)}</ul></TerminalPanel>}
-        <TerminalPanel id="intelligence-episode-legs" title="Legs">
+        <TerminalPanel id="intelligence-episode-legs" title="Legs and fills" defaultOpen={false}>
           <DataTable rows={detail.data.legs} getRowKey={(leg) => leg.symbol} caption="Episode legs" columns={[
             {id: 'symbol', header: 'Contract', cell: (leg) => <span className="mono">{leg.symbol}</span>},
             {id: 'entry', header: 'Entry', cell: (leg) => `${leg.entry_side} ${formatNumber(leg.entry_quantity)} @ ${formatNumber(leg.entry_avg_price, 4)}`},
@@ -128,7 +161,7 @@ export function EpisodesPage() {
             {id: 'pnl', header: 'Realised', align: 'right' as const, className: 'mono', cell: (leg) => formatNumber(leg.realized_pnl, 2)},
           ]} />
         </TerminalPanel>
-        {detail.data.status !== 'OPEN' && <ReviewPanel episodeId={detail.data.id} />}
+        {detail.data.status !== 'OPEN' && <ReviewPanel episodeId={detail.data.id} storyShown />}
         <TerminalPanel id="intelligence-episode-metrics" title={`Deterministic metrics (v${detail.data.metrics_version ?? '?'})`} defaultOpen={false}>
           <table className="data-table"><tbody>{Object.entries(detail.data.metrics).filter(([key]) => key !== 'flags').sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => <tr key={key}><td className="mono">{key}</td><td className="mono" style={{textAlign: 'right'}}>{String(value)}</td></tr>)}</tbody></table>
         </TerminalPanel>
