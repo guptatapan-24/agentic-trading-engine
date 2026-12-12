@@ -11,16 +11,16 @@ def calc():
 
 
 def test_nifty_option_sell_one_lot(calc):
-    # 75 x 100 = 7,500 premium. Brokerage 20 flat; STT 0.1% = 7.50; NSE 0.03503% = 2.62725;
+    # 75 x 100 = 7,500 premium. Brokerage 20 flat; STT 0.15% = 11.25; NSE 0.03503% = 2.62725;
     # SEBI 10/crore = 0.0075; GST 18% x (20 + 2.62725 + 0.0075) = 4.074255; stamp 0 (sell).
     c = calc.compute("OPT", "SELL", D("100"), 75)
     assert c["brokerage"] == D("20.00")
-    assert c["stt"] == D("7.50")
+    assert c["stt"] == D("11.25")
     assert c["exchange"] == D("2.63")
     assert c["sebi"] == D("0.01")
     assert c["gst"] == D("4.07")
     assert c["stamp"] == D("0.00")
-    assert c["total"] == D("34.21")
+    assert c["total"] == D("37.96")
 
 
 def test_nifty_option_buy_one_lot_pays_stamp_not_stt(calc):
@@ -80,7 +80,7 @@ def test_exercise_stt_on_long_itm(calc):
 def test_charges_json_override():
     calc = ChargesCalculator(load_rates('{"OPT": {"brokerage_flat": 0}, "gst_pct": 0}'))
     c = calc.compute("OPT", "SELL", D("100"), 75)
-    assert c["brokerage"] == 0 and c["gst"] == 0 and c["stt"] == D("7.50")
+    assert c["brokerage"] == 0 and c["gst"] == 0 and c["stt"] == D("11.25")
 
 
 def test_segment_mapping():
