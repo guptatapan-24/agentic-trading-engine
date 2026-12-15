@@ -57,6 +57,7 @@ new_api = [
     path("intelligence/", include("apps.intelligence.urls")),
     path("strategy-engine/", include("apps.strategy_engine.urls")),
     path("scorecard/", include("apps.scorecard.urls")),
+    path("backtest/", include("apps.backtest.urls")),
     path("streaming/health/",streaming_views.health),path("streaming/topics/",streaming_views.topics),
     path("execution/readiness/",execution_views.readiness),
     path("execution/diagnostics/",execution_views.diagnostics),

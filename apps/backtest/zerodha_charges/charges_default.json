@@ -1,0 +1,9 @@
+{
+  "_comment": "Percentages of turnover (0.1 = 0.1%). Zerodha schedule as written in zerodha.md section 6. Override with FINFLOCK_CHARGES_JSON.",
+  "EQ_DELIVERY": {"brokerage_pct": 0, "brokerage_cap": 0, "stt_buy_pct": 0.1, "stt_sell_pct": 0.1, "exchange_pct": 0.00297, "stamp_buy_pct": 0.015},
+  "EQ_INTRADAY": {"brokerage_pct": 0.03, "brokerage_cap": 20, "stt_buy_pct": 0, "stt_sell_pct": 0.025, "exchange_pct": 0.00297, "stamp_buy_pct": 0.003},
+  "FUT": {"brokerage_pct": 0.03, "brokerage_cap": 20, "stt_buy_pct": 0, "stt_sell_pct": 0.02, "exchange_pct": 0.00173, "stamp_buy_pct": 0.002},
+  "OPT": {"brokerage_flat": 20, "stt_buy_pct": 0, "stt_sell_pct": 0.15, "stt_exercise_pct": 0.125, "exchange_pct": 0.03503, "stamp_buy_pct": 0.003},
+  "sebi_per_crore": 10,
+  "gst_pct": 18
+}

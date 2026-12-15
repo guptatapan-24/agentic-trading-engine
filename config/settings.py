@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "apps.intelligence",
     "apps.strategy_engine",
     "apps.scorecard",
+    "apps.backtest",
 ]
 
 MIDDLEWARE = [
@@ -613,6 +614,9 @@ STRATEGY_ENGINE_TASK_ROUTES = {
 SCORECARD_TASK_ROUTES = {
     "apps.scorecard.tasks.*": {"queue": "scorecard"},
 }
+BACKTEST_TASK_ROUTES = {
+    "apps.backtest.tasks.*": {"queue": "backtest"},
+}
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
     **STRATEGY_EVALUATION_TASK_ROUTES,
@@ -621,6 +625,7 @@ CELERY_TASK_ROUTES = {
     **INTELLIGENCE_TASK_ROUTES,
     **STRATEGY_ENGINE_TASK_ROUTES,
     **SCORECARD_TASK_ROUTES,
+    **BACKTEST_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -837,6 +842,22 @@ if SCORECARD_ENABLED:
                                      "kwargs": {"force": False}},
     })
 
+
+# ---------------------------------------------------------------------------
+# Backtests and the nightly replay (docs/backtest/BACKTEST_AND_NIGHTLY_REPLAY_PLAN.md). Reads the remote market-data
+# database read-only (REMOTE_FEATURE_DB_URL); own queue `backtest` and one worker; never part of execution readiness.
+# ---------------------------------------------------------------------------
+BACKTEST_ENABLED = os.getenv("BACKTEST_ENABLED", "true").lower() == "true"
+BACKTEST_STATEMENT_TIMEOUT_MS = int(os.getenv("BACKTEST_STATEMENT_TIMEOUT_MS", "120000"))
+BACKTEST_HALF_SPREAD = os.getenv("BACKTEST_HALF_SPREAD", "0.25")
+BACKTEST_THIN_VOLUME = int(os.getenv("BACKTEST_THIN_VOLUME", "1000"))
+BACKTEST_NIGHTLY_SCORE_TOLERANCE = os.getenv("BACKTEST_NIGHTLY_SCORE_TOLERANCE", "1.0")
+BACKTEST_NIGHTLY_WINDOW_START = os.getenv("BACKTEST_NIGHTLY_WINDOW_START", "01:30")
+BACKTEST_NIGHTLY_WINDOW_END = os.getenv("BACKTEST_NIGHTLY_WINDOW_END", "07:00")
+if BACKTEST_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "backtest-nightly-replay": {"task": "apps.backtest.tasks.nightly_replay", "schedule": 1800.0},
+    })
 
 # ---------------------------------------------------------------------------
 # Zerodha (Kite Connect) and FinFlock Broker (see zerodha.md).
