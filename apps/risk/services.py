@@ -51,7 +51,7 @@ def order_quantity_error(portfolio, instrument, quantity):
     return ""
 
 
-def _reserved_sell_quantity(intent):
+def _reserved_sell_quantity(intent, *, include_self=False):
     from apps.oms.models import OrderIntent
 
     candidates = (
@@ -60,7 +60,7 @@ def _reserved_sell_quantity(intent):
             instrument=intent.instrument,
             side="SELL",
         )
-        .exclude(pk=intent.pk)
+        .exclude(pk=None if include_self else intent.pk)
         .select_related("order")
     )
     reserved = Decimal(0)
@@ -117,6 +117,48 @@ def _unreserved_committed_capital(intent, policy):
         notional = Decimal(candidate.quantity) * price * _contract_multiplier(candidate.instrument)
         committed += notional + notional * Decimal(policy.estimated_commission_rate) + Decimal(policy.estimated_fixed_fee)
     return committed
+
+
+def _netted_option_short_coverage(intent, available_position, shortfall):
+    """Coverage of an automatic option sell from the account's own positions, or None.
+
+    Strategies that share a contract are netted at the broker, so a strategy's hedge (or the hedge it is closing) can
+    be held in its books while the broker shows none of it: on 15 Dec 2026 an iron butterfly's long put was offset
+    by a condor's short put, and the butterfly's own short put was refused. The account stays defined-risk as long as
+    its long contracts of the same underlying, expiry and right are at least as many as its shorts after the sell.
+    """
+    from apps.oms.models import OrderIntent
+    from apps.portfolios.models import PortfolioPosition
+
+    if (intent.origin != intent.Origin.REBALANCE or intent.instrument.asset_class != "OPT" or not intent.rebalance_id
+            or not intent.rebalance.target_snapshot_id):
+        return None
+    if not any(
+        int(row["instrument_id"]) == intent.instrument_id
+        and {"option_strategy", "exit"} & set(row.get("target_metadata") or {})
+        for row in intent.rebalance.target_snapshot.target_contributions
+    ):
+        return None
+    contract = intent.instrument.option_contract
+    group = {f"instrument__option_contract__{field}": getattr(contract, field)
+             for field in ("underlying_conid", "expiration", "right")}
+    positions = list(PortfolioPosition.objects.filter(portfolio=intent.portfolio, **group)
+                     .exclude(quantity=0).select_related("instrument__option_contract"))
+    widths = [abs(Decimal(row.instrument.option_contract.strike) - Decimal(contract.strike))
+              for row in positions if row.quantity > 0 and row.instrument_id != intent.instrument_id]
+    others = {item.instrument_id: item for item in OrderIntent.objects.filter(
+        portfolio=intent.portfolio, side="SELL", **group).exclude(instrument_id=intent.instrument_id)}
+    pending = _reserved_sell_quantity(intent) + sum(
+        (_reserved_sell_quantity(item, include_self=True) for item in others.values()), Decimal(0))
+    spare = sum((Decimal(row.quantity) for row in positions), Decimal(0)) - pending - available_position
+    covered = min(max(spare, Decimal(0)), shortfall)
+    if not widths or covered <= 0:
+        return None
+    return {
+        "covered_quantity": covered,
+        "collateral_per_contract": max(widths) * _contract_multiplier(intent.instrument),
+        "coverage": [{"coverage": "ACCOUNT_NET_HEDGE", "quantity": str(covered)}],
+    }
 
 
 def _automatic_option_short_coverage(intent):
@@ -482,6 +524,8 @@ def evaluate_intent(intent, gateway_state=None):
         if requested > available_position:
             shortfall = requested - available_position
             coverage = _automatic_option_short_coverage(intent)
+            if coverage is None or coverage["covered_quantity"] < shortfall:
+                coverage = _netted_option_short_coverage(intent, available_position, shortfall) or coverage
             if coverage is None:
                 add(
                     "available_position",

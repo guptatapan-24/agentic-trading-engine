@@ -6,12 +6,14 @@ from apps.instruments.models import Instrument
 from ..option_templates import (
     AUTO_OPTION_STRATEGY_KEY,
     COMMON_DEFAULTS,
+    LEG_MISSING,
     OPTION_TEMPLATES,
     option_parameter_schema,
 )
 from .base import D, EvaluationContext, StrategyDecision, StrategyLegTarget, StrategyPlugin, StreamInput
 
 EXIT_IN_PROGRESS = "Exit in progress: "
+MAX_LEG_MISSING_EXITS_PER_DAY = 2
 
 
 class OptionStrategyPlugin(StrategyPlugin):
@@ -102,7 +104,8 @@ class OptionStrategyPlugin(StrategyPlugin):
                     targets=self._targets_from_state(prior_state, exit=True),
                 )
             entered = prior_state.get("entered_expiries", [])
-            prior_state = {"entered_expiries": entered}
+            failures = prior_state.get("leg_missing_exits")
+            prior_state = {"entered_expiries": entered, **({"leg_missing_exits": failures} if failures else {})}
 
         if context.active_orders and prior_state.get("legs"):
             return StrategyDecision(
@@ -137,6 +140,16 @@ class OptionStrategyPlugin(StrategyPlugin):
                     **prior_state,
                     "last_entry_check": {**entry_check, "status": "EXPIRY_ALREADY_ENTERED", "reason": reason},
                 },
+            )
+
+        # A leg that keeps failing would otherwise buy and sell the hedges again on every bar.
+        failures = prior_state.get("leg_missing_exits") or {}
+        if (failures.get("date") == str(context.bar.get("window_end") or "")[:10]
+                and failures.get("count", 0) >= MAX_LEG_MISSING_EXITS_PER_DAY):
+            return StrategyDecision(
+                "NO_ACTION", None, "FLAT",
+                f"No more entries today: {failures['count']} entries were closed because a leg did not fill",
+                "FLAT", state_data={**prior_state, "last_entry_check": entry_check},
             )
 
         lots = D(context.strategy_instance.parameters.get("lots", 1))
@@ -221,6 +234,10 @@ class OptionStrategyPlugin(StrategyPlugin):
                 "exit_gate_last": {key: gate.get(key) for key in
                                    ("action", "reason", "ledger_text", "metrics", "profile", "stop_cost_to_close")},
             }
+            if gate.get("action") == "EXIT" and gate.get("reason") == LEG_MISSING:
+                earlier = state_data.get("leg_missing_exits") or {}
+                count = earlier.get("count", 0) if earlier.get("date") == event_date.isoformat() else 0
+                state_data["leg_missing_exits"] = {"date": event_date.isoformat(), "count": count + 1}
             if gate.get("action") == "EXIT":
                 return self._exit_decision(
                     state_data, held, gate.get("ledger_text") or gate.get("reason"), [gate.get("reason")],

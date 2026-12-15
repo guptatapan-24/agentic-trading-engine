@@ -151,7 +151,7 @@ def test_ledger_explains_every_refusal_with_rps_iv_and_tqs(client):
     assert [item["strategy_key"] for item in iv_row["candidates"]] == ["IRON_CONDOR", "PUT_CREDIT_SPREAD"]
 
 
-def _enter_condor(portfolio, underlying, instance, legs_instruments, *, when):
+def _enter_condor(portfolio, underlying, instance, legs_instruments, *, when, bar_id="entry"):
     rankings = [{
         "strategy_key": "IRON_CONDOR", "eligible": True, "tqs": 72.5, "pop": 0.71, "expected_pnl": 1450.0,
         "entry_signal": {"iv_score": 68.0, "entry_allowed": True},
@@ -166,7 +166,7 @@ def _enter_condor(portfolio, underlying, instance, legs_instruments, *, when):
     ]
     snapshot = OptionSelectionSnapshot.objects.create(
         strategy_instance=instance, strategy_version=instance.versions.order_by("-version").first(),
-        market_bar_id="entry", market_bar_version=1, observed_at=when, provider="IBKR",
+        market_bar_id=bar_id, market_bar_version=1, observed_at=when, provider="IBKR",
         atr_reference=22000, atr_value=400, atr_support=21700, atr_resistance=22300,
         spot=22000, entry_score=D("74.2"), selected_strategy="IRON_CONDOR", expiration=EXPIRY,
         candidate_rankings=rankings, selected_legs=legs,
@@ -175,11 +175,11 @@ def _enter_condor(portfolio, underlying, instance, legs_instruments, *, when):
     )
     return evaluate_instance(
         instance,
-        bar={"bar_id": "entry", "window_end": when.isoformat(), "close": "22000", "is_final": True,
+        bar={"bar_id": bar_id, "window_end": when.isoformat(), "close": "22000", "is_final": True,
              "option_context": {"status": "READY", "selected_strategy": "IRON_CONDOR", "entry_score": "74.2",
                                 "reason": "RPS 74.2 selected IRON_CONDOR", "selection_snapshot_id": snapshot.pk,
                                 "legs": legs}},
-        indicators={}, event_id="entry", event_time=when,
+        indicators={}, event_id=bar_id, event_time=when,
     )
 
 
@@ -333,3 +333,17 @@ def test_a_netted_fill_splits_to_exactly_what_the_broker_filled(sent, expected_a
     from apps.strategies.reporting import attributed_fills
     assert sum(e["quantity"] for e in attributed_fills(a)) == expected_a
     assert sum(e["quantity"] for e in attributed_fills(b)) == expected_b
+
+
+def test_an_entry_that_waited_its_turn_is_not_shown_as_a_second_trade(client):
+    portfolio, underlying = _portfolio(), _underlying()
+    instance = _auto_selector(portfolio, underlying)
+    instance.parameters["one_entry_per_expiry"] = False  # as the live strategies run
+    instance.save(update_fields=["parameters"])
+    legs = [_option(underlying, strike, right, index) for index, (strike, right) in
+            enumerate(((21600, "P"), (21700, "P"), (22300, "C"), (22400, "C")), start=1)]
+    first = datetime(2026, 9, 4, 5, 0, tzinfo=UTC)
+    _enter_condor(portfolio, underlying, instance, legs, when=first)
+    _enter_condor(portfolio, underlying, instance, legs, when=first + timedelta(minutes=5), bar_id="entry-2")
+    rows = client.get(f"/api/v1/strategy-instances/{instance.pk}/ledger/").json()["data"]
+    assert [row["decision"] for row in rows] == ["ENTERED", "ORDERS_WORKING"]

@@ -98,7 +98,9 @@ def _uncovered_option_shorts(snapshot, candidates, contribution_rows):
     """Short option legs an exit wants to buy back that get no buy-back order in this run.
 
     A leg counts as covered when the plan buys it (an unsuppressed positive trade), or when other strategies'
-    trades on the same contract cancel it out exactly (an internal cross: the short moves to them, no order).
+    sells of the same contract absorb it: exactly (an internal cross, no order) or more than fully (the planned
+    net order is a sell, and its split credits this strategy its buy-back). On 15 Dec 2026 four strategies exited
+    together, a condor's buy-back of 65 was absorbed by 130 sold by the others, and every hedge sell was held back.
     """
     planned = {item["instrument"].pk: item for item in candidates}
     deltas_by_instrument = {}
@@ -112,10 +114,11 @@ def _uncovered_option_shorts(snapshot, candidates, contribution_rows):
         trade = D(str(row.get("strategy_trade_delta", 0) or 0))
         if attributed >= 0 or trade <= 0:
             continue  # not a short being bought back
-        if sum(deltas_by_instrument.get(instrument_id, []), D(0)) == 0:
+        net = sum(deltas_by_instrument.get(instrument_id, []), D(0))
+        if net == 0:
             continue  # crossed internally with another strategy
         item = planned.get(instrument_id)
-        if item is None or item["reason"] or item["delta"] <= 0:
+        if item is None or item["reason"] or item["delta"] * net <= 0:  # not traded in the direction the books need
             uncovered.add(instrument_id)
     return sorted(uncovered)
 

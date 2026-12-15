@@ -26,6 +26,7 @@ DEFAULT_TQS_THRESHOLD = "60"
 # applies them, so the ledger can say where a bar stopped.
 GATE_LABELS = {
     "ENTRY_WINDOW_CLOSED": "Entry window",
+    "ENTRY_CUTOFF": "Entry cutoff",
     "NO_EXPIRY": "DTE window",
     "MISSING_BOUNDARY": "RPS inputs",
     "ENTRY_GATE_CLOSED": "RPS floor",
@@ -430,6 +431,12 @@ def _attach_orders(rows, instance):
                 "quantity": str(order.quantity), "filled_quantity": str(order.filled_quantity),
                 "average_fill_price": str(order.average_fill_price), "status": order.status,
             })
+    # An entry that sent nothing before the strategy had to select again (it was queued behind another strategy's
+    # orders) is not a second trade.
+    for row, following in zip(trades, trades[1:]):
+        if row["decision"] == following["decision"] == "ENTERED" and not row["orders"]:
+            row["decision"] = "ORDERS_WORKING"
+            row["reason"] = "Entry was waiting for its turn and no order was sent; selected again on the next bar"
 
 
 def strategy_ledger(instance, limit=LEDGER_LIMIT):

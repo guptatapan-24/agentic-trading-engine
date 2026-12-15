@@ -45,7 +45,9 @@ from .option_analytics import gate_runtime
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
 from .option_analytics.finflock_options import ExitGate
 from .option_analytics.runtime import rank_candidates
-from .option_templates import AUTO_CANDIDATES, AUTO_OPTION_STRATEGY_KEY, OPTION_TEMPLATES
+from .option_templates import AUTO_CANDIDATES, AUTO_OPTION_STRATEGY_KEY, LEG_MISSING, OPTION_TEMPLATES
+
+LAST_ENTRY_BAR = (15, 15)  # IST end of the last intraday bar that may open a structure
 
 
 D = Decimal
@@ -482,6 +484,38 @@ def _live_hold_view(instance, bar, legs, quotes, spot, observation=None):
     return view
 
 
+def _missing_leg_detail(instance, legs, held, bar_end):
+    """Why an open structure must be closed because a leg never filled, or None.
+
+    None while the entry still has work in progress (a healthy entry fills leg by leg) and outside the session (no
+    order could fill). The last order on each wrong leg is named, so the ledger says what went wrong.
+    """
+    from apps.oms.models import OrderIntent
+
+    wrong = []
+    for leg in legs:
+        item = held.get(int(leg["instrument_id"]))
+        wanted = leg.get("target_quantity")
+        if item is None or (wanted not in (None, "") and D(item.quantity) != D(str(wanted))):
+            wrong.append(leg)
+    if not wrong:
+        return None
+    local = bar_end.astimezone(ZoneInfo("Asia/Kolkata"))
+    if not gate_runtime.nse_calendar().in_session(bar_end) or (local.hour, local.minute) >= (15, 30):
+        return None
+    if _entry_in_progress(instance, legs):
+        return None
+    names = []
+    for leg in wrong:
+        intent = OrderIntent.objects.filter(
+            attributions__strategy_instance=instance, instrument_id=int(leg["instrument_id"]),
+        ).select_related("order").order_by("-created_at", "-pk").first()
+        order = getattr(intent, "order", None) if intent else None
+        why = (order.status if order else intent.operation_error or intent.operation_status) if intent else "no order"
+        names.append(f"{leg.get('role') or leg.get('side')} {leg.get('strike')} {leg.get('right')} ({why})"[:200])
+    return "leg not filled: " + ", ".join(names)
+
+
 def _exit_gate_context(instance, bar, *, gateway=None):
     """One bar of the analyst's exit gate for an open intraday structure."""
     from apps.market_data.ibkr_options import DELAYED_TICK_TYPE, expected_tick_type
@@ -537,17 +571,19 @@ def _exit_gate_context(instance, bar, *, gateway=None):
         )
         why = ("the held legs do not match the recorded credit structure"
                if position is None else "no spot price is available")
+        # A half-built structure has no stop and no giveback exit, so it is closed instead of held to expiry.
+        missing = None if due or position is not None else _missing_leg_detail(instance, legs, held, bar_end)
         payload = {
-            "action": "EXIT" if due else "HOLD",
-            "reason": "EXPIRY_DAY_TIME_EXIT" if due else "EXIT_GATE_UNAVAILABLE",
-            "detail": f"exit gate unavailable: {why}" + ("; expiry-day time exit" if due else ""),
+            "action": "EXIT" if due or missing else "HOLD",
+            "reason": "EXPIRY_DAY_TIME_EXIT" if due else LEG_MISSING if missing else "EXIT_GATE_UNAVAILABLE",
+            "detail": missing or f"exit gate unavailable: {why}" + ("; expiry-day time exit" if due else ""),
             "alert": True, "metrics": {}, "orders": [], "abandoned_legs": [],
             "profile": gate_runtime.exit_profile(parameters, instance.definition.key),
             "stop_cost_to_close": None,
         }
         payload["ledger_text"] = f"{payload['reason']}: {payload['detail']}"
         _record_exit_alert(instance, bar_end, payload)
-        return {"status": "EXIT_GATE_EXIT" if due else "LOCKED_POSITION",
+        return {"status": "EXIT_GATE_EXIT" if due or missing else "LOCKED_POSITION",
                 "reason": payload["ledger_text"], "exit_gate": payload}
 
     session = instance.portfolio.gateway_session
@@ -597,6 +633,16 @@ def _entry_window_open(parameters, event_stamp):
     opens = local.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
     delay = timedelta(minutes=int(parameters.get("rps_entry_delay_minutes", 0) or 0))
     return local >= opens + delay
+
+
+def _entry_cutoff_passed(parameters, event_stamp, *, intraday):
+    """No new intraday NSE entry after 15:15: hedges fill before shorts and another strategy's orders may go first,
+    so a later entry can meet the close with a leg missing (15 Dec 2026, iron butterfly). Daily bars are exempt."""
+    zone = str(parameters.get("rps_market_timezone", "Asia/Kolkata") or "Asia/Kolkata")
+    if not intraday or zone != "Asia/Kolkata":
+        return False
+    local = event_stamp.astimezone(ZoneInfo(zone))
+    return (local.hour, local.minute) > LAST_ENTRY_BAR
 
 
 def _entry_in_progress(instance, legs):
@@ -682,6 +728,8 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     # the window.
     if not _entry_window_open(parameters, event_stamp):
         return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
+    if _entry_cutoff_passed(parameters, event_stamp, intraday=gate_runtime.is_intraday(instance.timeframe)):
+        return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
     client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
     expiries = [
         expiry for expiry in client.expiries(instance.instrument, parameters)

@@ -294,3 +294,82 @@ def test_a_failing_live_view_never_changes_the_hold_decision(monkeypatch, settin
     context = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 14, 50), 27.70)
     assert (context["status"], context["exit_gate"]["action"]) == ("HOLDING", "HOLD")
     assert context["live_view"]["rps_unavailable"] == "db down"
+
+
+# --- a leg that never filled (15 Dec 2026: the iron butterfly held three of its four legs) ----------------------
+
+def _order(instance, leg, *, status=None, intent_status="COMPLETED"):
+    from apps.allocation.models import OrderIntentAttribution
+    from apps.oms.models import Order, OrderIntent
+
+    intent = OrderIntent.objects.create(
+        portfolio=instance.portfolio, instrument_id=leg["instrument_id"], side=leg["side"], quantity=65,
+        idempotency_key=f"leg-{instance.pk}-{leg['instrument_id']}-{status}", operation_status=intent_status,
+    )
+    OrderIntentAttribution.objects.create(order_intent=intent, strategy_instance=instance, target_delta=1)
+    if status:
+        Order.objects.create(intent=intent, internal_id=f"o-{intent.pk}", quantity=65, status=status)
+    return intent
+
+
+def _without(instance, leg):
+    StrategyAttributedPosition.objects.filter(strategy_instance=instance, instrument_id=leg["instrument_id"]).delete()
+
+
+def test_a_structure_with_a_leg_that_never_filled_is_closed(monkeypatch, settings):
+    instance, legs = _holding_condor()
+    _without(instance, legs[1])
+    _order(instance, legs[1], status="CANCELLED")
+    when = _ist(2026, 11, 16, 11, 0)
+    context = _context(monkeypatch, settings, instance, when, 27.70)
+    assert (context["status"], context["exit_gate"]["reason"]) == ("EXIT_GATE_EXIT", "LEG_MISSING")
+    assert "short_put 25150 P (CANCELLED)" in context["reason"]
+    run = _bar(instance, when, context)
+    assert run.signal.signal_type == "EXIT_OPTIONS"
+    assert run.targets.count() == 3 and set(run.targets.values_list("target_quantity", flat=True)) == {D(0)}
+
+
+def test_a_lone_hedge_and_a_part_filled_leg_are_closed_too(monkeypatch, settings):
+    lone, legs = _holding_condor()
+    for leg in legs[1:]:
+        _without(lone, leg)
+    part, legs = _holding_condor()
+    StrategyAttributedPosition.objects.filter(strategy_instance=part, instrument_id=legs[1]["instrument_id"]).update(quantity=-1)
+    for instance in (lone, part):
+        context = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 11, 0), 27.70)
+        assert context["exit_gate"]["reason"] == "LEG_MISSING"
+
+
+def test_a_missing_leg_waits_while_its_order_works_and_outside_the_session(monkeypatch, settings):
+    instance, legs = _holding_condor()
+    _without(instance, legs[1])
+    for when in (_ist(2026, 11, 16, 15, 30), _ist(2026, 11, 16, 18, 0), _ist(2026, 11, 15, 11, 0)):
+        assert _context(monkeypatch, settings, instance, when, 27.70)["exit_gate"]["action"] == "HOLD"
+    _order(instance, legs[1], status="SUBMITTED")
+    context = _context(monkeypatch, settings, instance, _ist(2026, 11, 16, 11, 0), 27.70)
+    assert (context["exit_gate"]["action"], context["exit_gate"]["reason"]) == ("HOLD", "EXIT_GATE_UNAVAILABLE")
+
+
+def test_entries_stop_for_the_day_after_two_failed_ones(monkeypatch, settings):
+    instance, legs = _holding_condor()
+    _without(instance, legs[1])
+    instance.state_data["leg_missing_exits"] = {"date": "2026-11-16", "count": 1}
+    instance.save(update_fields=["state_data"])
+    when = _ist(2026, 11, 16, 11, 0)
+    _bar(instance, when, _context(monkeypatch, settings, instance, when, 27.70))
+    StrategyAttributedPosition.objects.filter(strategy_instance=instance).delete()
+    instance.refresh_from_db()
+    ready = {"status": "READY", "selected_strategy": "IRON_CONDOR", "legs": legs, "reason": "selected"}
+    run = _bar(instance, _ist(2026, 11, 16, 11, 5), ready)
+    assert run.signal.signal_type == "NO_ACTION" and "No more entries today" in run.signal.reason
+    instance.refresh_from_db()
+    run = _bar(instance, _ist(2026, 11, 17, 11, 5), ready)
+    assert run.signal.signal_type == "ENTER_OPTIONS"
+
+
+@pytest.mark.parametrize("hour, minute, intraday, passed", [
+    (14, 50, True, False), (15, 15, True, False), (15, 20, True, True), (15, 35, True, True), (15, 30, False, False),
+])
+def test_no_intraday_entry_after_1515(hour, minute, intraday, passed):
+    from apps.strategies.option_execution import _entry_cutoff_passed
+    assert _entry_cutoff_passed({}, _ist(2026, 12, 15, hour, minute).astimezone(UTC), intraday=intraday) is passed

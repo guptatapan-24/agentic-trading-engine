@@ -95,6 +95,8 @@ OPTION_TEMPLATES = {
     },
 }
 
+# Exit gate reason: a leg of the entry never filled, so the half-built structure is closed.
+LEG_MISSING = "LEG_MISSING"
 AUTO_OPTION_STRATEGY_KEY = "RPS_OPTIONS_AUTO_SELECTOR"
 # The source's `DEFAULT_RISK_STRATEGY_KEYS`. A long straddle is not a
 # defined-risk credit structure and the approved selector has no family, POP

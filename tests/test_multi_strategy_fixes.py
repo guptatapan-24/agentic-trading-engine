@@ -596,3 +596,146 @@ def test_no_order_is_planned_on_a_stale_price_entry_or_exit(stale):
         PortfolioTargetCoordination.objects.create(portfolio=portfolio, needs_coordination=True)
         coordinate_portfolio(portfolio.pk)
         assert OrderIntent.objects.filter(portfolio=portfolio).exists() is not stale, name
+
+
+# ------------------------------ 15 Dec 2026: four strategies sharing contracts exit on the same bar
+
+def _books_of(portfolio, underlying, expiry, books):
+    """Hold each strategy's legs ({name: {(strike, right): quantity}}) and the broker's net of them."""
+    from apps.market_streams.models import InstrumentMarketState
+    from apps.strategies.framework import create_instance
+
+    instruments, net, instances = {}, {}, {}
+    for name, legs in books.items():
+        instances[name], _ = create_instance(
+            name=name, definition_key="IRON_CONDOR", portfolio=portfolio, instrument_id=underlying.pk, timeframe="5m",
+            parameters={"lots": 1}, target_configuration={"target_weight": 0}, execution_mode="PAPER", qualify=False)
+        for key, quantity in legs.items():
+            if key not in instruments:
+                leg = instruments[key] = _option(underlying, expiry, *key, 60 + len(instruments))
+                InstrumentMarketState.objects.create(instrument=leg, status="FRESH", reference_price=10,
+                                                     latest_event_at=timezone.now(), stale_after_seconds=3600)
+            StrategyAttributedPosition.objects.create(strategy_instance=instances[name], portfolio=portfolio,
+                                                      instrument=instruments[key], quantity=quantity, average_cost=10)
+            net[key] = net.get(key, 0) + quantity
+    for key, quantity in net.items():
+        PortfolioPosition.objects.create(portfolio=portfolio, instrument=instruments[key], quantity=quantity,
+                                         average_cost=10)
+    return instances, instruments
+
+
+def _flatten_all(books, key):
+    from apps.allocation.models import RebalancePolicy
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, underlying = _portfolio(), _underlying()
+    RebalancePolicy.objects.create(portfolio=portfolio, mode="PAPER", minimum_trade_notional=1, fee_buffer=0,
+                                   cash_buffer_percent=0, maximum_turnover=2)
+    instances, instruments = _books_of(portfolio, underlying, date.today() + timedelta(days=6), books)
+    for instance in instances.values():
+        flatten_instance(instance)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", key, target_snapshot=snapshot, automatic=True)
+    orders = {key: (i.side, int(i.quantity)) for key, leg in instruments.items()
+              for i in OrderIntent.objects.filter(rebalance=run, instrument=leg)}
+    return run, instances, instruments, orders
+
+
+def test_every_hedge_is_sold_when_another_strategys_sells_absorb_a_buy_back():
+    run, instances, instruments, orders = _flatten_all({
+        "condor": {(25800, "P"): 1, (25850, "P"): -1, (26050, "C"): -1, (26100, "C"): 1},
+        "spread": {(25950, "C"): -1, (26000, "C"): 1},
+        "butterfly": {(25800, "P"): 1, (25900, "P"): -1, (25900, "C"): -1, (26000, "C"): 1},
+        "auto": {(25750, "P"): 1, (25800, "P"): -1, (26000, "C"): -1, (26050, "C"): 1},
+    }, "exit-15-dec")
+    assert not run.targets.filter(suppression_reason="SHORT_LEG_NOT_COVERED").exists()  # before: 4 hedges held back
+    assert orders == {
+        (25850, "P"): ("BUY", 1), (25950, "C"): ("BUY", 1), (25900, "P"): ("BUY", 1), (25900, "C"): ("BUY", 1),
+        (25800, "P"): ("SELL", 1), (26000, "C"): ("SELL", 1), (25750, "P"): ("SELL", 1), (26100, "C"): ("SELL", 1),
+    }
+    # The shorts are still bought back before any hedge is sold.
+    assert not OrderIntent.objects.filter(rebalance=run, side="SELL", eligible=True).exists()
+    # The net sell credits each strategy its own trade: the auto selector its buy-back, the others their sells.
+    intent = OrderIntent.objects.get(rebalance=run, instrument=instruments[(26000, "C")])
+    split = {row.strategy_instance_id: int(row.allocated_quantity) for row in intent.attributions.all()}
+    assert {name: split[item.pk] for name, item in instances.items() if split.get(item.pk)} == {
+        "spread": -1, "butterfly": -1, "auto": 1}
+
+
+def test_two_identical_condors_exit_together_in_full():
+    legs = {(25800, "P"): 1, (25850, "P"): -1, (26050, "C"): -1, (26100, "C"): 1}
+    run, _instances, _instruments, orders = _flatten_all({"one": legs, "two": dict(legs)}, "exit-two-condors")
+    assert not run.targets.filter(suppressed=True).exists()
+    assert orders == {(25800, "P"): ("SELL", 2), (25850, "P"): ("BUY", 2),
+                      (26050, "C"): ("BUY", 2), (26100, "C"): ("SELL", 2)}
+
+
+# ------------------ 15 Dec 2026: the butterfly's put hedge was offset at the broker by a condor's short put
+
+CONDOR_BOOK = {(25800, "P"): 1, (25850, "P"): -1, (26050, "C"): -1, (26100, "C"): 1}
+BUTTERFLY_BOOK = {(25850, "P"): 1, (25950, "C"): -1, (26050, "C"): 1}          # three of its four legs
+GATEWAY = {"connected": True, "reconciled": True, "mode": "paper"}
+
+
+def _rich_portfolio():
+    from apps.allocation.models import RebalancePolicy
+    portfolio, underlying = _portfolio(), _underlying()
+    account = portfolio.account
+    account.net_liquidation = account.available_cash = account.buying_power = 1_000_000
+    account.save()
+    RebalancePolicy.objects.create(portfolio=portfolio, mode="PAPER", minimum_trade_notional=1, fee_buffer=0,
+                                   cash_buffer_percent=0, maximum_turnover=2)
+    return portfolio, underlying
+
+
+@pytest.mark.parametrize("condor_wing, decision", [(True, "APPROVED"), (False, "REJECTED")])
+def test_a_short_whose_hedge_is_netted_at_the_broker_is_approved_only_when_the_account_is_covered(condor_wing, decision):
+    from apps.market_streams.models import InstrumentMarketState
+    from apps.risk.services import evaluate_intent
+
+    portfolio, underlying = _rich_portfolio()
+    expiry = date.today() + timedelta(days=6)
+    condor = {key: quantity for key, quantity in CONDOR_BOOK.items() if condor_wing or key != (25800, "P")}
+    instances, instruments = _books_of(portfolio, underlying, expiry, {"condor": condor, "butterfly": BUTTERFLY_BOOK})
+    assert PortfolioPosition.objects.get(instrument=instruments[(25850, "P")]).quantity == 0
+    short = _option(underlying, expiry, 25950, "P", 90)
+    InstrumentMarketState.objects.create(instrument=short, status="FRESH", reference_price=10,
+                                         latest_event_at=timezone.now(), stale_after_seconds=3600)
+    from apps.strategies.framework import evaluate_instance
+    butterfly = instances["butterfly"]
+    StrategyAttributedPosition.objects.filter(strategy_instance=butterfly).delete()  # select all four legs
+    butterfly.enabled, butterfly.state = True, "FLAT"
+    butterfly.save(update_fields=["enabled", "state"])
+    legs = [{"instrument_id": item.pk, "role": f"{side}-{right}", "side": side, "ratio": 1, "right": right,
+             "strike": str(strike), "expiration": expiry.isoformat(), "multiplier": "50"}
+            for (strike, right), side, item in (
+                ((25850, "P"), "BUY", instruments[(25850, "P")]), ((25950, "P"), "SELL", short),
+                ((25950, "C"), "SELL", instruments[(25950, "C")]), ((26050, "C"), "BUY", instruments[(26050, "C")]))]
+    evaluate_instance(butterfly, bar={
+        "bar_id": "fly", "window_end": timezone.now().isoformat(), "is_final": True,
+        "option_context": {"status": "READY", "selected_strategy": "IRON_CONDOR", "entry_score": "80",
+                           "reason": "ok", "legs": legs}}, indicators={}, event_id="fly")
+    for key, quantity in BUTTERFLY_BOOK.items():
+        StrategyAttributedPosition.objects.create(strategy_instance=butterfly, portfolio=portfolio,
+                                                  instrument=instruments[key], quantity=quantity, average_cost=10)
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "fly", target_snapshot=snapshot, automatic=True)
+    intent = OrderIntent.objects.get(rebalance=run, instrument=short)
+    assert intent.side == "SELL"
+    assert evaluate_intent(intent, GATEWAY)[0] == decision
+
+
+def test_closing_a_hedge_that_is_netted_at_the_broker_is_approved_while_the_account_stays_covered():
+    """Flattening the butterfly alone sells a 25850 put the broker shows as 0; the condor's 25800 put covers it."""
+    from apps.risk.services import evaluate_intent
+    from apps.strategies.framework import flatten_instance
+
+    portfolio, underlying = _rich_portfolio()
+    instances, instruments = _books_of(portfolio, underlying, date.today() + timedelta(days=6),
+                                       {"condor": CONDOR_BOOK, "butterfly": BUTTERFLY_BOOK})
+    flatten_instance(instances["butterfly"])
+    snapshot = build_portfolio_target_snapshot(portfolio)
+    run = plan_rebalance(portfolio, "STRATEGY_TARGETS", "fly-flat", target_snapshot=snapshot, automatic=True)
+    intent = OrderIntent.objects.get(rebalance=run, instrument=instruments[(25850, "P")])
+    OrderIntent.objects.filter(pk=intent.pk).update(eligible=True)  # the buy-back has filled
+    assert intent.side == "SELL" and evaluate_intent(intent, GATEWAY)[0] == "APPROVED"
