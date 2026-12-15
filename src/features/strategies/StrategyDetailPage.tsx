@@ -7,12 +7,13 @@ import {queries} from '../../api/queries'
 import type {StrategyChartData, StrategyInstance, StrategyLedgerRow, StrategyPnl, StrategyTimelineItem} from '../../api/types'
 import {ActivityTimeline} from '../../components/ActivityTimeline'
 import {ConfirmActionDialog, DataTable, DeleteStrategyDialog, EmptyState, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatCompact, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
+import {BacktestTab} from '../backtest/BacktestTab'
 import {EditStrategyPanel} from './EditStrategyPanel'
 import {StrategyLedgerPanel} from './StrategyLedger'
 import {RunningPnlStrip, StrategyPnlPanel, StrategyTradeChart} from './StrategyPerformance'
 import {canEnable, canFlatten, canPause, refreshAfterStrategyDeletion} from './strategyActions'
 
-const tabs = ['Overview', 'Ledger', 'Chart', 'Activity', 'Configuration', 'Advanced'] as const
+const tabs = ['Overview', 'Ledger', 'Chart', 'Activity', 'Backtest', 'Configuration', 'Advanced'] as const
 type Tab = typeof tabs[number]
 
 export function StrategyDetailPage() {
@@ -83,6 +84,7 @@ export function StrategyDetailPage() {
     {tab === 'Ledger' && <StrategyLedgerPanel query={ledger} pageSize={50} />}
     {tab === 'Chart' && <StrategyTradeChart query={chart} ledger={ledger.data} symbol={item.symbol} />}
     {tab === 'Activity' && <ActivityTab query={timeline} />}
+    {tab === 'Backtest' && <BacktestTab strategy={item} />}
     {tab === 'Configuration' && <ConfigurationTab strategy={item} />}
     {tab === 'Advanced' && <AdvancedTab strategy={item} />}
     <ConfirmActionDialog open={flattenOpen} title={`Flatten ${item.name}?`} description="This records a zero target for this strategy’s attributed exposure. It does not place an order directly." confirmLabel="Create flat target" pending={action.isPending} onClose={() => setFlattenOpen(false)} onConfirm={(reason) => action.mutate({name: 'flatten', reason})} />
