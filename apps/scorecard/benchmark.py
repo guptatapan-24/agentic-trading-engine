@@ -113,6 +113,24 @@ def sync_benchmark(now: datetime = None, sessions=None, trigger: str = "manual")
     return out
 
 
+def _gap_duration(cal: Calendar, today: date) -> str:
+    """Duration to ask for once a year of closes is stored: a month, unless a trading day since the earliest strategy
+    start (and its weekly window, 21 days earlier) has no stored close and is older than that; then far enough back to
+    reach the oldest such day (at most a year)."""
+    from django.db.models import Min
+    from .models import ScBenchmarkClose, ScDailyEquity
+    first = ScDailyEquity.objects.aggregate(m=Min("date"))["m"]
+    if first is None:
+        return "1 M"
+    lo = max(first - timedelta(days=21), today - timedelta(days=365))
+    have = set(ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=lo, date__lt=today).values_list("date", flat=True))
+    missing = [d for d in cal.trading_days(lo, today - timedelta(days=1)) if d not in have]
+    if not missing or (today - missing[0]).days <= 28:
+        return "1 M"
+    months = -(-(today - missing[0]).days // 30) + 1                     # whole months, one spare
+    return "1 Y" if months >= 12 else f"{months} M"
+
+
 def _sync(now, sessions) -> dict:
     from apps.broker_gateway.client import GatewayClient
     from .models import ScBenchmarkClose
@@ -123,12 +141,13 @@ def _sync(now, sessions) -> dict:
     after_close = cal.is_trading_day(today) and now >= datetime.combine(today, cal.session_close(today)) + timedelta(minutes=15)
     # A year until about a year of closes is stored (a few stray closes must not stop the backfill), then a month.
     have = ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=today - timedelta(days=365)).count() >= FULL_YEAR_CLOSES
+    duration = "1 Y" if not have else _gap_duration(cal, today)
     errors, stored, got_today = [], {}, False
     for s in (sessions if sessions is not None else candidate_sessions()):
         broker = str(s.broker)
         if stored and (got_today or not after_close):
             break                                 # a fallback session is asked only for today's missing close
-        payload = {**_request(broker), "duration": "1 M" if have else "1 Y"}
+        payload = {**_request(broker), "duration": duration}
         try:
             client = GatewayClient(s, require_commands=True)
             res = client.historical_bars(payload, timeout=90, idempotency_key=_attempt_key(broker, s.pk, payload, now))
@@ -224,6 +243,13 @@ def capital_table(pnl, days, nifty_return, capital_now) -> dict:
     be, text = None, None
     if nifty_return is None:
         text = "NIFTY return not available for this window"
+    elif pnl == 0:
+        if nifty_return < 0:
+            text = "Beats NIFTY at any starting capital (NIFTY fell over the window, the strategy made nothing)"
+        elif nifty_return > 0:
+            text = "Does not beat NIFTY at any starting capital (NIFTY rose, the strategy made nothing)"
+        else:
+            text = "Ties NIFTY at any starting capital (neither moved)"
     elif pnl > 0 and nifty_return > 0:
         be = pnl / nifty_return
         text = f"Beats NIFTY at any starting capital up to about {be:,.0f}"
@@ -278,7 +304,7 @@ def _series(result):
     """(nav, pnl, daily_r, capital rows) with the scorecard's starting point first, or None without capital."""
     from .models import ScDailyEquity
     rows = list(ScDailyEquity.objects.filter(run=result.run, instance_key=result.instance_key, mode=result.mode)
-                .order_by("date").values("date", "pnl", "capital", "nav", "daily_return"))
+                .order_by("date").values("date", "pnl", "capital", "nav", "daily_return", "carried_forward"))
     if not rows or any(r["nav"] is None or r["capital"] is None for r in rows):
         return None, rows
     return rows, rows
@@ -308,7 +334,14 @@ def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, fu
     start = cal.previous_trading_day(rows[0]["date"])
     nav = pd.Series([float(rows[0]["capital"])] + [float(r["nav"]) for r in rows], index=[start] + [r["date"] for r in rows])
     pnl = pd.Series([0.0] + [float(r["pnl"]) for r in rows], index=nav.index)
-    daily_r = pd.Series({r["date"]: float(r["daily_return"]) for r in rows if r["daily_return"] is not None}, dtype=float)
+    # Carried-forward days (no snapshot recorded) are a flat 0% placeholder: left out of the alpha regression
+    carried = [r["date"] for r in rows if r["carried_forward"]]
+    daily_r = pd.Series({r["date"]: float(r["daily_return"]) for r in rows
+                         if r["daily_return"] is not None and not r["carried_forward"]}, dtype=float)
+    if carried:
+        out["notes"].append(f"{len(carried)} day(s) had no recorded snapshot and were carried forward flat "
+                            f"({', '.join(str(d) for d in carried[-3:])}{'…' if len(carried) > 3 else ''}); "
+                            "they are left out of the alpha and beta regression.")
     rf = (st.get("risk_free") or {}).get(result.currency)
     bench = None
     if result.currency != BENCHMARK_CURRENCY:
@@ -338,7 +371,7 @@ def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, fu
         "week": None if wk is None else capital_table(wk["pnl"], wk["days"], wk["nifty_return"], result.capital),
     }
     out["weeks"] = weeks
-    base_b = None if bench is None else bench.get(start)
+    base_b = None if bench is None else B._on_or_before(bench, start, B.BENCH_GAP_DAYS)[1]
     out["series"] = [{"date": d, "nav": float(v), "strategy_index": 100.0 * float(v) / float(nav.iloc[0]),
                       "nifty_close": None if bench is None or d not in bench.index else float(bench[d]),
                       "nifty_index": None if base_b is None or bench is None or d not in bench.index
