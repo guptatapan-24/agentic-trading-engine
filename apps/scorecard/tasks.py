@@ -11,6 +11,9 @@ from celery import shared_task
 
 LOG = logging.getLogger("scorecard")
 
+# Scheduled NIFTY fetches for one missing close, then wait for the next session (every 30 minutes: 3 hours).
+MAX_ATTEMPTS_PER_SESSION = 6
+
 
 @shared_task(name="apps.scorecard.tasks.tick", ignore_result=True, expires=280)
 def tick():
@@ -86,6 +89,14 @@ def benchmark_sync(force=True):
             last_session = Calendar().last_completed_session(now_ist())
             if ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__gte=last_session).exists():
                 return {"skipped": f"close for {last_session} already stored"}
+            from django.utils import timezone
+
+            from .models import ScBenchmarkSync
+            from .recorder import IST
+            since = timezone.make_aware(datetime.combine(last_session, Calendar().session_close(last_session)), IST)
+            tries = ScBenchmarkSync.objects.filter(trigger="scheduled", started_at__gte=since).count()
+            if tries >= MAX_ATTEMPTS_PER_SESSION:
+                return {"skipped": f"backed off: {tries} attempts for the close of {last_session}"}
         except Exception as e:
             LOG.exception("scorecard benchmark sync check failed")
             return {"error": str(e)}
