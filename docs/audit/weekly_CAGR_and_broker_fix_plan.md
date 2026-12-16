@@ -193,6 +193,30 @@ Goal: the page cannot be misread. Fixes C6, C7.
 - [ ] Correct the README claims listed in section 4.3 of the audit file (or fix the code they describe).
 - [ ] Close-out: full broker suite, full backend suite and scorecard suite in Docker; update this file with what was fixed, the test counts and anything that turned out wrong.
 
+## Phase 7: Weekly CAGR benchmarks from the benchmark notebook (backend, branch `rachit-20261216-phase7-cagr-benchmarks`)
+
+Source: `Finflock_Weekly_CAGR_Benchmarks.ipynb` (16 Dec 2026). Decided with the user: the Scorecard's tested rules stay (alpha = daily alpha × 252, price index as the headline NIFTY, weekly CAGR over the real days, Phase 4 risk-free and carried-day rules); the notebook's new measures are added on top. Peer figures and NIFTY TRI come in through Admin and file import; the server scrapes nothing. The passive indices use NSE's public F&O bhavcopy, fetched with an honest user agent, with a file import as fallback. Frontend columns are Phase 8 (`zerodha_frontend`).
+
+- [x] Risk block per strategy: the Scorecard's own Calmar, max drawdown, longest under water, Sharpe, Sortino, volatility and weekly CVaR (value, status, rating, from the stored result), plus up/down capture and the share of winning weeks from the complete weekly rows.
+- [ ] NIFTY 50 TRI: stored next to the price closes (`sc_benchmark_closes`, symbol `NIFTY50_TRI`), imported from the niftyindices.com export (command and POST), refused when not above the price index. Since-inception TRI return, CAGR and CAGR difference shown beside the price figures; the headline and alpha stay on the price index. **Open:** done and tested, but the parser has not been checked against a real niftyindices.com export file (the site is behind Cloudflare and the server must not scrape it); import one real file and confirm the stored values.
+- [x] Passive NIFTY weekly indices (iron condor, iron fly, put and call credit spreads, short strangle, short straddle, equal-weight mix): bhavcopy sync outside market hours with a per-run cap, trimmed chain stored, indices rebuilt with the backend's Zerodha charges calculator (dated STT) and the notebook's slippage, lot size from the file. Per strategy: index CAGR over the strategy's own window, excess CAGR, alpha and beta against the index (Scorecard alpha formula).
+- [x] Peers: `sc_peers` seeded with the notebook's figures (as reported, not re-checked), edited through the API with range checks, flagged STALE when not re-checked within its review interval. Per strategy, same structure only: ThetaRules CAGR, Calmar and this-year gaps; Quantsapp rupees per lot per year when the strategy's lots are known; CRISIL Cat III gap; rank among live peers. Backtests are never ranked with live results.
+- [x] API: report blocks `risk`, `vs_index`, `vs_peers` and TRI fields; summary carries `benchmarks` and `peers`; endpoints for peers, TRI import, indices and index sync; beat entry. Existing fields unchanged.
+- [x] Tests written first and failing, then passing; the sheet-value tests unchanged and green.
+- [x] Update `docs/scorecard/WEEKLY_CAGR_ALPHA.md` (new section 8, steps 4 to 6 in section 7).
+- [ ] Verify: scorecard suite and full backend suite in Docker; one live bhavcopy sync; real-strategy before/after dump of the weekly rows (no existing field may change). Done: scorecard 159 passed (129 before plus 30 new); full backend 1970 passed, 6 skipped, 2 failed (the known `test_env_example_platform.py` failures, which also fail on `zerodha_backend`); live sync done (see results). **Open:** the real-strategy dump needs deployed data (command below).
+
+### Phase 7 results
+
+- Tests: `tests/scorecard/test_cagr_benchmarks.py`, 30 cases. Committed first; collection failed with the modules missing, then all pass. `test_benchmark.py` and `test_cagr_audit.py` (sheet values, Phase 4 rules) are unchanged and green. A test checks that every existing report field is identical with and without TRI, indices and peers.
+- Real data: bhavcopy fixtures are real NSE files (8 to 15 Dec 2026, trimmed). Live sync from NSE's archive with the honest user agent (1 to 16 Dec 2026, throwaway DB): 11 files stored, 16 Dec `NOT_YET` at 21:00 (not published yet, asked again later), 3,644 option rows. The 8 Dec iron condor (26500/26650 CE, 25400/25250 PE, expiry 15 Dec) has credit Rs 1,869.74 after 40 bps slippage; recomputed by hand from the raw file: identical. NIFTY on 1 Dec (25,893.25) and 8 Dec (25,935.35) in the files match the analyst sheet.
+- Found on the live run and fixed: two weeks of index history annualised to 155% to 18,700% CAGR. Index and vs-index CAGRs now carry the Scorecard's CAGR status (`indicative_only` under 350 days), tested.
+- Not changed: weekly rows, since-inception price figures, alpha, notes, what-if tables, the 13 measures. The notebook's compounded alpha, TRI headline, fixed 7-day weeks, 7/365 risk-free and carried-day count are not used (decision of 16 Dec, in section 8 of `WEEKLY_CAGR_ALPHA.md`).
+- Peer figures are the notebook's, stored as reported with a note; nobody has re-checked them against the source pages. The ThetaRules rows go STALE after 30 days unless re-checked.
+- First backfill: about 320 bhavcopy files from 2 Sep 2025 at 40 a run (outside market hours), so a few nights.
+- Real-strategy check (open), on the deployed DB after migrating: run `python manage.py shell < docs/audit/phase4_weekly_rows_dump.py > rows_<label>.json` on `zerodha_backend` before this branch and on this branch, then `diff <(jq -S 'map_values(.since_inception |= (if . then del(.nifty_tri_start, .nifty_tri_end, .nifty_tri_return, .nifty_tri_cagr, .cagr_difference_tri) else . end))' rows_before.json) <(jq -S '...same filter...' rows_after.json)`. Expected: no difference.
+- Frontend columns and the Admin forms for peers and TRI are Phase 8 (`zerodha_frontend`), not started.
+
 ## Order and urgency at a glance
 
 | Phase | Findings | Why this order |
@@ -204,3 +228,4 @@ Goal: the page cannot be misread. Fixes C6, C7.
 | 4 | C4, C2b, C1, C5, C8 | Weekly CAGR numbers |
 | 5 | C6, C7 | Weekly CAGR presentation |
 | 6 | B12, B13, B14, S3, README | Hygiene |
+| 7 | Notebook benchmarks (backend) | Risk, TRI, passive indices, peers beside the existing Weekly CAGR figures |
