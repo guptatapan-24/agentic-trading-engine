@@ -58,4 +58,4 @@ def test_env_example_lists_every_2026_nse_holiday():
                 if l.startswith("NSE_TRADING_HOLIDAYS="))
     days = nse_holidays.parse(line.split("=", 1)[1])
     assert XMAS in days and date(2026, 1, 26) in days and date(2026, 11, 24) in days
-    assert len([d for d in days if d.year == 2026]) == 15
+    assert len([d for d in days if d.year == 2026]) == 16
