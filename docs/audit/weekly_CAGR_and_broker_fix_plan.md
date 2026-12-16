@@ -175,14 +175,15 @@ Goal: the page cannot be misread. Fixes C6, C7.
 - [x] C7: weekly alpha carries the beta's data status (grey or `*` with a tooltip), as the annual alpha does.
 - [x] Show the carried-forward note from C8 and the NIFTY gap count on the strategy page.
 - [x] Tests: `tests/benchmark.test.tsx` cases for the new rows and markers.
-- [ ] Verify against the **real** backend API response for a live strategy, not sample data (screenshot before and after).
+- [x] Verify against the **real** backend API response for a live strategy, not sample data (screenshot before and after). Done 17 Dec, see results.
 
 ### Phase 5 results (work on branch `rachit-20261216-phase5-cagr-page`, off `zerodha_frontend`)
 
 - Backend fields the page needs (`monday_to_date`, `alpha_status`, `data_quality`) were added on the Phase 4 branch, as agreed.
 - Page: the table now holds complete weeks plus the Monday-to-date row (P&L adds up); the rolling Last 7 days figure is a line under it; weekly alpha is grey with `*` and a tooltip when the beta status is not OK, in both the overview and the table; the strategy header shows carried-forward days and missing NIFTY closes. An older backend without the new fields shows the old table.
 - Tests: 2 new cases in `tests/benchmark.test.tsx`; 8 pass there. Full vitest: 198 passed, 15 failed; the same 15 fail without these changes (`app`, `BrokerInstrumentSearch`, `intelligence*`, `zerodha` tests). `tsc` is clean.
-- **Open:** the real-backend check and before/after screenshots. The deployed backend needs a login and does not have the Phase 4 fields yet, so it needs the local stack with a real strategy.
+- Real-backend check (17 Dec): merged `zerodha_backend` (Phases 4 and 7) in Docker with the 5 deployed PAPER strategies' real 14 to 16 Dec P&L (legacy 22, 23, 26, 28, 29, read from the deployed API; Rs 1,00,000 capital as a stand-in, none is set on deployed) and NSE's official NIFTY closes. `origin/zerodha_frontend` (before) and this branch (after) served side by side against it. Before: the table's only row is the rolling Last 7 days (9 to 16 Dec), overlapping the previous week; plain alpha. After: Monday-to-date row 11 to 16 Dec, not annualised, P&L equal to the cumulative P&L; Last 7 days as a line under the table; alpha grey with `*` and the beta status on hover; carried-forward days and missing NIFTY closes in the header. Every figure on all 5 strategies equal to `benchmark/instance/<key>/` (dates, days, P&L, return, NIFTY, excess, alpha, status). No console errors. Screenshots taken (before and after, RPS legacy:26). Only a current week exists in this data (strategies started 14 Dec); complete-week rows are covered by the tests.
+- Re-run 17 Dec in Docker: `tsc` clean; `tests/benchmark.test.tsx` 8 passed; full vitest 198 passed, 15 failed, the same 15 tests failing on `origin/zerodha_frontend` (196 passed, 15 failed).
 
 ## Phase 6: Low-priority broker hygiene and documentation
 
