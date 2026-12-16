@@ -71,13 +71,15 @@ Checked from the repo and public sources:
 
 | Item | Result |
 |---|---|
-| Default of `NSE_TRADING_HOLIDAYS` | Confirmed in code: `config/settings.py:635-636` defaults to `2026-11-10,2026-11-24`; `.env.example`, `docker-compose*.yml` and `supervisord.conf` do not set it. The deployed value still needs the shell check below. |
+| Deployed `NSE_TRADING_HOLIDAYS` | **Inferred from `.env.example`, which production copies to `.env`.** The file has no `NSE_TRADING_HOLIDAYS` line (528 lines, checked), and `docker-compose*.yml` and `supervisord.conf` do not set it either. So the backend runs on the code default `2026-11-10,2026-11-24` (`config/settings.py:635-636`), and the FinFlock broker child gets the same two dates (`apps/broker_gateway/services.py:190-202`). **25 Dec 2026 is not a holiday for the broker, the options gate or the strategy engine.** It stays an inference until `printenv` on the running containers confirms the platform's secret store adds nothing. |
+| `NFO_HOLIDAYS` | Separate setting, for the NFO ingestion's missed-night email only (`config/settings.py:694`). It is commented out in `.env.example` and does not affect trading or the scorecard. |
+| `CLEANUP_DATABASE_ON_START` | `false` in `.env.example` (line 51), so the deployed database persists across deploys and the real-data checks below can see history. |
 | S1: STT rates | **Confirmed, needs a fix.** Budget 2026 effective 1 Apr 2026: futures sell 0.02% to **0.05%**, option sell premium 0.10% to 0.15% (already in the code), option exercise to **0.15%** ([Business Standard](https://www.business-standard.com/markets/news/markets-fm-hikes-stt-on-fo-trades-surprise-move-126020100888_1.html), [Angel One](https://www.angelone.in/news/market-updates/budget-2026-stt-hike-here-is-how-trading-will-cost-more-for-retail-investors-now), [ICICI Direct](https://www.icicidirect.com/ilearn/futures-and-options/articles/stt-changes-in-budget-2026-what-f-o-traders-should-know)). The code (`charges_default.json`) still has `FUT.stt_sell_pct = 0.02` and `OPT.stt_exercise_pct = 0.125`. These are press reports, not Zerodha's own page: check it once before Phase 2 changes the rates. |
 
 Still to run with deployed access (tick when done and paste the output below):
 
 - [ ] `psql "$DATABASE_URL" -f docs/audit/phase0_checks.sql`, after replacing `ffb_PREFIX_` (covers calendar, C4, C3, C8, B1, B3, B4, B12 and the margin source for B2/B8).
-- [ ] Deployed `NSE_TRADING_HOLIDAYS`: `printenv NSE_TRADING_HOLIDAYS` in the backend container, and in a broker child container.
+- [ ] Confirm the inference above: `printenv NSE_TRADING_HOLIDAYS` in the backend container, and in a broker child container (expect empty in the backend and `2026-11-10,2026-11-24` in the child).
 - [ ] C1 and C2b: open the Weekly CAGR API response for each live strategy (`GET /api/v1/scorecard/benchmark/instance/<key>/`, logged in) and list weeks with `pnl == 0` and rows with a null `nifty_return` although closes exist.
 - [ ] B7, B9, B8 in engine and broker logs: `grep -c FFP_NO_HOLDINGS`, `grep -c FFP_INSUFFICIENT_FUNDS` (with `margin_source` = `fallback` in the same window), and fill events without a matching broker execution.
 - [ ] Rank the findings by what these show; reorder Phases 2-3 if some bugs are not live.
@@ -86,7 +88,7 @@ Still to run with deployed access (tick when done and paste the output below):
 
 Goal: no trading, scoring or benchmark request treats an NSE holiday as a session. Fixes B1, C2, C3; reduces C2b.
 
-- [ ] Load the official NSE 2026 and 2027 trading holiday lists into the deployed `NSE_TRADING_HOLIDAYS` env, and into `.env.example` with a comment naming the NSE circular.
+- [ ] Load the official NSE 2026 and 2027 trading holiday lists into `.env.example` as `NSE_TRADING_HOLIDAYS=...` with a comment naming the NSE circular. Production and local both copy this file to `.env`, so this one edit is the deployment change. It must have a value: the platform fails the deploy on a blank `KEY=` line.
 - [ ] One source of truth: the backend, the broker child, the options gate, the strategy engine and the scorecard calendar all read the same list (today four places read the setting).
 - [ ] Startup or readiness **warning** (not a trading blocker) when the current year has no holidays listed, and in December when next year has none.
 - [ ] Broker: measure quote staleness from Kite's `exchange_time` / `last_trade_time` when present, not `received_at` (B1).
