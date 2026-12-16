@@ -50,41 +50,50 @@ This file holds the fix plan. The findings, with file:line evidence and reproduc
 
 Goal: know which findings are live in the deployed database, so fixes are ranked by real impact.
 
-- [ ] `nse_trading_calendar`: is there a HOLIDAY row for 2026-12-25? Are any 2027 holidays present? (The Scorecard calendar page has a "next year missing" reminder.)
-- [ ] Value of `NSE_TRADING_HOLIDAYS` in the deployed backend env, and in the env the broker child receives.
-- [ ] `sc_benchmark_closes`: list the NSE trading days with no close since the earliest strategy start (C4). Count rows in `sc_benchmark_syncs` with a "not available" note (C3).
-- [ ] `sc_daily_equity`: count `carried_forward = true` days per strategy (C8).
-- [ ] Weekly CAGR API: find weeks where `pnl == 0` (C1), and rows where `nifty_return` is null although closes exist (C2b).
+- [x] `nse_trading_calendar`: 25 Dec 2026 **is** a HOLIDAY row ("Christmas", source `finnhub NS`). 2027 has **no** holiday rows (0 of 365). Via `GET scorecard/calendar/?year=`.
+- [ ] Value of `NSE_TRADING_HOLIDAYS` in the deployed backend env and in the broker child. Inferred only (see results); needs `printenv`.
+- [ ] `sc_benchmark_closes` gaps (C4) and `sc_benchmark_syncs` "not available" count (C3). The API shows only the count (253 closes) and the latest sync (OK, stored 21, 2026-11-16 to 2026-12-15); the per-day list needs the SQL.
+- [x] `sc_daily_equity`: no strategy has any equity rows, so zero carried-forward days (C8). Not observable yet (see results).
+- [x] Weekly CAGR API: none of the 12 strategies has weekly figures, so no `pnl == 0` week (C1) and no null `nifty_return` row (C2b) exists. Not observable yet (see results).
 - [ ] FinFlock paper DB:
-  - [ ] Any MIS position open after 15:20 (B4)?
-  - [ ] Any expiry settlement whose `executed_at` date is after the contract's expiry (B3)?
-  - [ ] Any `SQUARE_OFF` origin with fill kind `TRADE` (B12)?
-- [ ] Engine logs: any fill event without a matching broker execution (B7)? Any `FFP_NO_HOLDINGS` rejections (B9)? Any `FFP_INSUFFICIENT_FUNDS` on hedged structures while margin source was `fallback` (B8)?
+  - [ ] Any MIS position open after 15:20 (B4)? The product is not exposed by the API; needs the SQL.
+  - [x] Any expiry settlement whose `executed_at` date is after the contract's expiry (B3)? None among the 72 engine-visible executions; no open position on an expired contract.
+  - [ ] Any `SQUARE_OFF` origin with fill kind `TRADE` (B12)? Not exposed by the API; needs the SQL.
+- [ ] Engine logs: fill event without a broker execution (B7), `FFP_NO_HOLDINGS` (B9), `FFP_INSUFFICIENT_FUNDS` with fallback margin (B8). Logs are not reachable; needs the greps.
 - [x] Charges: check current STT rates (S1). Confirmed from press; see Phase 0 results.
-- [x] Write the results into this file under a "Phase 0 results" heading (partly: see below).
+- [x] Write the results into this file under a "Phase 0 results" heading.
 
 ### Phase 0 results
 
-Access tried on 16 Dec 2026 (all read-only): the deployed Zerodha backend answers `/healthz` with 200 but every data route (`/api/v1/system/`, `scorecard/*`, `strategy-instances/`, `execution/readiness/`) with 401 `AUTHENTICATION_REQUIRED`; no database URL or login is in the repo's env files; the Chrome extension was not connected, so no signed-in browser session could be used. No credentials were requested or bypassed.
+**Status 16 Dec 2026: not complete.** Nine of the 14 boxes above are done or answered; the rest need the database or container logs, which the web app does not expose. Phase 0 is not merged until they are ticked.
 
-Status 16 Dec 2026: **partly done.** The deployed database and API are not reachable from the development machine (no database URL in the repo's env files; the API needs a login), so the database checks are written as one read-only script, [phase0_checks.sql](phase0_checks.sql), for whoever has deployed access to run. Nothing was guessed.
-
-Checked from the repo and public sources:
+How the data was read: a signed-in Chrome session of the user (the user signed in; no password, token or cookie was given to or used by Claude), read-only `GET` requests to `/qfsplatform/zerodha_trading_engine_backend/api/v1/` (`scorecard/calendar`, `scorecard/benchmark/*`, `scorecard/instance/*/equity`, `scorecard/runs`, `orders`, `executions`, `positions`, `risk`). Nothing was written, no button was pressed, the browser tab was closed afterwards. Outputs are summarised, not pasted. Before the session, the same routes answered 401, and no database URL is in the repo's env files.
 
 | Item | Result |
 |---|---|
-| Deployed `NSE_TRADING_HOLIDAYS` | **Inferred from `.env.example`, which production copies to `.env`.** The file has no `NSE_TRADING_HOLIDAYS` line (528 lines, checked), and `docker-compose*.yml` and `supervisord.conf` do not set it either. So the backend runs on the code default `2026-11-10,2026-11-24` (`config/settings.py:635-636`), and the FinFlock broker child gets the same two dates (`apps/broker_gateway/services.py:190-202`). **25 Dec 2026 is not a holiday for the broker, the options gate or the strategy engine.** It stays an inference until `printenv` on the running containers confirms the platform's secret store adds nothing. |
-| `NFO_HOLIDAYS` | Separate setting, for the NFO ingestion's missed-night email only (`config/settings.py:694`). It is commented out in `.env.example` and does not affect trading or the scorecard. |
-| `CLEANUP_DATABASE_ON_START` | `false` in `.env.example` (line 51), so the deployed database persists across deploys and the real-data checks below can see history. |
-| S1: STT rates | **Confirmed, needs a fix.** Budget 2026 effective 1 Apr 2026: futures sell 0.02% to **0.05%**, option sell premium 0.10% to 0.15% (already in the code), option exercise to **0.15%** ([Business Standard](https://www.business-standard.com/markets/news/markets-fm-hikes-stt-on-fo-trades-surprise-move-126020100888_1.html), [Angel One](https://www.angelone.in/news/market-updates/budget-2026-stt-hike-here-is-how-trading-will-cost-more-for-retail-investors-now), [ICICI Direct](https://www.icicidirect.com/ilearn/futures-and-options/articles/stt-changes-in-budget-2026-what-f-o-traders-should-know)). The code (`charges_default.json`) still has `FUT.stt_sell_pct = 0.02` and `OPT.stt_exercise_pct = 0.125`. These are press reports, not Zerodha's own page: check it once before Phase 2 changes the rates. |
+| Deployed `NSE_TRADING_HOLIDAYS` | **Inferred from `.env.example`, which production copies to `.env`.** The file has no such line (528 lines, checked), and `docker-compose*.yml` and `supervisord.conf` do not set it. So the backend runs on the code default `2026-11-10,2026-11-24` (`config/settings.py:635-636`) and the FinFlock broker child gets the same two dates (`apps/broker_gateway/services.py:190-202`). Until `printenv` confirms it, treat as likely. |
+| Scorecard calendar (C2) | **Partly mitigated.** The scorecard's own calendar already has 25 Dec 2026 as a HOLIDAY from Finnhub (15 holidays for 2026, all `finnhub NS`), so scoring skips that day. The broker, options gate and strategy engine read the two-date setting above instead. 2027 has no holidays until Finnhub or the setting supplies them. |
+| Data window | The earliest scorecard run is 2 Dec 2026 and the first execution 7 Dec 2026. No NSE holiday fell in that window, so **B1 cannot show up in the data yet; it will be tested on Fri 25 Dec.** 0 of 72 executions are on a non-trading day. |
+| Strategies scored | 12 strategies. 9 are "Not scored" (no P&L snapshots or closed trades), 3 (`legacy:22`, `:23`, `:26`) say "Capital not configured". **None has weekly figures or equity rows**, so C1, C2b, C5, C8 and the Phase 4 before/after diff have no real strategy to run on until a capital is set (Scorecard, Admin). |
+| Benchmark | 253 closes, last close 25,900.60 on 2026-12-15; the last sync was OK (21 stored, source "KITE via ZERODHA session"). 235 NSE trading days of 2026 are in the calendar up to 15 Dec, so 18 closes are from before 2026. Whether a day is missing (C4) needs the SQL. |
+| Orders and fills | 73 orders, all option LIMIT orders from the rebalancer (71 FILLED, 2 CANCELLED), no stock orders, so **B9 (stock shorts) is not exercised**. 72 executions on 5 days (7, 8, 14, 15, 16 Dec) for expiries 8, 15 and 22 Dec. **0 executions after a contract's expiry date and 0 open positions on an expired contract (B3 not observed).** |
+| B4 | 6 executions on 15 Dec at 15:21 and 15:26 IST (expiry-day exits). Whether the product was MIS is not exposed by the API. |
+| Risk decisions | 101 decisions: 93 APPROVED, 8 REJECTED, all 8 with "SELL quantity exceeds the available unreserved long position; short selling is disabled" (an engine check, not a broker `FFP_*` code). Broker rejections (`FFP_INSUFFICIENT_FUNDS`, B8) are not visible here. |
+| `NFO_HOLIDAYS`, `CLEANUP_DATABASE_ON_START` | `NFO_HOLIDAYS` only affects the NFO ingestion's missed-night email. `CLEANUP_DATABASE_ON_START=false` in `.env.example`, so the database persists across deploys. |
+| S1: STT rates | **Confirmed in press, needs a fix, no impact yet.** From 1 Apr 2026 futures sell 0.02% to **0.05%**, option sell premium 0.10% to 0.15% (already in the code), option exercise to **0.15%** ([Business Standard](https://www.business-standard.com/markets/news/markets-fm-hikes-stt-on-fo-trades-surprise-move-126020100888_1.html), [Angel One](https://www.angelone.in/news/market-updates/budget-2026-stt-hike-here-is-how-trading-will-cost-more-for-retail-investors-now), [ICICI Direct](https://www.icicidirect.com/ilearn/futures-and-options/articles/stt-changes-in-budget-2026-what-f-o-traders-should-know)). `charges_default.json` still has `FUT.stt_sell_pct = 0.02` and `OPT.stt_exercise_pct = 0.125`. Today's trades are options closed by orders before expiry, so neither rate has been charged yet. Check Zerodha's own page once before Phase 2 changes the rates. |
 
-Still to run with deployed access (tick when done and paste the output below):
+Ranking so far (to reorder Phases 2-3 once the rest is in):
+1. **Live, deadline 25 Dec:** B1 and the engine/options-gate half of C2 (the setting), Phase 1 unchanged and still first.
+2. **Latent until a strategy is scored:** C1, C2b, C4, C5, C8 (Phases 4-5). Phase 4's verification step needs a scored strategy first.
+3. **Latent until a futures or exercised-option trade happens:** S1 (the FUT and exercise STT rates).
+4. **Not yet determinable:** B2, B8, B4, B7, B12 (need the SQL and logs). B3 and B9 were not seen in the current data.
 
-- [ ] `psql "$DATABASE_URL" -f docs/audit/phase0_checks.sql`, after replacing `ffb_PREFIX_` (covers calendar, C4, C3, C8, B1, B3, B4, B12 and the margin source for B2/B8).
-- [ ] Confirm the inference above: `printenv NSE_TRADING_HOLIDAYS` in the backend container, and in a broker child container (expect empty in the backend and `2026-11-10,2026-11-24` in the child).
-- [ ] C1 and C2b: open the Weekly CAGR API response for each live strategy (`GET /api/v1/scorecard/benchmark/instance/<key>/`, logged in) and list weeks with `pnl == 0` and rows with a null `nifty_return` although closes exist.
-- [ ] B7, B9, B8 in engine and broker logs: `grep -c FFP_NO_HOLDINGS`, `grep -c FFP_INSUFFICIENT_FUNDS` (with `margin_source` = `fallback` in the same window), and fill events without a matching broker execution.
-- [ ] Rank the findings by what these show; reorder Phases 2-3 if some bugs are not live.
+Still to run by someone with database and container access (tick when done and paste the output, no secrets):
+
+- [ ] `psql "$DATABASE_URL" -f docs/audit/phase0_checks.sql`, after replacing `ffb_PREFIX_` (covers C4, C3, B4, B12 and the margin source for B2/B8; its calendar, C8 and B3 queries can now be skipped).
+- [ ] `printenv NSE_TRADING_HOLIDAYS` in the backend container and in a broker child (expect empty and `2026-11-10,2026-11-24`).
+- [ ] B7, B8, B9 in the logs: `grep -c FFP_NO_HOLDINGS`, `grep -c FFP_INSUFFICIENT_FUNDS` (with `margin_source` = `fallback` in the same window), and fill events without a matching broker execution.
+- [ ] Re-rank Phases 2-3 with those results.
 
 ## Phase 1: Holiday calendar, the shared root cause (before Fri 25 Dec 2026)
 
