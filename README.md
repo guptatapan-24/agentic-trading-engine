@@ -13,6 +13,7 @@ The React/TypeScript operator application is a dark, information-dense trading t
 - `/activity` — order blotter, responsive order inspector, executions, operational activity, and advanced manual ticket.
 - `/broker-sessions` — Zerodha (FinFlock Broker) and IBKR session provisioning. Zerodha sessions use the daily "Login with Zerodha" redirect (Kite token valid until about 06:00 IST) and a paper starting capital; IBKR sessions keep login/2FA status, noVNC, reconnect and credentials. The old `/ibkr-sessions` path redirects here.
 - `/broker-console` — FinFlock Broker account for the selected Zerodha session: INR balances, positions, fills with the Zerodha charge breakdown, cash ledger, and paper-only add/withdraw capital and reset.
+- `/agents` — trading agents control room: one card per agent with its mode (Off, Observe, Propose, Auto), status and Run now; actions waiting for approval with Approve/Reject; recent runs with the situations, the model's tool steps and the decision; messages between agents; open situations; all actions. Data from `/api/v1/agents/`.
 - `/system` — aggregate gateway, streaming, reconciliation, provider status, risk/kill switch, and audit controls.
 
 All feature routes are lazy-loaded while the terminal shell remains mounted.
@@ -40,6 +41,8 @@ Theme and chart colors come from the semantic variables in `src/styles/tokens.cs
 ## Safety and data flow
 
 Strategies still emit signals and targets. Executable Paper and Live actions continue through allocation, sizing, pre-trade risk, OMS, the matching Gateway, append-only ledgers, and reconciliation. Preview is explicitly non-executing and creates no order intents or broker commands. Existing confirmation, reason, eligibility, Live safety-gate, kill-switch, and idempotency controls remain enforced.
+
+The Agents page never trades by itself: mode changes, Run now and approvals are Backend calls with an Idempotency-Key, and the Backend refuses every agent action on a Live portfolio or strategy. Agent actions go through the same engine endpoints as the platform's own buttons.
 
 The mode integration consumes the Backend's session-derived Paper/Live contracts and explicit preview run type. Existing chart endpoints may accept optional `range` and `interval` query parameters; omitting them preserves the established response and query-cache contracts.
 
