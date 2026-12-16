@@ -144,3 +144,49 @@ def test_c8_carried_forward_days_are_noted_and_left_out_of_alpha(db):
     note = [n for n in carried["notes"] if "carried" in n.lower()]
     assert note and "3" in note[0]
     assert not [n for n in clean["notes"] if "carried" in n.lower()]
+
+
+# C6 / C7 support for the page: Monday-to-date row, beta status on each week, data-quality counts ------------------
+def _two_weeks():
+    cal = Calendar()
+    days = cal.trading_days(date(2026, 12, 7), date(2026, 12, 16))
+    idx = [cal.previous_trading_day(days[0])] + days
+    nav = pd.Series([100000.0 + 100 * i for i in range(len(idx))], index=idx)
+    return cal, nav
+
+
+def test_c6_monday_to_date_row_makes_the_weeks_add_up(db):
+    cal, nav = _two_weeks()
+    daily_r = nav.pct_change().dropna()
+    rep = B.report(nav, nav - 100000, daily_r, None, None, date(2026, 12, 16), SB.week_end_fn(cal), TH,
+                   cal.previous_trading_day)
+    mtd = rep["monday_to_date"]
+    assert mtd["week"] == "2026-W51" and mtd["reference"] == date(2026, 12, 11) and mtd["state"] == "Week to date"
+    assert mtd["cagr"] is None                                  # a part-week is never annualised
+    table = [w for w in rep["weeks"] if w["window"] != "Last 7 days"] + [mtd]
+    assert sum(w["pnl"] for w in table) == pytest.approx(float(nav.iloc[-1] - 100000))
+    assert any(w["window"] == "Last 7 days" for w in rep["weeks"])       # the sheet's figure is still there
+
+
+def test_c6_no_monday_to_date_row_when_the_week_is_complete(db):
+    cal, nav = _two_weeks()
+    nav = nav[nav.index <= date(2026, 12, 11)]
+    rep = B.report(nav, nav - 100000, nav.pct_change().dropna(), None, None, date(2026, 12, 11), SB.week_end_fn(cal), TH,
+                   cal.previous_trading_day)
+    assert rep["monday_to_date"] is None
+
+
+def test_c7_every_week_carries_the_beta_status(db):
+    cal, nav = _two_weeks()
+    rep = B.report(nav, nav - 100000, nav.pct_change().dropna(), None, 0.053, date(2026, 12, 16), SB.week_end_fn(cal), TH,
+                   cal.previous_trading_day)
+    status = rep["alpha_since_inception"]["status"]
+    assert status != "OK"                                       # 7 daily returns
+    assert all(w["alpha_status"] == status for w in rep["weeks"] + [rep["monday_to_date"]])
+
+
+def test_report_data_quality_counts(db):
+    r = SB.instance_report(_stored_result({5, 6, 7}))
+    assert r["data_quality"]["carried_forward_days"] == 3
+    assert "nifty_missing_days" in r["data_quality"]
+    assert r["monday_to_date"] is None or r["monday_to_date"]["state"] == "Week to date"
