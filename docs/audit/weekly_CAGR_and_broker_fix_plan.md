@@ -65,6 +65,8 @@ Goal: know which findings are live in the deployed database, so fixes are ranked
 
 ### Phase 0 results
 
+Access tried on 16 Dec 2026 (all read-only): the deployed Zerodha backend answers `/healthz` with 200 but every data route (`/api/v1/system/`, `scorecard/*`, `strategy-instances/`, `execution/readiness/`) with 401 `AUTHENTICATION_REQUIRED`; no database URL or login is in the repo's env files; the Chrome extension was not connected, so no signed-in browser session could be used. No credentials were requested or bypassed.
+
 Status 16 Dec 2026: **partly done.** The deployed database and API are not reachable from the development machine (no database URL in the repo's env files; the API needs a login), so the database checks are written as one read-only script, [phase0_checks.sql](phase0_checks.sql), for whoever has deployed access to run. Nothing was guessed.
 
 Checked from the repo and public sources:
