@@ -775,7 +775,7 @@ class PaperExecutor(Executor):
         account = self._account(lock=False)
         if trading_day and local.time() >= cal.MIS_SQUARE_OFF and account.last_square_off_day != local.date():
             self.square_off_mis(now)
-        self.close_of_day(now)
+        self.close_of_day(now, trading_day)
         self.update_marks()
         self.refresh_position_margin()
 
@@ -831,15 +831,15 @@ class PaperExecutor(Executor):
                     self._cancel_locked(order, "Square-off remainder", code="FFP_IOC_REMAINDER")
         PaperAccount.objects.filter(account_id=self.account_id).update(last_square_off_day=today)
 
-    def close_of_day(self, now):
-        """After 15:30 IST: cancel DAY orders and settle contracts that expired."""
+    def close_of_day(self, now, trading_day=True):
+        """After 15:30 IST: cancel DAY orders and settle contracts that expired. A holiday cancels nothing."""
         local = cal.to_ist(now)
         today = local.date()
         after_close = local.time() >= cal.SESSION_CLOSE
         open_today = datetime.combine(today, cal.SESSION_OPEN, tzinfo=cal.IST)
         with transaction.atomic():
             account = self._account()
-            for order in self._working(account).select_for_update():
+            for order in (self._working(account).select_for_update() if trading_day else []):
                 stale = order.created_at < open_today.astimezone(timezone.utc)
                 if after_close or stale:
                     self._cancel_locked(order, "DAY order expired at the market close", code="FFP_DAY_EXPIRED")

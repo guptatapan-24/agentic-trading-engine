@@ -944,8 +944,10 @@ def collect_execution_readiness(*, http_get=None, now=None):
     )
     blockers.extend(gateway_blockers)
 
+    from config import nse_holidays
     ready = not blockers
     return {
+        "warnings": nse_holidays.warnings(timezone.localdate()),
         "ready": ready,
         "automatic_execution_ready": ready,
         "status": "READY" if ready else "NOT_READY",

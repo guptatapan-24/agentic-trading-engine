@@ -67,17 +67,10 @@ def is_intraday(timeframe) -> bool:
 
 
 def nse_calendar():
-    """Holidays from settings (NSE_TRADING_HOLIDAYS, ISO dates), plus the two the
-    analyst verified. Expiry dates themselves always come from the contract."""
-    from django.conf import settings
+    """Holidays from the one shared list (NSE_TRADING_HOLIDAYS). Expiry dates themselves always come from the contract."""
+    from config import nse_holidays
 
-    extra = set()
-    for raw in getattr(settings, "NSE_TRADING_HOLIDAYS", []) or []:
-        try:
-            extra.add(date.fromisoformat(str(raw).strip()))
-        except ValueError:
-            continue
-    return NseCalendar(holidays=set(DEFAULT_HOLIDAYS_2026) | extra)
+    return NseCalendar(holidays=nse_holidays.configured())
 
 
 # --------------------------------------------------------------------------- exit gate

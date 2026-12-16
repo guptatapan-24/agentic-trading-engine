@@ -33,7 +33,9 @@ class Quote:
 
     def age_seconds(self, now=None):
         now = now or datetime.now(timezone.utc)
-        return (now - self.received_at).total_seconds()
+        # The exchange's own stamp when there is one: a REST quote fetched today for a stale book is not fresh.
+        stamp = self.exchange_time or self.received_at
+        return (now - min(stamp, self.received_at)).total_seconds()
 
     @property
     def best_bid(self):
