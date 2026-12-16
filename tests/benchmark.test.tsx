@@ -130,3 +130,38 @@ test('an OK fetch without today\'s close says so', async () => {
     delete b.last_sync
   }
 })
+
+test('the table adds up: Last 7 days is shown apart and the current week has a Monday-to-date row', async () => {
+  const last7 = {...week, week: '2026-W51', start: '2026-12-14', end: '2026-12-16', reference: '2026-12-09', days: 7, state: 'Week to date',
+    window: 'Last 7 days', pnl: 500, alpha_status: 'Insufficient data'}
+  const mtd = {...week, week: '2026-W51', start: '2026-12-14', end: '2026-12-16', reference: '2026-12-11', days: 5, state: 'Week to date',
+    window: 'Monday to date', pnl: 300, cagr: null, nifty_cagr: null, cagr_difference: null, alpha_status: 'Insufficient data'}
+  const complete = {...week, pnl: 500, alpha_status: 'Insufficient data'}
+  const original = detail.report
+  ;(detail as {report: unknown}).report = {...original, weeks: [complete, last7], monday_to_date: mtd,
+    data_quality: {carried_forward_days: 3, nifty_missing_days: 2}}
+  setup()
+  fireEvent.click(await screen.findByText('NIFTY condor'))
+  await screen.findByText('Week by week')
+  const table = screen.getByText('Week by week').closest('section')!.querySelector('table')!
+  expect(table.querySelectorAll('tbody tr')).toHaveLength(2)                       // the rolling row is not a table row
+  expect(table.textContent).toContain('Monday to date')
+  expect(table.textContent).toContain('₹300')
+  expect(screen.getByText(/overlaps the previous week so it is not in the table/)).toBeInTheDocument()
+  expect(screen.getByText('Carried-forward days').parentElement!.textContent).toContain('3')
+  expect(screen.getByText('NIFTY closes missing').parentElement!.textContent).toContain('2')
+  ;(detail as {report: unknown}).report = original
+})
+
+test('weekly alpha is greyed and starred while the beta behind it has too little data', async () => {
+  const weak = {...week, alpha_status: 'Insufficient data'}
+  const original = summary.rows[0].report
+  ;(summary.rows[0] as {report: unknown}).report = {...report, week: weak}
+  setup()
+  await screen.findByText('NIFTY condor')
+  const cell = screen.getByText('0.08%').closest('td')!
+  expect(cell.className).toContain('sc-grey')
+  expect(cell.querySelector('sup')).not.toBeNull()
+  expect(cell.getAttribute('title')).toContain('Insufficient data')
+  summary.rows[0].report = original
+})

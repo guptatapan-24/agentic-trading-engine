@@ -35,6 +35,12 @@ export function dt(s: string | null | undefined) {
 }
 // Since-inception CAGR from a few days is a few days blown up to a year: grey, with the status on hover.
 const indicative = (si: {status: string; indicative_only?: boolean} | null | undefined) => Boolean(si && (si.indicative_only ?? si.status !== 'OK'))
+// The weekly alpha uses the since-inception beta: grey and starred, with the status on hover, when that beta is not "OK"
+const alphaWeak = (w: Week | null | undefined) => Boolean(w?.alpha_status && w.alpha_status !== 'OK')
+const alphaTitle = (w: Week | null | undefined) => (alphaWeak(w) ? `Beta status: ${w?.alpha_status}. The weekly alpha rests on it.` : undefined)
+function WeekAlpha({w, digits = 2}: {w: Week | null | undefined; digits?: number}) {
+  return <td className={`sc-mono ${alphaWeak(w) ? 'sc-grey' : tone(w?.alpha)}`} title={alphaTitle(w)}>{pct(w?.alpha, digits)}{alphaWeak(w) && <sup>*</sup>}</td>
+}
 const weekLabel = (w: Week) => (w.window && w.window !== 'Week' ? `${w.window}${w.state === 'Week to date' ? ' (week to date)' : ''}` : w.state)
 
 const HELP = {
@@ -160,7 +166,7 @@ function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onO
             <td className={`sc-mono ${tone(w?.nifty_cagr)}`}>{pct(w?.nifty_cagr)}</td>
             <td className={`sc-mono ${tone(w?.excess_return)}`}>{pct(w?.excess_return)}</td>
             <td className={`sc-mono ${tone(w?.cagr_difference)}`}>{pp(w?.cagr_difference)}</td>
-            <td className={`sc-mono ${tone(w?.alpha)}`}>{pct(w?.alpha)}</td>
+            <WeekAlpha w={w} />
             <td className={`sc-mono ${indicative(si) ? 'sc-grey' : tone(si?.cagr)}`} title={`${si?.status} · ${si?.days} days annualised`}>{pct(si?.cagr)}{indicative(si) && <sup>*</sup>}</td>
             <td className={`sc-mono ${indicative(si) ? 'sc-grey' : tone(si?.nifty_cagr)}`} title={si?.status}>{pct(si?.nifty_cagr)}</td>
             <td className={`sc-mono ${tone(a?.alpha_annual)}`} title={`${a?.status} · n = ${a?.n}`}>{pct(a?.alpha_annual)}{a?.status !== 'OK' && <sup>*</sup>}</td>
@@ -198,6 +204,8 @@ function Detail({k, asOf, mode, onBack}: {k: string; asOf: string; mode: string;
           <span>As of close <b>{r.as_of}</b></span>
           {r.legs?.marks_at && <span>Marks at <b>{dt(r.legs.marks_at)} ({r.legs.mark_quality})</b></span>}
           <span>Data tier <b>{r.data_tier ?? '—'}</b></span>
+          {r.data_quality && <span>Carried-forward days <b className={r.data_quality.carried_forward_days ? 'sc-neg' : ''}>{r.data_quality.carried_forward_days}</b></span>}
+          {r.data_quality && r.data_quality.nifty_missing_days !== null && <span>NIFTY closes missing <b className={r.data_quality.nifty_missing_days ? 'sc-neg' : ''}>{r.data_quality.nifty_missing_days}</b></span>}
         </div>
         {r.notes.map((n, i) => <div key={i} className="sc-note sc-note-amber">{n}</div>)}
       </section>
@@ -271,7 +279,11 @@ function Chart({r}: {r: Report}) {
 }
 
 function Weeks({r}: {r: Report}) {
-  const weeks = [...(r.weeks || [])].reverse()
+  // New backend: the rolling "Last 7 days" row leaves the table and the current week gets its Monday-to-date row.
+  const split = r.monday_to_date !== undefined
+  const last7 = split ? (r.weeks || []).find((w) => w.window === 'Last 7 days') : undefined
+  const rows = split ? [...(r.weeks || []).filter((w) => w.window !== 'Last 7 days'), ...(r.monday_to_date ? [r.monday_to_date] : [])] : (r.weeks || [])
+  const weeks = [...rows].reverse()
   return <section className="panel sc-section">
     <h3>Week by week</h3>
     {!weeks.length ? <p className="sc-muted">No weeks yet.</p> :
@@ -287,8 +299,9 @@ function Weeks({r}: {r: Report}) {
           <td className="sc-mono">{level(w.nifty_start)}</td><td className="sc-mono">{level(w.nifty_end)}</td>
           <td className={`sc-mono ${tone(w.nifty_return)}`}>{pct(w.nifty_return, 3)}</td><td className={`sc-mono ${tone(w.nifty_cagr)}`}>{pct(w.nifty_cagr)}</td>
           <td className={`sc-mono ${tone(w.excess_return)}`}>{pct(w.excess_return, 3)}</td><td className={`sc-mono ${tone(w.cagr_difference)}`}>{pp(w.cagr_difference)}</td>
-          <td className={`sc-mono ${tone(w.alpha)}`}>{pct(w.alpha, 3)}</td></tr>)}</tbody></table></div>}
-    <p className="sc-muted">Complete weeks run close to close, from the last close of the previous week to the last trading day of this week (7 days). The current week is the last 7 calendar days. Days before the first trade count at the capital (no P&L yet); a part-week is never annualised on its own.</p>
+          <WeekAlpha w={w} digits={3} /></tr>)}</tbody></table></div>}
+    {last7 && <p className="sc-muted">Last 7 days (the sheet's one-week window, overlaps the previous week so it is not in the table): {last7.reference} → {last7.end}, P&L <b className={tone(last7.pnl)}>{money(last7.pnl, r.currency)}</b>, return {pct(last7.return, 3)}, CAGR {pct(last7.cagr)}, NIFTY {pct(last7.nifty_return, 3)}, alpha {pct(last7.alpha, 3)}{alphaWeak(last7) && '*'}.</p>}
+    <p className="sc-muted">Complete weeks run close to close, from the last close of the previous week to the last trading day of this week (7 days). The current week is shown from Monday: it runs from the previous week's last close to the last scored day, is not annualised, and the P&L column adds up to the cumulative P&L. Days before the first trade count at the capital (no P&L yet).{(r.weeks || []).some(alphaWeak) && ' * The weekly alpha uses the since-inception beta, which has too little data to be "OK".'}</p>
   </section>
 }
 

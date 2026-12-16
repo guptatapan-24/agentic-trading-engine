@@ -9,6 +9,8 @@ export interface Week {
   pnl: Num; nav_start: Num; nav_end: Num; return: Num; cagr: Num
   nifty_start: Num; nifty_end: Num; nifty_return: Num; nifty_cagr: Num
   excess_return: Num; cagr_difference: Num; risk_free_return: Num; alpha: Num
+  /** Data status of the since-inception beta behind `alpha` ("OK", "Low data…", "Insufficient data"). */
+  alpha_status?: string
 }
 
 export interface SinceInception {
@@ -42,6 +44,9 @@ export interface Report {
   week: Week | null; since_inception: SinceInception | null
   alpha_since_inception: Alpha | null; alpha_recent: Alpha | null
   weeks?: Week[]
+  /** Current ISO week from the previous week's last close, not annualised; null when the week is complete. */
+  monday_to_date?: Week | null
+  data_quality?: {carried_forward_days: number; nifty_missing_days: Num}
   series?: {date: string; nav: number; strategy_index: number; nifty_close: Num; nifty_index: Num}[]
   what_if_capital?: {since_inception: CapitalTable; week: CapitalTable | null}
   legs?: Legs | null
