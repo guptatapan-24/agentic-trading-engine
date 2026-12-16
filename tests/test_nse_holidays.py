@@ -49,3 +49,13 @@ def test_readiness_reports_the_warning_without_blocking(settings):
     result = collect_execution_readiness(http_get=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no flink")))
     assert "NSE_HOLIDAYS_MISSING_CURRENT_YEAR" in {w["code"] for w in result["warnings"]}
     assert "NSE_HOLIDAYS_MISSING_CURRENT_YEAR" not in {b["code"] for b in result["blockers"]}
+
+
+def test_env_example_lists_every_2026_nse_holiday():
+    """.env.example is the deployed config: it must hold the full 2026 list (25 Dec was missing before)."""
+    from pathlib import Path
+    line = next(l for l in (Path(__file__).parent.parent / ".env.example").read_text().splitlines()
+                if l.startswith("NSE_TRADING_HOLIDAYS="))
+    days = nse_holidays.parse(line.split("=", 1)[1])
+    assert XMAS in days and date(2026, 1, 26) in days and date(2026, 11, 24) in days
+    assert len([d for d in days if d.year == 2026]) == 15
