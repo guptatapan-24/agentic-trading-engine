@@ -43,6 +43,8 @@ used the strategy's own starting point as the reference, so a strategy that bega
 | Excess return | r_w − r_n |
 | CAGR difference | Weekly CAGR − NIFTY weekly CAGR (the sheet's "Strategy CAGR minus NIFTY CAGR") |
 | Weekly alpha (beta-adjusted) | r_w − [rf_w + β · (r_n − rf_w)], β = the strategy's beta since inception, rf_w = (1 + rf_daily)^(NSE trading days in the window) − 1. In a week that starts before the strategy's starting point, the risk-free days are counted from the starting point only (before it the value is just the capital, so no risk-free charge); the return and NIFTY windows are unchanged |
+| Monday to date (`monday_to_date`) | The current ISO week from the previous week's last close to the last scored day. Not annualised (CAGR, NIFTY CAGR and the difference are empty). Complete weeks plus this row add up to the cumulative P&L; the rolling "Last 7 days" row overlaps the previous week, so the page shows it apart. Absent when the latest week is complete |
+| Beta status (`alpha_status`) | Every weekly row, and the Monday-to-date row, carries the data status of the since-inception beta that drives its alpha, so a weekly alpha built on a beta from a few days can be marked |
 | State | "Complete" when the week's last NSE trading day is on or before the as-of date, otherwise "Week to date" |
 
 Check against the sheet (unit tests): ₹932.20 on ₹5,00,000 over 7 days → weekly CAGR 10.20%; NIFTY 25,893.25 →

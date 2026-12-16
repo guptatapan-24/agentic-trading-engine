@@ -117,9 +117,14 @@ WINDOW_DAYS = 7                      # the analyst's one-week window (sheet CAGR
 BENCH_GAP_DAYS = 7                   # a NIFTY close older than this before a window edge counts as missing
 
 
-def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_annual: Optional[float],
-                beta: Optional[float], as_of: date, week_last_trading_day: Callable[[date], date],
-                previous_trading_day: Optional[Callable[[date], date]] = None) -> list:
+def weekly_rows(*args, **kwargs) -> list:
+    """The weekly table rows (see `weekly_rows_and_mtd`)."""
+    return weekly_rows_and_mtd(*args, **kwargs)[0]
+
+
+def weekly_rows_and_mtd(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_annual: Optional[float],
+                        beta: Optional[float], as_of: date, week_last_trading_day: Callable[[date], date],
+                        previous_trading_day: Optional[Callable[[date], date]] = None) -> tuple:
     """One row per ISO week, newest last. `nav` and `pnl` are indexed by date (datetime.date) with the scorecard's
     starting point first (pnl 0 there).
 
@@ -129,11 +134,15 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
       * the week to date is the analyst's one-week window: the 7 calendar days ending on its last scored day.
     Before the strategy's starting point its value is the capital (no P&L yet), exactly as the sheet's one-week column.
     The NIFTY close used at each edge is the last close on or before it.
+
+    Returns (rows, monday_to_date). The week-to-date row is the sheet's rolling 7 days and overlaps the previous week;
+    `monday_to_date` is the current ISO week from the previous week's last close (never annualised), so the complete
+    weeks plus this row add up to the cumulative P&L. None when the latest week is complete.
     """
     prev_td = previous_trading_day or _default_previous_trading_day
     dates = list(nav.index)
     if len(dates) < 2:
-        return []
+        return [], None
     first_day = dates[0]
     start_value = float(nav.iloc[0])
     groups: dict = {}
@@ -141,15 +150,8 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
         groups.setdefault(iso_week(d), []).append(d)
     rfd = None if rf_annual is None else M.rf_daily(rf_annual)
     rows = []
-    for (y, w), ds in groups.items():
-        first, end = ds[0], ds[-1]
-        complete = end <= as_of and end == week_last_trading_day(end)
-        if complete:
-            ref = prev_td(first - timedelta(days=first.weekday()))     # last close before the week's Monday
-            window = "Week"
-        else:
-            ref = end - timedelta(days=WINDOW_DAYS)                     # rolling 7 days ending on the last scored day
-            window = f"Last {WINDOW_DAYS} days"
+
+    def build(y, w, first, end, ref, window, complete):
         days = (end - ref).days
         before_start = ref < first_day
         nav_ref = start_value if before_start else _on_or_before(nav, ref)[1]
@@ -175,7 +177,7 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
         alpha_w = None
         if r_s is not None and r_n is not None and rf_w is not None and beta is not None:
             alpha_w = float(r_s - (rf_w + beta * (r_n - rf_w)))
-        rows.append({
+        return {
             "week": f"{y}-W{w:02d}", "start": first, "end": end, "reference": ref, "days": days, "trading_days": n_td,
             "window": window, "state": "Complete" if complete else "Week to date",
             "before_first_day": before_start,
@@ -186,8 +188,21 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
             "nifty_return": r_n, "nifty_cagr": cagr_n,
             "excess_return": _diff(r_s, r_n), "cagr_difference": _diff(cagr_s, cagr_n),
             "risk_free_return": rf_w, "alpha": alpha_w,
-        })
-    return rows
+        }
+
+    mtd = None
+    for (y, w), ds in groups.items():
+        first, end = ds[0], ds[-1]
+        complete = end <= as_of and end == week_last_trading_day(end)
+        monday_ref = prev_td(first - timedelta(days=first.weekday()))   # last close before the week's Monday
+        if complete:
+            rows.append(build(y, w, first, end, monday_ref, "Week", True))
+        else:
+            rows.append(build(y, w, first, end, end - timedelta(days=WINDOW_DAYS), f"Last {WINDOW_DAYS} days", False))
+            row = build(y, w, first, end, monday_ref, "Monday to date", False)
+            row.update(cagr=None, nifty_cagr=None, cagr_difference=None)     # a part-week is never annualised
+            mtd = row
+    return rows, mtd
 
 
 # ------------------------------------------------------------------------------------------- since inception
@@ -229,10 +244,14 @@ def report(nav: pd.Series, pnl: pd.Series, daily_r: pd.Series, bench: Optional[p
     recent = alpha_beta(daily_r.loc[recent_dates], b_r, rf_annual)
     for a in (incep, recent):
         a["status"] = alpha_status(a["n"], th)
-    weeks = weekly_rows(nav, pnl, bench, rf_annual, incep["beta"], as_of, week_last_trading_day, previous_trading_day)
+    weeks, mtd = weekly_rows_and_mtd(nav, pnl, bench, rf_annual, incep["beta"], as_of, week_last_trading_day,
+                                     previous_trading_day)
+    for w in weeks + ([mtd] if mtd else []):
+        w["alpha_status"] = incep["status"]        # the weekly alpha uses the since-inception beta: same data status
     si = since_inception(nav, bench)
     si["status"] = cagr_status(si["days"], th)
     # Under min_days_any the annualised figure is a few days blown up to a year: kept for reference, never headline
     si["indicative_only"] = si["status"] != "OK"
     return {"since_inception": si, "alpha_since_inception": incep, "alpha_recent": recent, "weeks": weeks,
+            "monday_to_date": mtd,
             "benchmark_missing_dates": missing_bench}

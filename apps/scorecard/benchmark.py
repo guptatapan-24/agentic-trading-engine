@@ -362,6 +362,9 @@ def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, fu
     si["pnl"] = float(pnl.iloc[-1])                     # cumulative P&L since the first fill (net, open legs marked)
     out.update(week=weeks[-1] if weeks else None, since_inception=si, alpha_since_inception=rep["alpha_since_inception"],
                alpha_recent=rep["alpha_recent"])
+    out["monday_to_date"] = rep["monday_to_date"]
+    out["data_quality"] = {"carried_forward_days": len(carried),
+                           "nifty_missing_days": len(rep["benchmark_missing_dates"]) if bench is not None else None}
     if not full:
         return out
     # what-if capital for the two windows of the analyst's sheet

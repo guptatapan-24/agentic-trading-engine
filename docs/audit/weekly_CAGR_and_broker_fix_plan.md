@@ -161,6 +161,7 @@ Goal: no permanent blanks, and correct text for every window. Fixes C4, C2b, C1,
 
 ### Phase 4 results
 
+- Added for Phase 5 (decided with the user, backend part kept in this phase): `monday_to_date` row, `alpha_status` on every weekly row, `data_quality` (carried-forward days, NIFTY missing days) in the report. Four tests in `test_cagr_audit.py`; scorecard suite is now 124 passed. The existing `weeks` list is unchanged.
 - New tests are in `tests/scorecard/test_cagr_audit.py` (9 failed before the fixes, all pass after). The sheet-value tests in `test_benchmark.py` are unchanged and green.
 - C5: a test that a full week keeps its risk-free charge (5 days) guards against other rows moving.
 - C8 leaves the since-inception alpha `n` lower by exactly the number of carried-forward days (tested).
