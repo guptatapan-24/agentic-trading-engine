@@ -164,7 +164,14 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
         while d > ref:
             n_td += 1
             d = prev_td(d)
-        rf_w = None if rfd is None else float((1 + rfd) ** n_td - 1)
+        # Risk-free is charged from the strategy's starting point only: before it the value is just the capital
+        rf_days = n_td
+        if before_start:
+            rf_days, d = 0, end
+            while d > first_day:
+                rf_days += 1
+                d = prev_td(d)
+        rf_w = None if rfd is None else float((1 + rfd) ** rf_days - 1)
         alpha_w = None
         if r_s is not None and r_n is not None and rf_w is not None and beta is not None:
             alpha_w = float(r_s - (rf_w + beta * (r_n - rf_w)))
@@ -187,11 +194,13 @@ def weekly_rows(nav: pd.Series, pnl: pd.Series, bench: Optional[pd.Series], rf_a
 def since_inception(nav: pd.Series, bench: Optional[pd.Series]) -> dict:
     start, end = nav.index[0], nav.index[-1]
     days = (end - start).days
-    r_s, r_n = _ret(nav, start, end), (None if bench is None else _ret(bench, start, end))
+    r_s = _ret(nav, start, end)
+    b_start = None if bench is None else _on_or_before(bench, start, BENCH_GAP_DAYS)[1]    # as the weekly rows do
+    b_end = None if bench is None else _num(bench.get(end))
+    r_n = None if b_start in (None, 0) or b_end is None else float(b_end / b_start - 1.0)
     cagr_s, cagr_n = annualise(r_s, days), annualise(r_n, days)
     return {"start": start, "end": end, "days": days, "return": r_s, "cagr": cagr_s,
-            "nifty_start": None if bench is None else _num(bench.get(start)),
-            "nifty_end": None if bench is None else _num(bench.get(end)),
+            "nifty_start": b_start, "nifty_end": b_end,
             "nifty_return": r_n, "nifty_cagr": cagr_n, "excess_return": _diff(r_s, r_n),
             "cagr_difference": _diff(cagr_s, cagr_n)}
 
