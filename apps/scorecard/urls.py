@@ -16,5 +16,9 @@ urlpatterns = [
     path("benchmark/summary/", views.benchmark_summary),
     path("benchmark/instance/<str:key>/", views.benchmark_instance),
     path("benchmark/sync/", views.benchmark_sync),
+    path("benchmark/peers/", views.benchmark_peers),
+    path("benchmark/tri/", views.benchmark_tri),
+    path("benchmark/indices/", views.benchmark_indices),
+    path("benchmark/indices/sync/", views.benchmark_indices_sync),
     path("scorecard-json/", views.scorecard_json),  # notebook schema; paths ending .json are not routed
 ]

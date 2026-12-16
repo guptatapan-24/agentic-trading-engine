@@ -347,13 +347,15 @@ def benchmark_summary(request):
     invalid = method_guard(request, "GET")
     if invalid:
         return invalid
-    from .benchmark import benchmark_status, instance_report
+    from .benchmark import benchmark_status, instance_report, report_context
     from .calendar_service import Calendar
     from .instances import all_instances, get_settings
+    from .passive import indices_summary
     as_of = _as_of(request)
     mode = (request.GET.get("mode") or "PAPER").upper()
     results = _latest_results(as_of, mode) if as_of else {}
     cal, st = Calendar(), get_settings()
+    ctx = report_context()
     rows = []
     for inst in all_instances():
         r = results.get((inst.key, mode))
@@ -365,12 +367,14 @@ def benchmark_summary(request):
             rows.append({**base, "report": None})
             continue
         try:
-            rows.append({**base, "report": instance_report(r, inst, cal, st)})
+            rows.append({**base, "report": instance_report(r, inst, cal, st, ctx=ctx)})
         except Exception as e:                                    # one strategy failing never hides the others
             rows.append({**base, "report": {"status": "Not computed", "notes": [f"{type(e).__name__}: {e}"]}})
     return response(_j({"as_of": as_of, "mode": mode, "benchmark": benchmark_status(), "rows": rows,
                         "risk_free": (st.get("risk_free") or {}),
-                        "thresholds": {k: st[k] for k in ("min_days_cagr", "min_days_any", "min_returns")}}))
+                        "thresholds": {k: st[k] for k in ("min_days_cagr", "min_days_any", "min_returns")},
+                        "benchmarks": indices_summary((st.get("risk_free") or {}).get("INR"), ctx["indices"]),
+                        "peers": ctx["peers"]}))
 
 
 def benchmark_instance(request, key):
@@ -400,3 +404,73 @@ def benchmark_sync(request):
         res = task.apply_async(retry=False)
         return 202, {"queued": True, "task_id": str(res.id)}, None
     return _idempotent(request, "sc-benchmark-sync", body, handle)
+
+
+# docs/scorecard/WEEKLY_CAGR_ALPHA.md section 8: peers (entered by staff), NIFTY TRI (file import), passive indices.
+def benchmark_peers(request):
+    from .peers import peer_rows, update_peer
+    from .recorder import now_ist
+    if request.method == "GET":
+        return response(_j({"peers": peer_rows(now_ist().date())}))
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request)
+    if body is None:
+        return _err(400, "INVALID_JSON", "Body must be a JSON object")
+    actor = _actor(request)
+
+    def handle():
+        try:
+            return 200, update_peer(body, actor), None
+        except (TypeError, ValueError) as e:
+            return 400, None, {"code": "INVALID_PEER", "message": str(e), "details": {}}
+    return _idempotent(request, "sc-peer", body, handle)
+
+
+def benchmark_tri(request):
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request)
+    if body is None or not isinstance(body.get("csv"), str):
+        return _err(400, "INVALID_JSON", "Body must be {\"csv\": \"<niftyindices.com TRI export>\"}")
+    actor = _actor(request)
+
+    def handle():
+        from .passive import import_tri
+        try:
+            return 200, import_tri(body["csv"], actor), None
+        except ValueError as e:
+            return 400, None, {"code": "INVALID_TRI_FILE", "message": str(e), "details": {}}
+    import hashlib
+    return _idempotent(request, "sc-tri", {"csv_sha256": hashlib.sha256(body["csv"].encode()).hexdigest()}, handle)
+
+
+def benchmark_indices(request):
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    from .core.passive_index import STRUCTURES
+    from .instances import get_settings
+    from .passive import index_trades, indices_summary
+    data = indices_summary((get_settings().get("risk_free") or {}).get("INR"))
+    key = request.GET.get("key")
+    if key:
+        if key not in STRUCTURES:
+            return _err(404, "INDEX_NOT_FOUND", "Unknown index")
+        data["trades"] = index_trades(key)
+    return response(_j(data))
+
+
+def benchmark_indices_sync(request):
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request) or {}
+
+    def handle():
+        from .tasks import passive_index_sync as task
+        res = task.apply_async(kwargs={"force": True}, retry=False)
+        return 202, {"queued": True, "task_id": str(res.id)}, None
+    return _idempotent(request, "sc-index-sync", body, handle)

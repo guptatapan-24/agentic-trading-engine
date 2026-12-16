@@ -76,6 +76,18 @@ def _sync_benchmark_safely(now=None, trigger="end-of-day"):
         return {"error": str(e)}
 
 
+@shared_task(name="apps.scorecard.tasks.passive_index_sync", ignore_result=True, expires=1700)
+def passive_index_sync(force=False):
+    """NSE F&O bhavcopy files for the passive NIFTY weekly indices (Weekly CAGR page, section 8), outside market hours
+    and the end-of-day window, a capped number per run; the indices are rebuilt after new files (or when forced)."""
+    try:
+        from .passive import sync_bhavcopy
+        return sync_bhavcopy(force_rebuild=bool(force))
+    except Exception as e:
+        LOG.exception("scorecard passive index sync failed")
+        return {"error": str(e)}
+
+
 @shared_task(name="apps.scorecard.tasks.benchmark_sync", ignore_result=True)
 def benchmark_sync(force=True):
     """Fetch NIFTY 50 closes. From beat (force=False) only when the last completed session's close is not stored yet,
