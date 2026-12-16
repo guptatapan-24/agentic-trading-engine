@@ -327,13 +327,18 @@ def structure_of(inst, kind: str = ""):
     return STRUCTURE_BY_NAME.get(str(getattr(inst, "kind", None) or kind or "").strip())
 
 
+#: instrument symbols -> the underlying name of NSE's F&O files and the peer table (strategies trade `NIFTY50`)
+UNDERLYING_BY_SYMBOL = {"NIFTY50": "NIFTY", "NIFTY 50": "NIFTY"}
+
+
 def underlying_of(inst):
     if inst is None:
         return None
     if inst.source == "ENGINE":
         return "NIFTY"                                     # the Strategy Engine trades NIFTY options only
     instrument = getattr(inst.obj, "instrument", None) if inst.obj is not None else None
-    return getattr(instrument, "symbol", None) or (inst.extra or {}).get("underlying")
+    symbol = getattr(instrument, "symbol", None) or (inst.extra or {}).get("underlying")
+    return UNDERLYING_BY_SYMBOL.get(str(symbol or "").strip().upper(), symbol)
 
 
 def report_context() -> dict:
@@ -377,8 +382,12 @@ def _benchmark_blocks(out, result, inst, nav, daily_r, weeks, si, rf, as_of, th,
     ours = {"cagr": si.get("cagr"), "max_drawdown": _measure(result, "max_drawdown"), "calmar": _measure(result, "calmar"),
             "ytd": y, "ytd_partial": partial, "lots": lots,
             "pnl_per_year": si["pnl"] * 365 / si["days"] if si.get("days") else None}
+    # The gaps and ranks use the strategy's own CAGR: annualised from a few weeks it is not like for like with a peer's
+    # multi-year figure, so they carry the same CAGR status as vs_index.
+    cagr_status = B.cagr_status(si["days"], th) if si.get("days") is not None else "Insufficient data"
     out["vs_peers"] = {**C.peer_block(structure, underlying, ours, ctx["peers"], as_of),
-                       "ours": {k: ours[k] for k in ("ytd", "ytd_partial", "pnl_per_year", "lots")}}
+                       "ours": {k: ours[k] for k in ("ytd", "ytd_partial", "pnl_per_year", "lots")},
+                       "cagr_status": cagr_status, "indicative_only": cagr_status != "OK"}
 
 
 def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, full: bool = False, ctx: dict = None) -> dict:
