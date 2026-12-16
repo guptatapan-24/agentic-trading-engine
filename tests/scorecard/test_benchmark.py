@@ -466,3 +466,46 @@ def test_scheduled_sync_only_requests_a_missing_close(db, monkeypatch):
 def test_beat_schedules_the_benchmark_sync(settings):
     entry = settings.CELERY_BEAT_SCHEDULE["scorecard-benchmark-sync"]
     assert entry["task"] == "apps.scorecard.tasks.benchmark_sync" and entry["kwargs"] == {"force": False}
+
+
+def _attempts(n, at):
+    from apps.scorecard.models import ScBenchmarkSync
+    for _ in range(n):
+        a = ScBenchmarkSync.objects.create(trigger="scheduled", status="OK")
+        ScBenchmarkSync.objects.filter(pk=a.pk).update(started_at=timezone.make_aware(at, IST))
+
+
+def test_c3_scheduled_sync_backs_off_after_repeated_attempts_for_the_same_missing_close(db, monkeypatch):
+    from apps.scorecard import tasks as T
+    calls = []
+    monkeypatch.setattr(T, "_sync_benchmark_safely", lambda now=None, trigger=None: calls.append(1) or {"stored": 0})
+    monkeypatch.setattr(R, "now_ist", lambda: datetime(2026, 12, 12, 12, 0))            # Saturday: last session Fri 11 Dec
+    _attempts(T.MAX_ATTEMPTS_PER_SESSION - 1, datetime(2026, 12, 11, 20, 0))
+    T.benchmark_sync(force=False)
+    assert len(calls) == 1                                                              # still under the limit
+    _attempts(1, datetime(2026, 12, 11, 21, 0))
+    assert "backed off" in T.benchmark_sync(force=False)["skipped"] and len(calls) == 1
+    T.benchmark_sync()                                                                  # the button always fetches
+    assert len(calls) == 2
+
+
+def test_c3_attempts_before_the_session_close_do_not_count(db, monkeypatch):
+    from apps.scorecard import tasks as T
+    calls = []
+    monkeypatch.setattr(T, "_sync_benchmark_safely", lambda now=None, trigger=None: calls.append(1) or {"stored": 0})
+    monkeypatch.setattr(R, "now_ist", lambda: datetime(2026, 12, 12, 12, 0))
+    _attempts(T.MAX_ATTEMPTS_PER_SESSION + 3, datetime(2026, 12, 10, 12, 0))
+    T.benchmark_sync(force=False)
+    assert len(calls) == 1
+
+
+def test_c2_calendar_sync_marks_a_settings_holiday_without_finnhub_or_ibkr(db, settings, monkeypatch):
+    from apps.scorecard import calendar_service as CS
+    settings.NSE_TRADING_HOLIDAYS = ["2026-12-25"]
+    monkeypatch.setattr(CS, "_ibkr_hours", lambda: {})
+    monkeypatch.setattr(CS, "_feed_holidays", lambda: {})
+    CS.sync(days_back=30, days_ahead=30)
+    from apps.scorecard.models import NseTradingDay
+    row = NseTradingDay.objects.get(date=date(2026, 12, 25))
+    assert row.kind == "HOLIDAY" and not row.is_trading_day and row.source == "settings"
+    assert not Calendar().is_trading_day(date(2026, 12, 25))
