@@ -99,6 +99,8 @@ Still to run by someone with database and container access (tick when done and p
 
 ## Phase 1: Holiday calendar, the shared root cause (before Fri 25 Dec 2026)
 
+**Status 16 Dec 2026: not complete, merged as is** on the owner's decision. Open and carried forward: the 2027 holiday dates (NSE has not published them), the 25 Dec check after deploy (HOLIDAY on the Scorecard calendar, 0 fills, no `sc_results`), and the full-suite box (2 failures in `test_env_example_platform.py` that exist on `zerodha_backend` too).
+
 Goal: no trading, scoring or benchmark request treats an NSE holiday as a session. Fixes B1, C2, C3; reduces C2b.
 
 - [ ] Load the official NSE 2026 and 2027 trading holiday lists into `.env.example` as `NSE_TRADING_HOLIDAYS=...` with a comment naming the NSE circular. Production and local both copy this file to `.env`, so this one edit is the deployment change. It must have a value: the platform fails the deploy on a blank `KEY=` line. **Open:** the 2026 list (16 weekday dates) is in `.env.example`, read on 16 Dec from NSE's own holiday feed (`nseindia.in/api/holiday-master?type=trading`, segments CM and FO, which agree). It includes 15 Jan, which the first draft missed. The feed has no 2027 yet: add it when NSE publishes it (usually 5-20 Dec).
