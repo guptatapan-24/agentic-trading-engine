@@ -17,6 +17,7 @@ Branch: `feature/intelligence-layer` (from `Ai-backend` b0e5f1e). Python for all
 | 10 Outside context: calendars, news, announcements, daily brief | **Done, flag-gated** | see Session 11; live gate on real sources; IBKR news NOT built (see risks) |
 | 11 Learning upgrades (FDR, shrinkage, change-point) + next-time playbook | **Done** | see Session 12; CUSUM tuned by simulation; live check on the real model |
 | 12 CopilotKit chat with own context | **Planned** | |
+| Agents layer on top (`apps/agents`) | **Done, separate app** | see Session 16 and `docs/agents/PROGRESS.md` |
 
 ## Session 1: Phase 0 report
 
@@ -536,3 +537,17 @@ On a database where v3 is active, v4 is created as an inactive candidate on firs
 - v4 asks for one repair call when the model omits or breaks the headline (extra cost under the $2 budget).
 - Daily and weekly build one story per trade (bounded at 60); the daily page skips per-trade news (the day's news is computed once).
 - Grounding allows numbers from IST display strings and story `plain` texts, which slightly widens the allowed-number set.
+
+## Session 16: trading agents on top of the layer (16 Dec 2026)
+Branch `agents_backend`. Full report: `docs/agents/PROGRESS.md`; reference: `docs/agents/AGENTS.md`.
+
+- New app `apps/agents` (own `agent_*` tables). Six agents read this layer's `intel_*` data as their base
+  (live alerts and snapshots, change points, performance, lessons, context items, daily brief) and re-reason when
+  those facts change.
+- The layer itself is unchanged and stays advisory. R1 is amended in `CLAUDE.md`: agents (not the layer) may act on
+  PAPER, only through the engine's own endpoints.
+- Agents use this layer's model client and log every call to `intel_llm_run_log` with scope `AGENT`, so the daily
+  budget counts them; `AGENTS_DAILY_BUDGET_USD` caps them separately.
+- Wake hooks are `post_save` receivers in `apps/agents` on intelligence models (after commit); no intelligence file
+  was edited. An agent acknowledging an alert sets `LiveAlert.acknowledged_by="agent:<name>"`.
+- Intelligence files touched: none (docs only). Intelligence suite unchanged.

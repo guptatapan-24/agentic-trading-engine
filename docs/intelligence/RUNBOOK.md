@@ -153,6 +153,16 @@ prompt version that produced them.
 * **Switching off:** nothing here has its own switch: it runs with the learning loop (`INTELLIGENCE_ENABLED`). Plans are created from rule findings, so they appear even when the language-model review is switched off.
 * **Metrics version 3:** the first sweep after deployment recomputes every closed episode once (new `operator.*` and `selection.risk_profile` keys); frozen evidence packs and reviews are untouched.
 
+## 7g. Trading agents (separate app)
+
+* `apps/agents` reads this layer's tables and acts on PAPER through engine endpoints. The layer itself still never
+  places, changes or cancels an order. Runbook: `docs/agents/RUNBOOK.md`.
+* Agent model calls appear in `intel_llm_run_log` with scope `AGENT` and count against today's spend here. If the
+  intelligence budget alarm fires, check agent spend first (`AGENTS_DAILY_BUDGET_USD`).
+* Agents may acknowledge live alerts; those show `acknowledged_by = agent:<name>`.
+* Switching the layer off (`INTELLIGENCE_ENABLED=false`) leaves agents with no fresh data; they keep running rules on
+  engine state but most situations stop appearing.
+
 ## 8. Known limits (by design)
 
 * One trade is not evidence. Reviews, suggestions and lessons carry `n`; lessons stay hypotheses until confirmed on later trades.

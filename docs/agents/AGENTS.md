@@ -4,6 +4,9 @@ Six agents that run the paper platform on their own: they read what the intellig
 intelligence model, and act through the engine's own controls. **Paper only.** Every action tool refuses a LIVE
 portfolio or a LIVE strategy instance in code, whatever the model says.
 
+See also: [RUNBOOK.md](RUNBOOK.md) (operations), [PROGRESS.md](PROGRESS.md) (session reports),
+[CHANGELOG.md](CHANGELOG.md) (files changed).
+
 ## What changed compared with the advisory agents
 
 | Before (advisory, `zerodha_backend`) | Now (`agents_backend`) |
@@ -106,3 +109,5 @@ never trip over them.
 2. Keep `AGENTS_DEFAULT_MODE=PROPOSE` for the first day; approve or reject on the Agents page and read each run.
 3. Move agents to `AUTO` one at a time (execution, compliance and coordinator first; risk next; strategy last).
 4. Only then set `AGENTS_TRADING_PORTFOLIO_IDS` if agents should place their own paper orders.
+
+Details, tuning and troubleshooting: [RUNBOOK.md](RUNBOOK.md).

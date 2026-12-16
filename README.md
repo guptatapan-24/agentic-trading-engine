@@ -3,7 +3,8 @@
 The Backend is the Django/ASGI execution core. One container runs Gunicorn with
 an ASGI worker, Celery Beat, the market and Finnhub consumers, and dedicated
 Celery workers for `strategy_evaluation`, `target_coordination`,
-`intent_execution`, and `broker_commands` under Supervisor. Intent and broker
+`intent_execution`, and `broker_commands` under Supervisor, plus `celery-agents`
+for the trading agents (queue `agents`). Intent and broker
 dispatch use separate worker processes so readiness can prove each financial
 handoff is staffed. Startup applies Django migrations before Supervisor starts.
 
@@ -50,6 +51,18 @@ The Backend calls QCH to list, create, and delete app-scoped child containers. N
 The browser cannot override the image or provide registry authentication. The Backend has no Docker SDK/CLI/socket/SSH/Compose path and never pulls the image itself. Registry access, if needed for a private repository, is configured on the QCH host outside this application.
 
 Managed noVNC HTTP and WebSocket traffic is proxied through `/api/v1/broker-sessions/<uuid>/novnc/...`. The QFS outer proxy must preserve WebSocket `Upgrade` and `Connection` headers.
+
+## Trading agents
+
+`apps/agents` runs six agents (execution, risk, strategy, rebalance, compliance,
+coordinator) on top of the intelligence layer. They read `intel_*` data, message
+each other, are started by a supervisor (Celery beat, every 10 s) and by data
+events, restart on their own when a run dies, and act on **paper** portfolios
+only, through the engine's own endpoints. Each agent has a mode: OFF, OBSERVE,
+PROPOSE (a person approves) or AUTO. They run in the supervisord program
+`celery-agents` (queue `agents`), which is not a readiness role. API:
+`/api/v1/agents/`; settings: `AGENTS_*` in `.env.example`. See
+`docs/agents/AGENTS.md`, `docs/agents/RUNBOOK.md` and `docs/agents/PROGRESS.md`.
 
 ## External services and safety
 
