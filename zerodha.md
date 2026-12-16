@@ -141,7 +141,7 @@ FinFlock-only endpoints (Bearer auth):
   - Brokerage: equity delivery ₹0; equity intraday and F&O min(₹20, 0.03% of turnover); options a flat ₹20 per
     executed order.
   - STT: equity delivery 0.1% both sides; intraday 0.025% sell side; options 0.15% of premium on the sell side (0.1% before 1 Apr 2026)
-    (0.125% of intrinsic value on exercise); futures 0.02% sell side.
+    (0.15% of intrinsic value on exercise, 0.125% before 1 Apr 2026); futures 0.05% sell side (0.02% before 1 Apr 2026).
   - Exchange transaction (NSE): equity 0.00297%, futures 0.00173%, options 0.03503% of premium.
   - SEBI: ₹10 per crore. GST: 18% of (brokerage + exchange + SEBI).
   - Stamp duty, buy side: delivery 0.015%, intraday 0.003%, futures 0.002%, options 0.003%.

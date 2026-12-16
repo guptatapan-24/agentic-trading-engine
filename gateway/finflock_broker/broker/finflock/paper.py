@@ -154,8 +154,19 @@ class PaperExecutor(Executor):
     def blocked_total(self, account):
         return sum((order.blocked_amount for order in self._working(account)), ZERO)
 
+    def mtm_loss(self, account):
+        """Unrealised loss on positions whose loss is not already out of cash: futures, short options and
+        intraday stock. Zerodha blocks it from the available margin; a gain is not credited. A long option
+        or delivery stock already paid for itself, so its loss is not taken a second time."""
+        pnl = ZERO
+        for position in PaperPosition.objects.filter(account=account).exclude(quantity=0):
+            if position.kind == "FUT" or (position.kind == "OPT" and position.quantity < 0) \
+                    or (position.kind == "EQ" and position.product == "MIS"):
+                pnl += (self._mark(position) - position.average_price) * position.quantity
+        return max(ZERO, -pnl)
+
     def available_funds(self, account):
-        return account.cash - account.position_margin - self.blocked_total(account)
+        return account.cash - account.position_margin - self.blocked_total(account) - self.mtm_loss(account)
 
     # ----------------------------------------------------------------- helpers
     def product_for(self, kind):
@@ -207,16 +218,40 @@ class PaperExecutor(Executor):
     def _fallback_margin(self, legs):
         pct = self.config.fallback_short_margin_pct / Decimal(100)
         total = ZERO
+        # A short option covered by a long of the same underlying, expiry and right (a spread or condor wing)
+        # can lose at most the strike gap, so it is margined at that gap if that is less than the naked margin.
+        longs = {}
         for _conid, contract, inst, qty in legs:
+            if _kind(contract) == "OPT" and qty > 0:
+                longs.setdefault(self._option_group(contract), []).append([_d(contract.get("strike")), qty])
+        for _conid, contract, inst, qty in sorted(legs, key=lambda leg: _d(leg[1].get("strike"))):
             kind = _kind(contract)
             if kind == "OPT" and qty < 0:
                 reference = self.market.underlying_price(contract) or _d(contract.get("strike"))
-                total += pct * reference * abs(qty)
+                naked = pct * reference
+                strike, call = _d(contract.get("strike")), contract.get("right") == "C"
+                remaining = abs(qty)
+                for cover in sorted(longs.get(self._option_group(contract), []),
+                                    key=lambda c: max(ZERO, c[0] - strike if call else strike - c[0])):
+                    if remaining <= 0:
+                        break
+                    used = min(remaining, cover[1])
+                    if used <= 0:
+                        continue
+                    width = max(ZERO, cover[0] - strike if call else strike - cover[0])
+                    total += min(naked, width) * used
+                    cover[1] -= used
+                    remaining -= used
+                total += naked * remaining
             elif kind == "FUT":
                 quote = self.market.cached_quote(int(contract.get("kite_instrument_token") or 0))
                 price = quote.last_price if quote and quote.last_price else self.market.underlying_price(contract)
                 total += pct * _d(price) * abs(qty)
         return total
+
+    @staticmethod
+    def _option_group(contract):
+        return (contract.get("underlying_conid"), contract.get("expiration"), contract.get("right"))
 
     def _fno_exposures(self, account, *, include_working=True, extra=None, exclude_pk=None):
         exposures = {}
@@ -418,7 +453,9 @@ class PaperExecutor(Executor):
                 "quote": quote, "lot": lot}
 
     def _requirement(self, account, req, pricing, exclude_pk=None):
-        """Funds to block for this order: cash outlay + incremental margin + estimated charges."""
+        """(funds to block, whether the order adds risk): cash outlay + incremental margin + estimated charges.
+        An order that only reduces risk is checked without the unrealised-loss block, so exits are never
+        refused because of the very loss they close."""
         inst, contract, side, quantity = req.instrument, req.contract, req.side, req.quantity
         kind, reference = inst.kind, pricing["reference"]
         product = self.product_for(kind)
@@ -448,7 +485,7 @@ class PaperExecutor(Executor):
                 cash_needed = reference * quantity
         segment = charge_segment(kind, product)
         estimate = self.charges.compute(segment, side, reference, quantity)["total"]
-        return cash_needed + margin + estimate
+        return cash_needed + margin + estimate, (cash_needed + margin) > 0
 
     # ------------------------------------------------------------------ place
     def place(self, req: OrderRequest):
@@ -462,13 +499,13 @@ class PaperExecutor(Executor):
         rejection, pricing, requirement = None, None, ZERO
         try:
             pricing = self._validate(req, now)
-            requirement = self._requirement(self._account(lock=False), req, pricing)
+            requirement, adds_risk = self._requirement(self._account(lock=False), req, pricing)
         except Rejection as exc:
             rejection = exc
         with transaction.atomic():
             account = self._account()
             if rejection is None:
-                available = self.available_funds(account)
+                available = self.available_funds(account) + (ZERO if adds_risk else self.mtm_loss(account))
                 if requirement > available:
                     rejection = Rejection("FFP_INSUFFICIENT_FUNDS",
                                           f"Insufficient funds. Required {requirement:.2f}, available {available:.2f}")
@@ -520,8 +557,9 @@ class PaperExecutor(Executor):
             with transaction.atomic():
                 PaperOrder.objects.filter(pk=order.pk).update(blocked_amount=ZERO)
                 pricing = self._validate(req, self.clock())
-                requirement = self._requirement(self._account(lock=False), req, pricing, exclude_pk=order.pk)
-                available = self.available_funds(self._account())
+                requirement, adds_risk = self._requirement(self._account(lock=False), req, pricing, exclude_pk=order.pk)
+                account = self._account()
+                available = self.available_funds(account) + (ZERO if adds_risk else self.mtm_loss(account))
                 if requirement > available:
                     raise Rejection("FFP_INSUFFICIENT_FUNDS",
                                     f"Insufficient funds. Required {requirement:.2f}, available {available:.2f}")
@@ -563,7 +601,7 @@ class PaperExecutor(Executor):
         self._emit(order)
 
     # ------------------------------------------------------------------ fills
-    def _apply_fill(self, order, quantity, price, *, kind="TRADE", exercise=False):
+    def _apply_fill(self, order, quantity, price, *, kind="TRADE", exercise=False, executed_at=None):
         """Book one execution. Caller holds the transaction and the order row lock."""
         account = self._account()
         contract = self._contract(order)
@@ -626,7 +664,7 @@ class PaperExecutor(Executor):
             account=account, order=order, execution_id=execution_id, kind=kind, conid=order.conid, contract=contract,
             side="BOT" if order.side == "BUY" else "SLD", quantity=quantity, price=price,
             charges=self.charges.as_strings(charges), commission=charges["total"], realised_pnl=realised,
-            executed_at=self.clock())
+            executed_at=executed_at or self.clock())
         filled = order.filled_quantity + quantity
         order.average_fill_price = ((order.average_fill_price * order.filled_quantity) + price * quantity) / filled
         order.filled_quantity = filled
@@ -853,11 +891,19 @@ class PaperExecutor(Executor):
             PaperAccount.objects.filter(account_id=self.account_id).update(last_close_day=today)
 
     def settle_expiry(self, position, now):
+        """Settle at the underlying's official close on the expiry date, stamped at that day's close.
+        A contract that missed its expiry waits for that close and never takes a later day's price. On the
+        expiry day itself the last tick is used only if the official close is not available yet."""
         contract = dict(position.contract or {})
-        underlying = self.market.underlying_price(contract)
+        today = cal.to_ist(now).date()
+        underlying = self.market.underlying_close(contract, position.expiry)
+        if underlying is None and position.expiry >= today:
+            underlying = self.market.underlying_price(contract)
         if underlying is None:
             logger.warning("finflock expiry settlement waiting for the underlying price conid=%s", position.conid)
             return False
+        stamp = datetime.combine(position.expiry, cal.SESSION_CLOSE, tzinfo=cal.IST).astimezone(timezone.utc)
+        stamp = min(stamp, now)
         underlying = Decimal(underlying)
         if position.kind == "OPT":
             strike = _d(contract.get("strike"))
@@ -874,7 +920,7 @@ class PaperExecutor(Executor):
             order = self._system_order(account, position, side, "EXPIRY", now, abs(position.quantity))
             # Cash settlement, not a trade: no brokerage, exchange, SEBI or stamp duty. STT of
             # 0.125 % on intrinsic value applies only to a long ITM option (charges.py `exercise`).
-            self._apply_fill(order, abs(position.quantity), price, kind="EXPIRY", exercise=True)
+            self._apply_fill(order, abs(position.quantity), price, kind="EXPIRY", exercise=True, executed_at=stamp)
         return True
 
     # ------------------------------------------------------- capital / reset
@@ -888,6 +934,7 @@ class PaperExecutor(Executor):
                 raise ExecutorError("Withdrawal exceeds the available funds")
             account.cash += amount
             account.initial_capital += amount
+            account.day_start_net_liquidation += amount  # a deposit or withdrawal is not today's profit
             account.save()
             self._ledger(account, "DEPOSIT" if amount > 0 else "WITHDRAWAL", amount, "capital",
                          "Capital added" if amount > 0 else "Capital withdrawn")
@@ -917,16 +964,18 @@ class PaperExecutor(Executor):
     def what_if(self, legs):
         """legs: [(instrument, contract, side, quantity, price or None)]. Places nothing."""
         account = self._account(lock=False)
-        extra, premium, commission = [], ZERO, ZERO
+        extra, premium, commission, unpriced = [], ZERO, ZERO, False
         for inst, contract, side, quantity, price in legs:
             quantity = Decimal(quantity)
             signed = quantity if side == "BUY" else -quantity
             if price is None:
                 quote = self.market.quote(inst, max_age_seconds=self.config.stale_quote_seconds)
                 price = (quote.best_ask if side == "BUY" else quote.best_bid) or quote.last_price if quote else None
-            price = _d(price)
             kind = inst.kind
             product = self.product_for(kind)
+            if not price and (kind == "OPT" and side == "BUY" or kind == "EQ" and product in {"CNC", "MIS"} and side == "BUY"):
+                unpriced = True  # the premium or cost cannot be worked out without a price
+            price = _d(price)
             commission += self.charges.compute(charge_segment(kind, product), side, price, quantity)["total"]
             if kind in {"OPT", "FUT"}:
                 extra.append((inst.conid, contract, inst, signed))
@@ -936,6 +985,10 @@ class PaperExecutor(Executor):
                 premium += price * quantity
             elif product == "MIS":
                 premium += price * quantity / self.config.mis_leverage
+        if unpriced:
+            return {"init_margin_change": None, "maint_margin_change": None, "equity_with_loan_after": None,
+                    "commission": None, "warning": "Margin unknown: no price or fresh quote for a leg",
+                    "currency": "INR", "margin_source": "unknown"}
         before, _ = self._risk_margin(self._fno_exposures(account))
         after, source = self._risk_margin(self._fno_exposures(account, extra=extra))
         change = after - before + premium
@@ -949,7 +1002,7 @@ class PaperExecutor(Executor):
     def _summary(self, account):
         nlv, unrealised = self.valuation(account)
         blocked = self.blocked_total(account)
-        available = account.cash - account.position_margin - blocked
+        available = account.cash - account.position_margin - blocked - self.mtm_loss(account)
         margin = account.position_margin + blocked
         daily = nlv - account.day_start_net_liquidation if account.trading_day else ZERO
         tags = {"NetLiquidation": nlv, "AvailableFunds": available, "TotalCashValue": account.cash,

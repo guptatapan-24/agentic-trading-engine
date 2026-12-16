@@ -48,6 +48,10 @@ class MarketAccess(ABC):
     def underlying_price(self, instrument):
         """Last price of a derivative's underlying (index or stock), or None."""
 
+    def underlying_close(self, contract, day):
+        """Official close of a derivative's underlying on `day`, or None while it is not available."""
+        return None
+
     @abstractmethod
     def ensure_streaming(self, instruments):
         """Stream full-depth ticks for these instruments."""
