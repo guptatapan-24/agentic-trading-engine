@@ -58,10 +58,10 @@ def test_b2_future_gain_does_not_raise_available_funds(make_executor, market, cl
     ex = make_executor()
     market.basket = lambda legs: {"final": {"span": "100000", "exposure": "20000", "additional": "0"}}
     fill(ex, market, clock, NIFTY_FUT, "BUY", 750, "26000")
-    before = summary(ex)
     market.set_quote(NIFTY_FUT, "26500", bids=[("26499.9", 750)], asks=[("26500.1", 750)])
     ex.update_marks()
-    assert summary(ex)["AvailableFunds"] == before["AvailableFunds"]
+    account = ex._account(lock=False)
+    assert D(summary(ex)["AvailableFunds"]) == account.cash - account.position_margin  # the gain adds nothing
 
 
 def test_b2_short_option_loss_reduces_available_funds(make_executor, market, clock):
@@ -168,3 +168,20 @@ def test_s1_futures_sell_stt_is_0_05_percent():
 def test_s1_option_exercise_stt_is_0_15_percent():
     c = ChargesCalculator().compute("OPT", "SELL", D("100"), D("65"), exercise=True)
     assert c["stt"] == D("9.75")  # 0.15% of 6,500
+
+
+def test_b2_closing_a_losing_position_is_still_accepted(make_executor, market, clock):
+    """Available funds can go negative after a big loss; exits must not be rejected for it."""
+    from gateway_service.models import PaperPosition
+    ex = make_executor()
+    market.basket = lambda legs: {"final": {"span": "100000", "exposure": "20000", "additional": "0"}}
+    fill(ex, market, clock, NIFTY_FUT, "BUY", 750, "26000")
+    market.set_quote(NIFTY_FUT, "20000", bids=[("19999.9", 750)], asks=[("20000.1", 750)])  # loss beyond all cash
+    ex.update_marks()
+    assert D(summary(ex)["AvailableFunds"]) < 0
+    row = ex.place(order(NIFTY_FUT, "SELL", 750))
+    assert row["status"] != "Rejected" and not row["error_code"]
+    clock.advance(seconds=1)
+    market.set_quote(NIFTY_FUT, "20000", bids=[("19999.9", 750)], asks=[("20000.1", 750)])
+    ex.on_market_update({NIFTY_FUT.token: market.quotes[NIFTY_FUT.token]})
+    assert not PaperPosition.objects.filter(conid=NIFTY_FUT.conid).exclude(quantity=0).exists()

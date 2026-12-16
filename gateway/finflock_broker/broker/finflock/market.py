@@ -153,6 +153,26 @@ class KiteMarket(MarketAccess):
         quote = self.quote(inst, max_age_seconds=self.stale_seconds)
         return quote.last_price if quote is not None else None
 
+    def underlying_close(self, contract, day):
+        """Close of the underlying's daily candle for `day` (Kite), or None if it is not there yet."""
+        conid = (contract or {}).get("underlying_conid")
+        inst = self.master.by_conid_or_none(conid) if conid else None
+        if inst is None:
+            return None
+        try:
+            candles = self.client.historical(inst.token, "day", datetime(day.year, day.month, day.day),
+                                             datetime(day.year, day.month, day.day, 23, 59, 59))
+        except KiteTokenError:
+            raise
+        except KiteError as exc:
+            logger.warning("finflock daily close unavailable for %s on %s: %s", inst.key, day, exc)
+            return None
+        for stamp, _open, _high, _low, close, _volume in candles:
+            local = stamp.astimezone(IST) if stamp.tzinfo else stamp
+            if local.date() == day:
+                return close
+        return None
+
     def ensure_streaming(self, instruments):
         if self.ticker is not None:
             self.ticker.subscribe([inst.token for inst in instruments if inst is not None])

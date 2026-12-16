@@ -290,10 +290,10 @@ def test_expiry_settlement_at_intrinsic(make_executor, market, clock):
     ex.periodic(clock.now)
     call_fill = PaperFill.objects.get(kind="EXPIRY", conid=NIFTY_CE.conid)
     put_fill = PaperFill.objects.get(kind="EXPIRY", conid=NIFTY_PE.conid)
-    # Long 26000 call settles at intrinsic 100 with 0.125 % STT on 7,500; the short OTM put expires at zero, free.
-    assert (call_fill.side, call_fill.price, call_fill.commission) == ("SLD", D("100.00"), D("9.38"))
+    # Long 26000 call settles at intrinsic 100 with 0.15 % STT on 7,500; the short OTM put expires at zero, free.
+    assert (call_fill.side, call_fill.price, call_fill.commission) == ("SLD", D("100.00"), D("11.25"))
     assert (put_fill.side, put_fill.price, put_fill.commission) == ("BOT", D("0.00"), D("0.00"))
-    assert account().cash == cash_before + D("7500") - D("9.38")
+    assert account().cash == cash_before + D("7500") - D("11.25")
     assert not PaperPosition.objects.exclude(quantity=0).exists()
     assert account().last_close_day == EXPIRY
 

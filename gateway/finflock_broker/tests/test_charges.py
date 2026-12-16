@@ -54,7 +54,7 @@ def test_nifty_futures_buy(calc):
         D("20.00"), D("32.44"), D("1.88"), D("9.78"), D("37.50"), D("0.00"))
     assert c["total"] == D("101.60")
     sell = calc.compute("FUT", "SELL", D("25000"), 75)
-    assert sell["stt"] == D("375.00")  # 0.02% of 18,75,000
+    assert sell["stt"] == D("937.50")  # 0.05% of 18,75,000
 
 
 def test_equity_delivery_no_brokerage_stt_both_sides(calc):
@@ -71,8 +71,8 @@ def test_option_brokerage_once_per_order_across_partials(calc):
 
 
 def test_exercise_stt_on_long_itm(calc):
-    c = calc.compute("OPT", "SELL", D("40"), 75, exercise=True)  # intrinsic 3,000 -> 0.125% = 3.75
-    assert c["stt"] == D("3.75") and c["brokerage"] == 0 and c["total"] == D("3.75")
+    c = calc.compute("OPT", "SELL", D("40"), 75, exercise=True)  # intrinsic 3,000 -> 0.15% = 4.50
+    assert c["stt"] == D("4.50") and c["brokerage"] == 0 and c["total"] == D("4.50")
     short_close = calc.compute("OPT", "BUY", D("40"), 75, exercise=True)
     assert short_close["total"] == 0
 
