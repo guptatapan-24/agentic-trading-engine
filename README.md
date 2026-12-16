@@ -114,9 +114,11 @@ git checkout -b rachit-20261216-phase1-holiday-calendar   # one branch per phase
 git checkout zerodha_backend
 git merge --no-ff rachit-20261216-phase1-holiday-calendar # merge only when the phase's tests are green
 git branch -d rachit-20261216-phase1-holiday-calendar     # after the merge
+git push origin --delete rachit-20261216-phase1-holiday-calendar  # and delete the remote branch (if it was pushed)
 ```
 
 - Frontend phases branch off and merge into `zerodha_frontend` with the same naming.
 - Commit messages are one short line.
-- Do not push or open a pull request unless asked.
+- When the phase is merged, delete its branch locally and on the remote. Never delete `zerodha_backend`, `zerodha_frontend` or `main`, nor a branch with unmerged commits.
+- Do not push or open a pull request unless asked (the remote delete above is only for a branch that was pushed).
 - The current phase list is in [docs/audit/weekly_CAGR_and_broker_fix_plan.md](docs/audit/weekly_CAGR_and_broker_fix_plan.md).
