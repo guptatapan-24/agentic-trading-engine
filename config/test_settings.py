@@ -64,3 +64,8 @@ INTELLIGENCE_SESSION_FINALIZE_MINUTES = 30
 
 # Existing tests call the API anonymously; tests/test_auth_login.py switches the login gate on explicitly.
 API_LOGIN_REQUIRED = False
+
+AGENTS_ENABLED = False
+AGENTS_WAKE_ENQUEUE = False
+AGENTS_MODES = {}
+AGENTS_TRADING_PORTFOLIO_IDS = ""

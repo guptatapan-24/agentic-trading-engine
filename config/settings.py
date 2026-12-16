@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "apps.portfolio_construction",
     "apps.research",
     "apps.intelligence",
+    "apps.agents",
     "apps.strategy_engine",
     "apps.scorecard",
     "apps.backtest",
@@ -607,6 +608,7 @@ EXECUTION_TASK_ROUTES = {
 }
 INTELLIGENCE_TASK_ROUTES = {
     "apps.intelligence.tasks.*": {"queue": "intelligence"},
+    "apps.agents.tasks.*": {"queue": "agents"},
 }
 STRATEGY_ENGINE_TASK_ROUTES = {
     "apps.strategy_engine.tasks.*": {"queue": "strategy_engine"},
@@ -827,6 +829,58 @@ if STRATEGY_ENGINE_ENABLED:
         "strategy-engine-monitor": {"task": "apps.strategy_engine.tasks.monitor", "schedule": 60.0},
     })
 
+
+
+# ---------------------------------------------------------------------------
+# Trading agents (apps/agents, docs/agents/AGENTS.md). PAPER portfolios only: every action tool refuses LIVE.
+# Agents read the intelligence layer's data, reason with the intelligence LLM and act through the engine's own
+# endpoints. Own queue `agents` and worker `celery-agents`; never part of execution readiness.
+# ---------------------------------------------------------------------------
+def _agents_json(name):
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        value = _json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        import logging as _logging
+
+        _logging.getLogger(__name__).warning("%s is not valid JSON; using defaults", name)
+        return {}
+
+
+AGENTS_ENABLED = os.getenv("AGENTS_ENABLED", "false").lower() == "true"
+AGENTS_LLM_ENABLED = os.getenv("AGENTS_LLM_ENABLED", "true").lower() == "true"
+# OFF | OBSERVE | PROPOSE | AUTO. AGENTS_MODES={"risk":"AUTO"} overrides per agent at first start; later changes are
+# made on the Agents page and kept in the database.
+AGENTS_DEFAULT_MODE = os.getenv("AGENTS_DEFAULT_MODE", "PROPOSE").strip().upper()
+AGENTS_MODES = _agents_json("AGENTS_MODES")
+AGENTS_INTERVALS = _agents_json("AGENTS_INTERVALS")
+AGENTS_SUPERVISOR_SECONDS = float(os.getenv("AGENTS_SUPERVISOR_SECONDS", "10"))
+AGENTS_LEASE_SECONDS = int(os.getenv("AGENTS_LEASE_SECONDS", "240"))
+AGENTS_MAX_STEPS = int(os.getenv("AGENTS_MAX_STEPS", "6"))
+AGENTS_MAX_SITUATIONS_PER_RUN = int(os.getenv("AGENTS_MAX_SITUATIONS_PER_RUN", "3"))
+AGENTS_MAX_ACTIONS_PER_HOUR = int(os.getenv("AGENTS_MAX_ACTIONS_PER_HOUR", "20"))
+AGENTS_ACTIONS_PER_HOUR = _agents_json("AGENTS_ACTIONS_PER_HOUR")
+AGENTS_ACTION_TTL_MINUTES = int(os.getenv("AGENTS_ACTION_TTL_MINUTES", "30"))
+AGENTS_DAILY_BUDGET_USD = os.getenv("AGENTS_DAILY_BUDGET_USD", "0")
+AGENTS_COMPLIANCE_APPROVES_HIGH = os.getenv("AGENTS_COMPLIANCE_APPROVES_HIGH", "true").lower() == "true"
+# Portfolios reserved for the agents' own trades (comma list of ids). Empty = agents place no orders of their own.
+AGENTS_TRADING_PORTFOLIO_IDS = os.getenv("AGENTS_TRADING_PORTFOLIO_IDS", "")
+AGENTS_MAX_ORDER_NOTIONAL = os.getenv("AGENTS_MAX_ORDER_NOTIONAL", "200000")
+AGENTS_MAX_DAILY_ORDERS = int(os.getenv("AGENTS_MAX_DAILY_ORDERS", "30"))
+AGENTS_EXECUTION_THRESHOLDS = _agents_json("AGENTS_EXECUTION_THRESHOLDS")
+AGENTS_RISK_THRESHOLDS = _agents_json("AGENTS_RISK_THRESHOLDS")
+AGENTS_STRATEGY_THRESHOLDS = _agents_json("AGENTS_STRATEGY_THRESHOLDS")
+AGENTS_REBALANCE_THRESHOLDS = _agents_json("AGENTS_REBALANCE_THRESHOLDS")
+AGENTS_COMPLIANCE_THRESHOLDS = _agents_json("AGENTS_COMPLIANCE_THRESHOLDS")
+AGENTS_COORDINATOR_THRESHOLDS = _agents_json("AGENTS_COORDINATOR_THRESHOLDS")
+AGENTS_WAKE_ENQUEUE = True
+if AGENTS_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "agents-supervisor": {"task": "apps.agents.tasks.supervisor_tick", "schedule": AGENTS_SUPERVISOR_SECONDS},
+    })
 
 # ---------------------------------------------------------------------------
 # Strategy Scorecard (docs/scorecard). Records every strategy's P&L in session and scores it after the NSE close.

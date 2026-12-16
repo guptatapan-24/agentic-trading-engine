@@ -55,6 +55,7 @@ new_api = [
     path("strategy-policies/",strategy_views.policies),path("instruments/search/",strategy_views.search_instruments),path("instruments/resolve/",strategy_views.resolve),
     path("instruments/options/chain/",strategy_views.instrument_option_chain),path("instruments/options/resolve/",strategy_views.resolve_option),
     path("intelligence/", include("apps.intelligence.urls")),
+    path("agents/", include("apps.agents.urls")),
     path("strategy-engine/", include("apps.strategy_engine.urls")),
     path("scorecard/", include("apps.scorecard.urls")),
     path("backtest/", include("apps.backtest.urls")),
