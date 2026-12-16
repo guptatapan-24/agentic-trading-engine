@@ -55,6 +55,7 @@ class FakeMarket(MarketAccess):
         self.instruments = {inst.conid: inst for inst in instruments}
         self.quotes = {}
         self.underlying_prices = {}
+        self.closes = {}  # (underlying conid, date) -> official close
         self.basket = None
         self.basket_calls = []
         self.streamed = set()
@@ -82,6 +83,10 @@ class FakeMarket(MarketAccess):
 
     def underlying_price(self, contract):
         value = self.underlying_prices.get(int(contract.get("underlying_conid") or 0))
+        return D(str(value)) if value is not None else None
+
+    def underlying_close(self, contract, day):
+        value = self.closes.get((int(contract.get("underlying_conid") or 0), day))
         return D(str(value)) if value is not None else None
 
     def ensure_streaming(self, instruments):
