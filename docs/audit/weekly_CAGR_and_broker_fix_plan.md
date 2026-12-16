@@ -101,15 +101,15 @@ Still to run by someone with database and container access (tick when done and p
 
 Goal: no trading, scoring or benchmark request treats an NSE holiday as a session. Fixes B1, C2, C3; reduces C2b.
 
-- [ ] Load the official NSE 2026 and 2027 trading holiday lists into `.env.example` as `NSE_TRADING_HOLIDAYS=...` with a comment naming the NSE circular. Production and local both copy this file to `.env`, so this one edit is the deployment change. It must have a value: the platform fails the deploy on a blank `KEY=` line.
-- [ ] One source of truth: the backend, the broker child, the options gate, the strategy engine and the scorecard calendar all read the same list (today four places read the setting).
-- [ ] Startup or readiness **warning** (not a trading blocker) when the current year has no holidays listed, and in December when next year has none.
-- [ ] Broker: measure quote staleness from Kite's `exchange_time` / `last_trade_time` when present, not `received_at` (B1).
-- [ ] Broker: no fills, no MIS square-off and no DAY-order cancel run on a holiday.
-- [ ] Scorecard: `Calendar().sync()` keeps settings holidays even when Finnhub and IBKR are unavailable; check that 25 Dec shows as HOLIDAY on the Scorecard calendar page.
-- [ ] Benchmark beat: back off after N failed attempts for the same date (C3).
-- [ ] Tests: `test_audit_holiday.py` (broker) and `test_c2_*` / `test_c3_*` (scorecard) turned into regression tests.
-- [ ] Verify: broker suite, scorecard suite, full backend suite in Docker. On 25 Dec, confirm 0 fills and no `sc_results` for that date.
+- [ ] Load the official NSE 2026 and 2027 trading holiday lists into `.env.example` as `NSE_TRADING_HOLIDAYS=...` with a comment naming the NSE circular. Production and local both copy this file to `.env`, so this one edit is the deployment change. It must have a value: the platform fails the deploy on a blank `KEY=` line. **Open:** the 2026 list (15 weekday dates) is in `.env.example`, taken from two finance pages that cite circular NSE/CMTR/71775 (the NSE site timed out, so the circular itself was not read). 2027 is not published yet (NSE usually publishes 5-20 Dec): add it when it is, and check 2026 against the circular.
+- [x] One source of truth: the backend, the broker child, the options gate, the strategy engine and the scorecard calendar all read the same list (today four places read the setting). Done: `config/nse_holidays.py`; the options gate, strategy engine, scorecard calendar and the broker child env all use it, and the gate no longer adds its own two dates.
+- [x] Startup or readiness **warning** (not a trading blocker) when the current year has no holidays listed, and in December when next year has none. Done as a readiness warning (`warnings` in the execution readiness result), tested; no startup log line.
+- [x] Broker: measure quote staleness from Kite's `exchange_time` / `last_trade_time` when present, not `received_at` (B1). Done: `Quote.age_seconds` uses the exchange time.
+- [x] Broker: no fills, no MIS square-off and no DAY-order cancel run on a holiday. Done: no DAY cancel on a holiday; the square-off was already gated; the market-closed check was already right once the list is complete.
+- [ ] Scorecard: `Calendar().sync()` keeps settings holidays even when Finnhub and IBKR are unavailable; check that 25 Dec shows as HOLIDAY on the Scorecard calendar page. Sync is tested with no Finnhub or IBKR. **Open:** the 25 Dec row on the live Scorecard calendar page is to be checked after deploy.
+- [x] Benchmark beat: back off after N failed attempts for the same date (C3). Done: stops after 6 scheduled tries per missing close.
+- [x] Tests: `test_audit_holiday.py` (broker) and `test_c2_*` / `test_c3_*` (scorecard) turned into regression tests. Done: `test_audit_holiday.py` (broker), `test_nse_holidays.py`, and `test_c2_*` / `test_c3_*` in `tests/scorecard/test_benchmark.py`.
+- [ ] Verify: broker suite, scorecard suite, full backend suite in Docker. On 25 Dec, confirm 0 fills and no `sc_results` for that date. **Open.** Docker run on 16 Dec: broker 133 passed, 2 skipped; scorecard 110 passed; full backend 1921 passed, 6 skipped, 2 failed. The 2 failures are in `test_env_example_platform.py` (`KITE_API_KEY` has a value in `.env.example`) and fail on `zerodha_backend` too. Still to do: the 25 Dec check (0 fills, no `sc_results`).
 
 ## Phase 2: Broker money correctness (margin, funds, settlement, charges)
 
