@@ -171,11 +171,18 @@ Goal: no permanent blanks, and correct text for every window. Fixes C4, C2b, C1,
 
 Goal: the page cannot be misread. Fixes C6, C7.
 
-- [ ] C6: show the "Last 7 days" (sheet) figure apart from the week-by-week table; give the current ISO week a Monday-to-date row so the table's P&L column adds up to the cumulative P&L.
-- [ ] C7: weekly alpha carries the beta's data status (grey or `*` with a tooltip), as the annual alpha does.
-- [ ] Show the carried-forward note from C8 and the NIFTY gap count on the strategy page.
-- [ ] Tests: `tests/benchmark.test.tsx` cases for the new rows and markers.
+- [x] C6: show the "Last 7 days" (sheet) figure apart from the week-by-week table; give the current ISO week a Monday-to-date row so the table's P&L column adds up to the cumulative P&L.
+- [x] C7: weekly alpha carries the beta's data status (grey or `*` with a tooltip), as the annual alpha does.
+- [x] Show the carried-forward note from C8 and the NIFTY gap count on the strategy page.
+- [x] Tests: `tests/benchmark.test.tsx` cases for the new rows and markers.
 - [ ] Verify against the **real** backend API response for a live strategy, not sample data (screenshot before and after).
+
+### Phase 5 results (work on branch `rachit-20261216-phase5-cagr-page`, off `zerodha_frontend`)
+
+- Backend fields the page needs (`monday_to_date`, `alpha_status`, `data_quality`) were added on the Phase 4 branch, as agreed.
+- Page: the table now holds complete weeks plus the Monday-to-date row (P&L adds up); the rolling Last 7 days figure is a line under it; weekly alpha is grey with `*` and a tooltip when the beta status is not OK, in both the overview and the table; the strategy header shows carried-forward days and missing NIFTY closes. An older backend without the new fields shows the old table.
+- Tests: 2 new cases in `tests/benchmark.test.tsx`; 8 pass there. Full vitest: 198 passed, 15 failed; the same 15 fail without these changes (`app`, `BrokerInstrumentSearch`, `intelligence*`, `zerodha` tests). `tsc` is clean.
+- **Open:** the real-backend check and before/after screenshots. The deployed backend needs a login and does not have the Phase 4 fields yet, so it needs the local stack with a real strategy.
 
 ## Phase 6: Low-priority broker hygiene and documentation
 
