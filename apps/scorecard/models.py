@@ -220,3 +220,119 @@ class ScBenchmarkSync(models.Model):
 
     class Meta:
         db_table = "sc_benchmark_syncs"
+
+
+# ------------------------------------------------------------------------------------------- notebook benchmarks
+# docs/scorecard/WEEKLY_CAGR_ALPHA.md section 8: passive NIFTY weekly indices built from NSE's public F&O bhavcopy, and
+# published peer figures entered by staff. Information only: nothing here feeds scoring or execution.
+class ScBhavDay(models.Model):
+    """One NSE F&O bhavcopy day: OK (rows stored), NOT_YET (not published yet, asked again) or MISSING (final)."""
+    underlying = models.CharField(max_length=16, default="NIFTY")
+    date = models.DateField()
+    status = models.CharField(max_length=10)
+    rows = models.IntegerField(default=0)
+    source = models.CharField(max_length=80, blank=True)
+    attempts = models.IntegerField(default=0)
+    error = models.CharField(max_length=300, blank=True)
+    fetched_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sc_bhav_days"
+        constraints = [models.UniqueConstraint(fields=["underlying", "date"], name="sc_bhav_day_unique")]
+
+
+class ScOptionBhav(models.Model):
+    """End-of-day option prices from the bhavcopy, trimmed to the nearest expiries near the money."""
+    underlying = models.CharField(max_length=16)
+    date = models.DateField()
+    expiry = models.DateField()
+    strike = models.FloatField()
+    right = models.CharField(max_length=2)                         # CE / PE
+    close = models.FloatField()
+    settle = models.FloatField()
+    volume = models.FloatField(default=0)
+    underlying_close = models.FloatField()
+    lot_size = models.IntegerField()
+
+    class Meta:
+        db_table = "sc_option_bhav"
+        constraints = [models.UniqueConstraint(fields=["underlying", "date", "expiry", "strike", "right"],
+                                               name="sc_option_bhav_unique")]
+        indexes = [models.Index(fields=["underlying", "date"], name="sc_option_bhav_day_idx")]
+
+
+class ScPassiveIndexDay(models.Model):
+    key = models.CharField(max_length=24)                          # iron_condor ... / mix
+    date = models.DateField()
+    equity = models.FloatField()
+    capital = models.FloatField()
+    built_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sc_passive_index_days"
+        constraints = [models.UniqueConstraint(fields=["key", "date"], name="sc_passive_index_day_unique")]
+
+
+class ScPassiveIndexTrade(models.Model):
+    key = models.CharField(max_length=24)
+    opened = models.DateField()
+    expiry = models.DateField()
+    legs = models.JSONField(default=list)                          # [[right, strike, signed lots], ...]
+    lot_size = models.IntegerField()
+    spot_open = models.FloatField()
+    spot_expiry = models.FloatField(null=True)
+    settle_source = models.CharField(max_length=40, blank=True)
+    credit = models.FloatField()
+    charges = models.FloatField()
+    net_pnl = models.FloatField(null=True)
+    status = models.CharField(max_length=8)                        # open / settled
+
+    class Meta:
+        db_table = "sc_passive_index_trades"
+        indexes = [models.Index(fields=["key", "opened"], name="sc_passive_trade_idx")]
+
+
+class ScPeer(models.Model):
+    """A published peer figure (backtest, fund index or live provider) as staff entered it. Never fetched by the server."""
+    peer_id = models.CharField(max_length=80, unique=True)
+    enabled = models.BooleanField(default=True)
+    provider = models.CharField(max_length=80)
+    name = models.CharField(max_length=200)
+    kind = models.CharField(max_length=120, blank=True)
+    structure = models.CharField(max_length=40, blank=True)        # iron_condor ... / aggregate / index
+    underlying = models.CharField(max_length=40, blank=True)
+    data_kind = models.CharField(max_length=12)                    # live / paper / backtest / aggregate / index
+    verification = models.CharField(max_length=40, blank=True)
+    source = models.CharField(max_length=300, blank=True)
+    source_url = models.CharField(max_length=400, blank=True)
+    as_of = models.DateField(null=True, blank=True)
+    checked_on = models.DateField(null=True, blank=True)
+    review_days = models.IntegerField(default=30)
+    period_start = models.DateField(null=True, blank=True)
+    period_end = models.DateField(null=True, blank=True)
+    cagr = models.FloatField(null=True, blank=True)
+    max_dd = models.FloatField(null=True, blank=True)
+    sharpe = models.FloatField(null=True, blank=True)
+    calmar = models.FloatField(null=True, blank=True)
+    alpha_annual = models.FloatField(null=True, blank=True)
+    beta = models.FloatField(null=True, blank=True)
+    pnl_inr = models.FloatField(null=True, blank=True)
+    pnl_inr_after_costs = models.FloatField(null=True, blank=True)
+    max_dd_inr = models.FloatField(null=True, blank=True)
+    trades = models.IntegerField(null=True, blank=True)
+    win_rate = models.FloatField(null=True, blank=True)
+    profit_factor = models.FloatField(null=True, blank=True)
+    lots = models.FloatField(null=True, blank=True)
+    ytd_return = models.FloatField(null=True, blank=True)
+    ytd_year = models.IntegerField(null=True, blank=True)
+    worst_year = models.FloatField(null=True, blank=True)
+    holding = models.CharField(max_length=20, blank=True)          # Positional / Intraday
+    expiry_cycle = models.CharField(max_length=10, blank=True)     # weekly / monthly
+    capital_basis = models.CharField(max_length=300, blank=True)
+    net_of_costs = models.CharField(max_length=200, blank=True)
+    notes = models.TextField(blank=True)
+    updated_by = models.CharField(max_length=120, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sc_peers"

@@ -310,8 +310,89 @@ def _series(result):
     return rows, rows
 
 
-def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, full: bool = False) -> dict:
-    """The Weekly CAGR figures for one stored scorecard result (ScResult). `full` adds weeks, series and legs."""
+# ------------------------------------------------------------------------------------------- notebook benchmarks
+#: definition / strategy names -> passive index and peer structure (section 8). The RPS auto-selector picks one of the
+#: defined-risk structures, so it is compared with the equal-weight mix and with iron condor peers.
+STRUCTURE_BY_NAME = {"Iron Condor": "iron_condor", "Iron Butterfly": "iron_butterfly", "Put Credit Spread": "put_credit_spread",
+                     "Delta Put Credit Spread": "put_credit_spread", "Call Credit Spread": "call_credit_spread",
+                     "RPS Options Auto Selector": "multi"}
+STRUCTURE_BY_ENGINE_ID = {"iron_condor": "iron_condor", "iron_butterfly": "iron_butterfly",
+                          "put_credit_spread": "put_credit_spread", "delta_put_credit_spread": "put_credit_spread",
+                          "call_credit_spread": "call_credit_spread", "rps_auto_selector": "multi"}
+
+
+def structure_of(inst, kind: str = ""):
+    if inst is not None and inst.source == "ENGINE":
+        return STRUCTURE_BY_ENGINE_ID.get((inst.extra or {}).get("sid"))
+    return STRUCTURE_BY_NAME.get(str(getattr(inst, "kind", None) or kind or "").strip())
+
+
+#: instrument symbols -> the underlying name of NSE's F&O files and the peer table (strategies trade `NIFTY50`)
+UNDERLYING_BY_SYMBOL = {"NIFTY50": "NIFTY", "NIFTY 50": "NIFTY"}
+
+
+def underlying_of(inst):
+    if inst is None:
+        return None
+    if inst.source == "ENGINE":
+        return "NIFTY"                                     # the Strategy Engine trades NIFTY options only
+    instrument = getattr(inst.obj, "instrument", None) if inst.obj is not None else None
+    symbol = getattr(instrument, "symbol", None) or (inst.extra or {}).get("underlying")
+    return UNDERLYING_BY_SYMBOL.get(str(symbol or "").strip().upper(), symbol)
+
+
+def report_context() -> dict:
+    """Data shared by every row of the page: passive indices, enabled peers, NIFTY TRI, the bhavcopy lot size."""
+    from .passive import latest_lot_size, load_indices, settings, tri_closes
+    from .peers import peer_rows
+    from .recorder import now_ist
+    return {"indices": load_indices(), "peers": peer_rows(now_ist().date(), enabled_only=True), "tri": tri_closes(),
+            "lot_size": latest_lot_size(), "index_underlying": settings()["underlying"]}
+
+
+def _measure(result, key):
+    v = ((result.measures or {}).get(key) or {}).get("value")
+    return float(v) if isinstance(v, (int, float)) else None
+
+
+def _benchmark_blocks(out, result, inst, nav, daily_r, weeks, si, rf, as_of, th, ctx):
+    """Section 8 blocks, added beside the existing fields (which they never change)."""
+    from .core import compare as C
+    from .core.passive_index import LABELS
+    structure, underlying = structure_of(inst, result.kind), underlying_of(inst)
+    out.update(structure=structure, underlying=underlying)
+    out["risk"] = C.risk_block(result.measures or {}, weeks, th)
+    si.update(C.tri_since_inception(nav, ctx["tri"] if result.currency == BENCHMARK_CURRENCY else None))
+    key = "mix" if structure == "multi" else structure
+    nifty = str(underlying or "").upper() == str(ctx["index_underlying"]).upper()
+    vs = C.vs_index(nav, daily_r, ctx["indices"].get(key) if (key and nifty) else None, rf, th)
+    vs.update(index_key=key if nifty else None, index_label=LABELS.get(key) if nifty else None,
+              note=None if (key and nifty) else ("No passive index for this structure" if nifty
+                                                 else f"Passive indices are {ctx['index_underlying']} only"))
+    out["vs_index"] = vs
+    lots = None
+    if inst is not None and inst.source == "LEGACY" and inst.obj is not None:
+        try:
+            from .core.compare import lots_per_position
+            from .recorder import legacy_events
+            lots = lots_per_position(legacy_events(inst), ctx["lot_size"])
+        except Exception as e:                                   # information only
+            LOG.warning("scorecard: lots per position for %s not computed: %s", result.instance_key, e)
+    y, partial = C.ytd(nav, as_of)
+    ours = {"cagr": si.get("cagr"), "max_drawdown": _measure(result, "max_drawdown"), "calmar": _measure(result, "calmar"),
+            "ytd": y, "ytd_partial": partial, "lots": lots,
+            "pnl_per_year": si["pnl"] * 365 / si["days"] if si.get("days") else None}
+    # The gaps and ranks use the strategy's own CAGR: annualised from a few weeks it is not like for like with a peer's
+    # multi-year figure, so they carry the same CAGR status as vs_index.
+    cagr_status = B.cagr_status(si["days"], th) if si.get("days") is not None else "Insufficient data"
+    out["vs_peers"] = {**C.peer_block(structure, underlying, ours, ctx["peers"], as_of),
+                       "ours": {k: ours[k] for k in ("ytd", "ytd_partial", "pnl_per_year", "lots")},
+                       "cagr_status": cagr_status, "indicative_only": cagr_status != "OK"}
+
+
+def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, full: bool = False, ctx: dict = None) -> dict:
+    """The Weekly CAGR figures for one stored scorecard result (ScResult). `full` adds weeks, series and legs. `ctx`
+    (report_context) is loaded once per page; without it this report loads its own."""
     from .instances import get_settings
     from .models import ScPnlSnapshot
     from .recorder import IST
@@ -365,6 +446,12 @@ def instance_report(result, inst=None, cal: Calendar = None, st: dict = None, fu
     out["monday_to_date"] = rep["monday_to_date"]
     out["data_quality"] = {"carried_forward_days": len(carried),
                            "nifty_missing_days": len(rep["benchmark_missing_dates"]) if bench is not None else None}
+    try:
+        _benchmark_blocks(out, result, inst, nav, daily_r, weeks, si, rf, as_of,
+                          {**th, "min_weeks_tail": st.get("min_weeks_tail", 40)}, ctx or report_context())
+    except Exception as e:                                       # the extra benchmarks never hide the page's own figures
+        LOG.exception("scorecard: benchmark blocks for %s not built", result.instance_key)
+        out["benchmarks_error"] = f"{type(e).__name__}: {e}"[:300]
     if not full:
         return out
     # what-if capital for the two windows of the analyst's sheet

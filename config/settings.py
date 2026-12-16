@@ -840,6 +840,8 @@ if SCORECARD_ENABLED:
         # Weekly CAGR page (docs/scorecard/WEEKLY_CAGR_ALPHA.md): NIFTY 50 closes, a request only when one is missing.
         "scorecard-benchmark-sync": {"task": "apps.scorecard.tasks.benchmark_sync", "schedule": 1800.0,
                                      "kwargs": {"force": False}},
+        # Passive NIFTY weekly indices (section 8): NSE bhavcopy files, outside market hours, a capped number per run.
+        "scorecard-passive-index-sync": {"task": "apps.scorecard.tasks.passive_index_sync", "schedule": 1800.0},
     })
 
 

@@ -16,6 +16,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
+from .core.index_rules import DEFAULT_RULES
+
 DEFAULT_SETTINGS = {
     "risk_free": {"INR": 0.053},          # analyst's 91-day T-bill; other currencies are not assumed
     "min_days_cagr": 350, "min_days_any": 90, "min_returns": 60, "min_weeks_tail": 40, "min_trades": 20,
@@ -23,6 +25,12 @@ DEFAULT_SETTINGS = {
     # {instance_key: "YYYY-MM-DD"}: measures start that day. Set by `void_stale_strategy_positions` when positions
     # the broker had lost were voided (errorfixx.md F8): days and trades before it stay visible but unscored.
     "measured_from": {},
+    # Passive NIFTY weekly indices for the Weekly CAGR page (docs/scorecard/WEEKLY_CAGR_ALPHA.md section 8.3). One lot on
+    # a fixed capital (defined risk Rs 1 lakh, unhedged Rs 2.5 lakh, the notebook's values); costs are the Zerodha
+    # charges calculator plus `slippage_bps` of premium against the position. Bhavcopy files from `start` (UDiFF only).
+    "passive_index": {"underlying": "NIFTY", "start": "2025-09-02", "strike_step": 50, "capital_per_lot": 100000,
+                      "unhedged_capital_per_lot": 250000, "slippage_bps": 40, "keep_expiries": 2, "strike_band": 0.08,
+                      "max_files_per_run": 40, "request_delay_s": 1.0, "rules": DEFAULT_RULES},
 }
 
 

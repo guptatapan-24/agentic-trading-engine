@@ -140,6 +140,10 @@ before this change have no per-leg marks; the page says so and still shows the t
 * Frontend: `src/features/benchmark/` and the sidebar entry.
 * Reads only scorecard tables and one historical-bars request; no orders, subscriptions or strategy state are touched.
   The analyst's 13 measures are unchanged.
+* Section 8: `apps/scorecard/core/compare.py` and `core/passive_index.py` (pure maths), `apps/scorecard/passive.py`
+  (bhavcopy, indices, TRI import), `apps/scorecard/peers.py` (peer registry), migration 0004, task `passive_index_sync`.
+  Tests: `tests/scorecard/test_cagr_benchmarks.py` with real NSE bhavcopy rows (8 to 15 Dec 2026) in
+  `tests/scorecard/fixtures/bhavcopy/`.
 
 ## 7. Operating it
 
@@ -148,3 +152,112 @@ before this change have no per-leg marks; the page says so and still shows the t
 3. If the NIFTY column says not available, press "Fetch NIFTY closes" (the broker session must be logged in) and
    read the "Last NIFTY fetch" line: it gives the closes stored or the broker's reason. If it stays "waiting for the
    scorecard worker", the `celery-scorecard` worker is not consuming the `scorecard` queue.
+4. Passive indices (section 8.3) fill themselves outside market hours, 40 files a run; the first backfill from
+   2 Sep 2025 takes a few nights. `GET benchmark/indices/` shows the days stored, missing and not yet published.
+   Without access to NSE's archive: `manage.py scorecard import-bhavcopy --file <file>` for each day.
+5. NIFTY TRI (section 8.2): download the NIFTY 50 Total Returns Index history from niftyindices.com and import it
+   (`POST benchmark/tri/` or `manage.py scorecard import-tri --file <csv>`), then Recompute. On the site: Reports →
+   Historical Data → "Total returns Index Values", Equity → Broad Market Indices → NIFTY 50, at most one year a request,
+   then "csv format". The file (columns IndexName, Date, Total Returns Index, Net Total Return Index) is read as it is:
+   the Total Returns column is stored, the Net one ignored.
+6. Peers (section 8.4): re-check each source within its review interval and update it (`POST benchmark/peers/`);
+   a stale row is flagged on the page.
+
+## 8. Benchmarks beyond NIFTY (from the benchmark notebook)
+
+Source: `Finflock_Weekly_CAGR_Benchmarks.ipynb` (16 Dec 2026). Decision (16 Dec 2026): the rules in sections 2 to 4
+stay as they are (alpha = daily alpha × 252, the price index is the headline NIFTY, weekly CAGR over the real days,
+risk-free from the starting point, carried-forward days out of the regression). The notebook's measures are added
+next to them, under new keys; no existing field changes (tested). Its other formulas are not used: it compounds the
+daily alpha, measures since-inception NIFTY on the TRI, annualises every week over 7 days, charges 7/365 of the
+risk-free rate a week and counts no carried-forward days.
+
+### 8.1 Risk (`report.risk`)
+
+The Scorecard's own stored measures for the strategy, with their status and rating, unchanged: Calmar, maximum
+drawdown, longest time under water, Sharpe, Sortino, volatility, weekly CVaR 95%. Added from the complete weekly rows
+(`window` = "Week", both returns present): **up capture** = mean strategy return ÷ mean NIFTY return over weeks NIFTY
+rose, **down capture** the same over weeks it fell, **winning weeks** = share of weeks with a positive return. Status:
+`min_weeks_tail` (40) weeks "OK", 20 "Low data", fewer "Insufficient data".
+
+### 8.2 NIFTY 50 TRI (`since_inception.nifty_tri_*`)
+
+The total-return index (dividends reinvested), stored in `sc_benchmark_closes` as `NIFTY50_TRI`. It comes from the
+niftyindices.com historical-data export, imported by staff (`POST benchmark/tri/` with `{"csv": ...}`, or
+`manage.py scorecard import-tri --file`); the server does not fetch it. A value at or below the price index close of
+the same day is refused (it is the price series), as is one below 1,000. Shown beside the price figures over the same
+dates, with the same start rule (last close on or before the start, at most 7 days old): `nifty_tri_return`,
+`nifty_tri_cagr`, `cagr_difference_tri`. The headline NIFTY figures and alpha stay on the price index.
+
+### 8.3 Passive NIFTY weekly indices (`report.vs_index`, `benchmarks`)
+
+NIFTY tells whether a strategy beat the market; it cannot tell whether an iron condor was good as an iron condor. No
+NIFTY-weekly equivalent of Cboe's CNDR / BFLY indices is published, so one is built per structure from NSE's public
+F&O bhavcopy (UDiFF, `nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_<YYYYMMDD>_F_0000.csv.zip`).
+
+| Rule | Value (setting `passive_index`) |
+|---|---|
+| Structures | iron condor (shorts ±2%, 150-pt wings), iron butterfly (ATM, 300-pt wings), put / call credit spread (1.5% OTM, 200-pt wings), short strangle (±2%), short straddle (ATM); mix = equal weight of the four defined-risk ones |
+| Strikes | Shorts at the strike step beyond spot × (1 ± x) (ceil for calls, floor for puts), wings at short ± width, nearest listed strike |
+| Position | Open at a session's close into the nearest expiry after it; hold to expiry; settle at intrinsic value from the index close on the expiry day (bhavcopy underlying close, else the stored NIFTY close); open the next one on the same close. If no index close exists for an expiry, the index stops there: a later price is never used |
+| Marks | Every close: the contract's close if it traded that day, else NSE's settlement price (an untraded contract's close is stale) |
+| Size | One lot, lot size from the file (`NewBrdLotQty`) |
+| Capital | Rs 1,00,000 a lot (defined risk), Rs 2,50,000 (strangle, straddle): the notebook's values. The index return depends on this choice; it is shown with the figures |
+| Costs | The backend's Zerodha charges calculator (`apps.backtest.replay.charges.DatedCharges`, STT by date) for every order, exercise STT on a long in-the-money leg at expiry, plus 40 bps of premium against each leg (`slippage_bps`) |
+| Start | 2 Sep 2025 (NIFTY weekly expiry moved to Tuesday); never before 8 Jul 2024 (UDiFF format) |
+
+The equity series starts at the capital on the trading day before the first file. Index CAGR, drawdown, Calmar and
+Sharpe use the Scorecard's formulas (`m_cagr`, `m_drawdown`, `m_sharpe`) and its CAGR status: under 90 days
+"Insufficient data", under 350 "Low data", marked `indicative_only` (two weeks of an index annualise to thousands of
+percent: found on the first live run).
+
+Per strategy, for the passive index of its structure (RPS auto-selector: the mix), over the strategy's own window
+(index level on or before each edge, at most 7 days old): `index_return`, `index_cagr`, `index_max_drawdown`,
+`excess_cagr` = strategy CAGR − index CAGR, and `alpha_annual` / `beta` from the section 3 regression with the index's
+daily returns in place of NIFTY's. Indices are NIFTY only; another underlying gets a note instead. The strategy's
+underlying is its instrument's symbol, with `NIFTY50` and `NIFTY 50` (what the strategies trade) read as NIFTY, the name
+in NSE's F&O files and the peer table (`UNDERLYING_BY_SYMBOL`).
+
+**Data.** `sc_option_bhav` keeps, per day, the nearest two expiries within ±8% of spot (about 330 rows a day).
+`sc_bhav_days` records every day: OK, NOT_YET (not published yet, asked again on the next run) or MISSING (still
+absent two days after the session; final). Fetched by `apps.scorecard.tasks.passive_index_sync` every 30 minutes from
+beat, never while the market is open or in the hour after the close (the scoring run), at most 40 files a run, one
+second apart, with the user agent `FinflockScorecard/1.0 (...)`. The indices are rebuilt in full after new files
+(`sc_passive_index_days`, `sc_passive_index_trades`). Fallback without network: `manage.py scorecard import-bhavcopy
+--file <csv or zip>`.
+
+### 8.4 Peers (`report.vs_peers`, `peers`)
+
+Published figures in `sc_peers`, one row per source and structure, each with provider, data kind (live / paper /
+backtest / aggregate / index), verification, source and URL, as-of date, `checked_on` and `review_days`. **Staff
+enter and re-check them** (`POST benchmark/peers/`); the server never reads a third-party page. Values outside the
+notebook's ranges are refused (fractions: 0.85, not 85; a drawdown is never positive). A row not re-checked within its
+review interval is `stale`. Rows are disabled, never deleted.
+
+Seed (16 Dec 2026, from the notebook, as reported and not re-checked by the server): ThetaRules NIFTY backtests per
+structure (iron condor +10.8% a year, max drawdown −14.4%, and five more), four Quantsapp NIFTY weekly iron condor
+backtests (rupee P&L for one lot, Oct 2025 to Sep 2026), CRISIL AIF Cat III 10-year 12.7% (30 Sep 2025), and two
+disabled templates (Nifty AIF benchmark, PaRRVA).
+
+Per strategy, structure against structure (RPS auto-selector: iron condor peers), NIFTY peers only for NIFTY strategies:
+
+| Block | Comparison |
+|---|---|
+| `thetarules` | CAGR gap, Calmar gap (peer Calmar = CAGR / max drawdown when not given), this-year gap when the peer's YTD is for the current year (ours: from the last NAV of last year, or partial from the start) |
+| `quantsapp` | Rupees per lot per year: peer P&L (after costs when given) × 365 / its period days / its lots; positional weekly backtests only; ours = since-inception P&L a year ÷ lots per position. Lots per position = median over the strategy's round trips of its largest leg ÷ the bhavcopy lot size; unknown (engine strategies) → no comparison |
+| `crisil_cat3` | CAGR gap to the CRISIL Cat III index |
+| `live_peers` | Rank among live or paper peers only |
+| `published_backtests` | Rank among backtests of the same structure, never mixed with live |
+
+A ThetaRules figure covers 2020 onwards; a strategy CAGR from a few months is not like for like until both cover
+similar periods. Every gap and rank uses the strategy's since-inception CAGR, so `vs_peers` carries its CAGR status
+(`cagr_status`, the rule of section 8.3: under 90 days "Insufficient data", under 350 "Low data") and `indicative_only` when it
+is not "OK", exactly as `vs_index` does. The figures are still given; the page marks them indicative.
+
+### 8.5 API
+
+`GET benchmark/summary/` adds `benchmarks` (indices with status, chain coverage, settings) and `peers` (enabled, with
+`stale`); each row's report adds `structure`, `underlying`, `risk`, `vs_index`, `vs_peers`. `GET benchmark/indices/`
+(`?key=` adds that index's positions), `POST benchmark/indices/sync/`, `GET|POST benchmark/peers/`,
+`POST benchmark/tri/`. Every POST needs an Idempotency-Key. If these blocks fail, the report keeps its own figures and
+says `benchmarks_error`.
