@@ -65,7 +65,9 @@ Goal: know which findings are live in the deployed database, so fixes are ranked
 
 ### Phase 0 results
 
-**Status 16 Dec 2026: not complete.** Nine of the 14 boxes above are done or answered; the rest need the database or container logs, which the web app does not expose. Phase 0 is not merged until they are ticked.
+**Status 16 Dec 2026: not complete, merged as is.** Merged into `zerodha_backend` on the owner's decision because nobody can reach the database right now. The unticked boxes below stay open and are carried into Phase 1: finish them when database access is back, and re-rank Phases 2-3 then.
+
+**Details:** Nine of the 14 boxes above are done or answered; the rest need the database or container logs, which the web app does not expose. Phase 0 is not merged until they are ticked.
 
 How the data was read: a signed-in Chrome session of the user (the user signed in; no password, token or cookie was given to or used by Claude), read-only `GET` requests to `/qfsplatform/zerodha_trading_engine_backend/api/v1/` (`scorecard/calendar`, `scorecard/benchmark/*`, `scorecard/instance/*/equity`, `scorecard/runs`, `orders`, `executions`, `positions`, `risk`). Nothing was written, no button was pressed, the browser tab was closed afterwards. Outputs are summarised, not pasted. Before the session, the same routes answered 401, and no database URL is in the repo's env files.
 
