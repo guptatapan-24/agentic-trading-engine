@@ -130,3 +130,22 @@ def make_executor(clock, market, db):
                                 "margin_refresh_seconds": 0, **overrides})
         return PaperExecutor("FFP-AB1234", "AB1234", market, config=config, clock=clock)
     return build
+
+
+@pytest.fixture(autouse=True)
+def run_commit_hooks_on_drain(monkeypatch):
+    """Order events are published on commit. A pytest-django test never really commits, so run the
+    callbacks that survived (savepoint rollbacks already dropped theirs) when the events are read."""
+    from django.db import connection
+    from broker.finflock.paper import PaperExecutor
+
+    for name in ("drain_events", "fills_since_drain"):
+        original = getattr(PaperExecutor, name)
+
+        def wrapped(self, _original=original):
+            callbacks = [func for _sids, func, _robust in connection.run_on_commit]
+            connection.run_on_commit = []
+            for callback in callbacks:
+                callback()
+            return _original(self)
+        monkeypatch.setattr(PaperExecutor, name, wrapped)
