@@ -42,7 +42,9 @@ used the strategy's own starting point as the reference, so a strategy that bega
 | NIFTY weekly CAGR | (1 + r_n)^(365 / days) − 1 |
 | Excess return | r_w − r_n |
 | CAGR difference | Weekly CAGR − NIFTY weekly CAGR (the sheet's "Strategy CAGR minus NIFTY CAGR") |
-| Weekly alpha (beta-adjusted) | r_w − [rf_w + β · (r_n − rf_w)], β = the strategy's beta since inception, rf_w = (1 + rf_daily)^(NSE trading days in the window) − 1 |
+| Weekly alpha (beta-adjusted) | r_w − [rf_w + β · (r_n − rf_w)], β = the strategy's beta since inception, rf_w = (1 + rf_daily)^(NSE trading days in the window) − 1. In a week that starts before the strategy's starting point, the risk-free days are counted from the starting point only (before it the value is just the capital, so no risk-free charge); the return and NIFTY windows are unchanged |
+| Monday to date (`monday_to_date`) | The current ISO week from the previous week's last close to the last scored day. Not annualised (CAGR, NIFTY CAGR and the difference are empty). Complete weeks plus this row add up to the cumulative P&L; the rolling "Last 7 days" row overlaps the previous week, so the page shows it apart. Absent when the latest week is complete |
+| Beta status (`alpha_status`) | Every weekly row, and the Monday-to-date row, carries the data status of the since-inception beta that drives its alpha, so a weekly alpha built on a beta from a few days can be marked |
 | State | "Complete" when the week's last NSE trading day is on or before the as-of date, otherwise "Week to date" |
 
 Check against the sheet (unit tests): ₹932.20 on ₹5,00,000 over 7 days → weekly CAGR 10.20%; NIFTY 25,893.25 →
@@ -69,6 +71,7 @@ Daily regression of the strategy's excess return on NIFTY's excess return:
 * Status from the scorecard thresholds: n ≥ `min_returns` (60) "OK", n ≥ 20 "Low data: indicative only", otherwise
   "Insufficient data" (the value is still shown, greyed with *). An alpha from a few days is noise.
 * Days missing a NIFTY close are left out of the regression and counted.
+* Carried-forward days (no snapshot was recorded, so the P&L was carried flat as a 0% day) are left out of the regression too, and the page notes how many there are.
 * For option-selling strategies β is close to 0, so alpha is close to the return above the risk-free rate. That is the
   correct reading for a market-neutral book, not an error.
 * Weekly alpha uses the since-inception β for every week (one consistent β; it is re-estimated on every run).
@@ -80,6 +83,8 @@ NIFTY return and CAGR over the same dates, excess return, CAGR difference. The C
 fewer than `min_days_any` (90) days "Insufficient data", fewer than `min_days_cagr` (350) "Low data: annualised from
 < 1 year".
 
+The NIFTY level at the starting point is the last close on or before it, at most 7 days old (the same rule as the weekly rows), so a starting point without its own close does not blank the NIFTY return, CAGR, CAGR difference or the chart line. The chart's NIFTY base uses the same close.
+
 ## 4b. The rest of the sheet
 
 The sheet is the desk's statement of what it wants to see; every part of it is on the strategy's page:
@@ -89,7 +94,7 @@ The sheet is the desk's statement of what it wants to see; every part of it is o
 | CAGR tab, "Since first fill" and "One-week window" columns (window start / end, days, years, return, CAGR, NIFTY start / end level, NIFTY return and CAGR, difference) | **Strategy vs NIFTY 50** table, same rows, columns "Since first fill" and "Latest week" |
 | Running P&L = realised (net of fees) + open legs marked to market | **Running P&L and legs**: running P&L of the latest recorded snapshot = realised net + unrealised |
 | Legs tab (leg, expiry, strike, type, qty, avg price, mark, status, unrealised, realised net, totals) | Same table from the strategy's own attributed fills (the P&L panel's books); realised net = realised − the leg's commissions; open legs at the snapshot's executable bid / ask; closed legs show the last fill price |
-| "One-week CAGR by starting capital" (1L / 2.5L / 5L / 10L / 25L) and "beats NIFTY up to about ₹5.7 lakh" | **CAGR by starting capital (what-if)** for the latest week and since the first fill: CAGR = (1 + P&L / C)^(365 / days) − 1 on the strategy's real P&L, plus the configured capital, and the break-even capital P&L / NIFTY return. Labelled what-if: only the configured capital is real |
+| "One-week CAGR by starting capital" (1L / 2.5L / 5L / 10L / 25L) and "beats NIFTY up to about ₹5.7 lakh" | **CAGR by starting capital (what-if)** for the latest week and since the first fill: CAGR = (1 + P&L / C)^(365 / days) − 1 on the strategy's real P&L, plus the configured capital, and the break-even capital P&L / NIFTY return (a window with P&L of exactly 0 has none: it beats NIFTY at any capital when NIFTY fell, does not when NIFTY rose, ties when flat). Labelled what-if: only the configured capital is real |
 | First fill, last update, "marks flagged not fresh" | First fill time, as-of close and marks time with their quality (FRESH / STALE); a stale leg is starred |
 
 Per-leg marks: the recorder already quotes every open leg every 5 minutes; it now also keeps each leg's mark in the
@@ -102,7 +107,7 @@ before this change have no per-leg marks; the page says so and still shows the t
   source).
 * Fetched through the strategies' own broker gateway session, one daily-bars request: Zerodha sessions ask Kite for
   `NSE:NIFTY 50` (the gateway's stable contract id for it); IBKR sessions ask for the pinned NIFTY 50 index contract
-  51497778 (the same one the NFO ingestion uses). A fetch covers one year until about a year of closes (200 in the last 365 days) is stored, then one month. The request carries no `asset_class`: the conid is enough, and older deployed IBKR gateways reject that field.
+  51497778 (the same one the NFO ingestion uses). A fetch covers one year until about a year of closes (200 in the last 365 days) is stored, then one month, unless a trading day since the earliest strategy start (less its 21-day weekly window) has no stored close and is more than 28 days old: then the request reaches back far enough to cover the oldest such day (whole months, at most `1 Y`). The request carries no `asset_class`: the conid is enough, and older deployed IBKR gateways reject that field.
 * When: in the end-of-day scorecard job (after the close, outside the strategy window), before every manual
   run / Recompute, on "Fetch NIFTY closes", and every 30 minutes from beat (`scorecard-benchmark-sync`) which sends
   a request only when the last completed session's close is missing, so a fresh deployment fills itself in. Today's bar is kept only after the session close.
