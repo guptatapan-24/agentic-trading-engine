@@ -156,7 +156,10 @@ before this change have no per-leg marks; the page says so and still shows the t
    2 Sep 2025 takes a few nights. `GET benchmark/indices/` shows the days stored, missing and not yet published.
    Without access to NSE's archive: `manage.py scorecard import-bhavcopy --file <file>` for each day.
 5. NIFTY TRI (section 8.2): download the NIFTY 50 Total Returns Index history from niftyindices.com and import it
-   (`POST benchmark/tri/` or `manage.py scorecard import-tri --file <csv>`), then Recompute.
+   (`POST benchmark/tri/` or `manage.py scorecard import-tri --file <csv>`), then Recompute. On the site: Reports →
+   Historical Data → "Total returns Index Values", Equity → Broad Market Indices → NIFTY 50, at most one year a request,
+   then "csv format". The file (columns IndexName, Date, Total Returns Index, Net Total Return Index) is read as it is:
+   the Total Returns column is stored, the Net one ignored.
 6. Peers (section 8.4): re-check each source within its review interval and update it (`POST benchmark/peers/`);
    a stale row is flagged on the page.
 
@@ -211,7 +214,9 @@ percent: found on the first live run).
 Per strategy, for the passive index of its structure (RPS auto-selector: the mix), over the strategy's own window
 (index level on or before each edge, at most 7 days old): `index_return`, `index_cagr`, `index_max_drawdown`,
 `excess_cagr` = strategy CAGR − index CAGR, and `alpha_annual` / `beta` from the section 3 regression with the index's
-daily returns in place of NIFTY's. Indices are NIFTY only; another underlying gets a note instead.
+daily returns in place of NIFTY's. Indices are NIFTY only; another underlying gets a note instead. The strategy's
+underlying is its instrument's symbol, with `NIFTY50` and `NIFTY 50` (what the strategies trade) read as NIFTY, the name
+in NSE's F&O files and the peer table (`UNDERLYING_BY_SYMBOL`).
 
 **Data.** `sc_option_bhav` keeps, per day, the nearest two expiries within ±8% of spot (about 330 rows a day).
 `sc_bhav_days` records every day: OK, NOT_YET (not published yet, asked again on the next run) or MISSING (still
@@ -245,7 +250,9 @@ Per strategy, structure against structure (RPS auto-selector: iron condor peers)
 | `published_backtests` | Rank among backtests of the same structure, never mixed with live |
 
 A ThetaRules figure covers 2020 onwards; a strategy CAGR from a few months is not like for like until both cover
-similar periods, which the CAGR status says.
+similar periods. Every gap and rank uses the strategy's since-inception CAGR, so `vs_peers` carries its CAGR status
+(`cagr_status`, the rule of section 8.3: under 90 days "Insufficient data", under 350 "Low data") and `indicative_only` when it
+is not "OK", exactly as `vs_index` does. The figures are still given; the page marks them indicative.
 
 ### 8.5 API
 
