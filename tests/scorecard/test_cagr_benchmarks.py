@@ -10,6 +10,7 @@ import json
 import zipfile
 from datetime import date, datetime, time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -450,6 +451,44 @@ def test_existing_report_fields_do_not_change(legacy, monkeypatch):
     assert si["nifty_tri_return"] == pytest.approx((38000 + 30 * i1) / (38000 + 30 * i0) - 1)
     assert rep["vs_index"]["index_key"] == "iron_condor" and rep["vs_index"]["index_return"] is not None
     assert rep["vs_peers"]["thetarules"]["peer_id"] == "thetarules_iron_condor"
+
+
+def test_nifty50_instrument_is_the_nifty_underlying():
+    """Deployed NIFTY strategies trade the instrument `NIFTY50`; NSE's F&O files and the peer table call it NIFTY."""
+    def inst(symbol):
+        return I.Instance(key="legacy:26", name="RPS", kind="Iron Condor", source="LEGACY", modes=["PAPER"],
+                          currency="INR", obj=SimpleNamespace(instrument=SimpleNamespace(symbol=symbol)))
+    assert SB.underlying_of(inst("NIFTY50")) == "NIFTY"
+    assert SB.underlying_of(inst("NIFTY 50")) == "NIFTY"
+    assert SB.underlying_of(inst("NIFTY")) == "NIFTY"
+    assert SB.underlying_of(inst("BANKNIFTY")) == "BANKNIFTY"
+
+
+def test_a_nifty50_strategy_gets_its_passive_index_and_peers(legacy, monkeypatch):
+    inst, days = _scored(legacy, monkeypatch)
+    inst.extra.pop("underlying")
+    inst.obj = SimpleNamespace(instrument=SimpleNamespace(symbol="NIFTY50"))
+    PE.ensure_seed()
+    for i, d in enumerate(days):
+        ScPassiveIndexDay.objects.create(key="iron_condor", date=d, equity=100000.0 + 50 * i, capital=100000.0)
+    rep = SB.instance_report(ScResult.objects.get(instance_key=inst.key), inst)
+    assert rep["underlying"] == "NIFTY"
+    assert rep["vs_index"]["index_key"] == "iron_condor" and rep["vs_index"]["note"] is None
+    assert rep["vs_index"]["index_return"] is not None
+    assert rep["vs_peers"]["thetarules"]["peer_id"] == "thetarules_iron_condor"
+
+
+def test_peer_gaps_carry_the_strategys_cagr_status(legacy, monkeypatch):
+    """A CAGR annualised from a few days is not comparable with a peer's multi-year figure: say so, as vs_index does."""
+    inst, _days = _scored(legacy, monkeypatch)
+    PE.ensure_seed()
+    r = ScResult.objects.get(instance_key=inst.key)
+    rep = SB.instance_report(r, inst)
+    assert rep["since_inception"]["days"] < 90
+    assert rep["vs_peers"]["cagr_status"] == "Insufficient data" and rep["vs_peers"]["indicative_only"] is True
+    st = {**I.get_settings(), "min_days_any": 1, "min_days_cagr": 5}
+    rep = SB.instance_report(r, inst, st=st)
+    assert rep["vs_peers"]["cagr_status"] == "OK" and rep["vs_peers"]["indicative_only"] is False
 
 
 def test_api_summary_carries_benchmarks_and_peers(legacy, client, monkeypatch):
