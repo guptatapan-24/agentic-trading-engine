@@ -306,7 +306,18 @@ def test_vs_index_measures_the_index_over_the_strategys_own_window():
     ab = B.alpha_beta(daily_r, B.bench_daily_returns(days, idx), 0.053)
     assert out["alpha_annual"] == pytest.approx(ab["alpha_annual"]) and out["beta"] == pytest.approx(ab["beta"])
     assert out["alpha_status"] == "Insufficient data"
+    assert out["cagr_status"] == "Insufficient data" and out["indicative_only"] is True       # 5 days annualised
     assert C.vs_index(nav, daily_r, pd.Series(dtype=float), 0.053, TH)["index_return"] is None
+
+
+def test_index_cagr_over_a_short_history_is_marked_like_the_scorecards():
+    """Found on the live run: two weeks of an index annualise to thousands of percent (Scorecard CAGR status rule)."""
+    short = pd.Series([100000.0, 101000.0], index=[date(2026, 12, 1), date(2026, 12, 15)])
+    m = PI.index_metrics(short, 0.053, TH)
+    assert m["status"] == "Insufficient data" and m["indicative_only"] is True
+    year = pd.Series([100000.0, 105000.0, 108000.0], index=[date(2025, 12, 1), date(2026, 6, 1), date(2026, 12, 1)])
+    m = PI.index_metrics(year, 0.053, TH)
+    assert m["status"] == "OK" and m["indicative_only"] is False and m["cagr"] == pytest.approx(0.08)
 
 
 # ------------------------------------------------------------------------------------------- peers
@@ -434,7 +445,9 @@ def test_existing_report_fields_do_not_change(legacy, monkeypatch):
     assert _strip_new(rep) == before
     assert rep["structure"] == "iron_condor" and rep["underlying"] == "NIFTY"
     assert rep["risk"]["calmar"]["status"] == r.measures["calmar"]["status"]
-    assert rep["since_inception"]["nifty_tri_return"] == pytest.approx((38000 + 30 * 8) / 38000 - 1)
+    si = rep["since_inception"]
+    i0, i1 = days.index(si["start"]), days.index(si["end"])                  # the same dates as the price figures
+    assert si["nifty_tri_return"] == pytest.approx((38000 + 30 * i1) / (38000 + 30 * i0) - 1)
     assert rep["vs_index"]["index_key"] == "iron_condor" and rep["vs_index"]["index_return"] is not None
     assert rep["vs_peers"]["thetarules"]["peer_id"] == "thetarules_iron_condor"
 
