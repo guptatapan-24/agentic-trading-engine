@@ -41,9 +41,8 @@ def test_old_exchange_time_quote_does_not_fill_a_market_order(make_executor, mar
     quote = market.set_quote(INFY, 1500, bids=[(1499.95, 500)], asks=[(1500, 500)])
     quote.exchange_time = HOLIDAY_OPEN - timedelta(hours=19)
     market.quotes[INFY.token] = quote
-    with pytest.raises(Exception) as err:
-        ex.place(order(INFY, "BUY", 10))
-    assert "FFP_STALE_QUOTE" in str(err.value) or getattr(err.value, "code", "") == "FFP_STALE_QUOTE"
+    row = ex.place(order(INFY, "BUY", 10))
+    assert row["error_code"] == "FFP_STALE_QUOTE"
     assert PaperFill.objects.count() == 0
 
 
