@@ -331,7 +331,7 @@ class PaperExecutor(Executor):
                                order.error_code, order.error_message, row["occurred_at"]], separators=(",", ":"))
         keys = ("conid", "symbol", "local_symbol", "asset_class", "exchange", "primary_exchange", "currency",
                 "expiration", "strike", "right", "multiplier", "trading_class", "description")
-        self.events.append({
+        payload = {
             **{key: row.get(key) for key in keys},
             "source_event_id": hashlib.sha256(identity.encode()).hexdigest(),
             "internal_id": order.internal_id, "account": row["account"],
@@ -341,7 +341,12 @@ class PaperExecutor(Executor):
             "trade_log": row["trade_log"], "occurred_at": row["occurred_at"],
             "operator_requested": order.operator_requested,
             "filled_quantity": row["filled_quantity"], "remaining_quantity": row["remaining_quantity"],
-        })
+        }
+        # Published only once the transaction commits: a rollback leaves no event behind.
+        transaction.on_commit(lambda: self.events.append(payload))
+
+    def _mark_filled(self):
+        self._filled = True
 
     def _log(self, order, status, message=""):
         entry = {"time": self.clock().isoformat(), "status": status, "message": message[:300], "error_code": order.error_code}
@@ -362,7 +367,7 @@ class PaperExecutor(Executor):
         return str(100_000_000_000 + number)
 
     # ------------------------------------------------------------- validation
-    def _validate(self, req, now):
+    def _validate(self, req, now, triggered=False):
         """Returns pricing for an acceptable order or raises Rejection (Zerodha-style reasons)."""
         inst, contract = req.instrument, req.contract
         kind = inst.kind
@@ -373,6 +378,8 @@ class PaperExecutor(Executor):
             raise Rejection("FFP_TIF_UNSUPPORTED", "Only DAY orders are supported (GTC is not)")
         if not self._now_open(now):
             raise Rejection("FFP_MARKET_CLOSED", "Markets are closed (NSE trades 09:15-15:30 IST on trading days)")
+        if self.product_for(kind) == "MIS" and cal.to_ist(now).time() >= cal.MIS_SQUARE_OFF:
+            raise Rejection("FFP_MIS_CUTOFF", "New MIS orders are not accepted after the 15:20 square-off")
         quantity = req.quantity
         if quantity <= 0 or quantity != quantity.to_integral_value():
             raise Rejection("FFP_QUANTITY", "Quantity must be a positive whole number of units")
@@ -422,9 +429,11 @@ class PaperExecutor(Executor):
             kite_type = "LIMIT"
         elif order_type in {"STP", "STP_LMT"}:
             ltp = quote.last_price
-            if side == "BUY" and stop <= ltp:
+            if triggered:
+                pass  # already triggered: the trigger no longer has to be on the far side of the last price
+            elif side == "BUY" and stop <= ltp:
                 raise Rejection("FFP_TRIGGER_CROSSED", "Trigger price for a buy stop must be above the last traded price")
-            if side == "SELL" and stop >= ltp:
+            elif side == "SELL" and stop >= ltp:
                 raise Rejection("FFP_TRIGGER_CROSSED", "Trigger price for a sell stop must be below the last traded price")
             if order_type == "STP" and kind in {"OPT", "FUT"}:
                 buffer = self.config.fno_stop_buffer_pct / Decimal(100)
@@ -488,11 +497,20 @@ class PaperExecutor(Executor):
         return cash_needed + margin + estimate, (cash_needed + margin) > 0
 
     # ------------------------------------------------------------------ place
+    @staticmethod
+    def _same_request(existing, req):
+        return (existing.conid == req.instrument.conid and existing.side == req.side
+                and existing.quantity == req.quantity and existing.order_type == req.order_type
+                and existing.requested_limit_price == req.limit_price and existing.stop_price == req.stop_price
+                and existing.time_in_force == req.time_in_force)
+
     def place(self, req: OrderRequest):
         if self.killed:
             raise RuntimeError("Gateway kill switch is active")
         existing = PaperOrder.objects.filter(internal_id=req.internal_id).select_related("account").first()
         if existing is not None:
+            if not self._same_request(existing, req):
+                raise ExecutorError(f"Order id {req.internal_id} was already used for a different order")
             return self.order_row(existing)
         now = self.clock()
         kind = req.instrument.kind
@@ -556,7 +574,7 @@ class PaperExecutor(Executor):
             # Validate against the book without this order's own reservation.
             with transaction.atomic():
                 PaperOrder.objects.filter(pk=order.pk).update(blocked_amount=ZERO)
-                pricing = self._validate(req, self.clock())
+                pricing = self._validate(req, self.clock(), triggered=order.triggered)
                 requirement, adds_risk = self._requirement(self._account(lock=False), req, pricing, exclude_pk=order.pk)
                 account = self._account()
                 available = self.available_funds(account) + (ZERO if adds_risk else self.mtm_loss(account))
@@ -675,7 +693,7 @@ class PaperExecutor(Executor):
             self._set_status(order, order.status, message=f"Partial fill {quantity} @ {price}")
         order.save()
         self._emit(order)
-        self._filled = True
+        transaction.on_commit(self._mark_filled)
         self._margin_dirty = True
         return execution_id
 
@@ -752,6 +770,8 @@ class PaperExecutor(Executor):
             return
         inst = self.market.resolve(order.conid)
         if not order.arrived:
+            if quote.received_at < order.eligible_at:
+                return  # the quote seen at acceptance (or inside the latency) is never used to fill
             order.arrived = True
             if order.order_type in {"STP", "STP_LMT"} and not order.triggered:
                 if not self._check_trigger(order, quote):
@@ -811,11 +831,17 @@ class PaperExecutor(Executor):
         local = cal.to_ist(now)
         trading_day = cal.is_trading_day(local.date(), self.config.holidays)
         account = self._account(lock=False)
-        if trading_day and local.time() >= cal.MIS_SQUARE_OFF and account.last_square_off_day != local.date():
+        if trading_day and local.time() >= cal.MIS_SQUARE_OFF and (
+                account.last_square_off_day != local.date() or self._mis_open(account)):
             self.square_off_mis(now)
         self.close_of_day(now, trading_day)
         self.update_marks()
         self.refresh_position_margin()
+
+    def _mis_open(self, account):
+        """A MIS position or working MIS order exists (a fill that landed after the square-off)."""
+        return (PaperPosition.objects.filter(account=account, product="MIS").exclude(quantity=0).exists()
+                or self._working(account).filter(product="MIS").exists())
 
     def update_marks(self):
         """Store the latest traded price on open positions, so the web process can value the account."""

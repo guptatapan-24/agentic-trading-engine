@@ -134,15 +134,17 @@ Goal: the funds and P&L the engine reads from the paper broker match how Zerodha
 
 Goal: order states and events the engine sees are always true and actionable. Fixes B7, B4, B6, B11, B9, S5, S4.
 
-- [ ] B7: events published only after commit (`transaction.on_commit`); no event survives a rollback.
-- [ ] B4: reject new MIS entries after the square-off time; re-run the square-off while any MIS position is open.
-- [ ] B6: modify skips trigger checks once an order has triggered.
-- [ ] B11: a latency fill needs a quote newer than the one seen at acceptance.
-- [ ] B9: decide with the strategy owners how SHORT stock signals map to a product (MIS sell-to-open or a per-order product), then implement.
-- [ ] S5: the same `internal_id` with a different payload returns a conflict error.
-- [ ] S4: bar close waits for late ticks (grace period keyed on exchange time), or counts dropped ticks.
-- [ ] Tests: `test_audit_phantom.py`, `test_audit_latency.py`, and R2, R4, R8 from `test_audit_repro.py` turned into regression tests.
-- [ ] Verify: broker suite, the engine's broker-gateway tests and full backend suite in Docker, plus the `apply_execution` benchmark (nothing in the order path may slow down).
+**Status 16 Dec 2026: code and tests done for all findings except B9, on branch `rachit-20261216-phase3-order-lifecycle`, not merged.** Open: the B9 decision with the strategy owners, and the `apply_execution` benchmark (see below).
+
+- [x] B7: events published only after commit (`transaction.on_commit`); no event survives a rollback. Done in `paper.py`: `_emit` and the "fill happened" flag are deferred to commit. A rolled-back fill now leaves no event and `fills_since_drain()` stays false.
+- [x] B4: reject new MIS entries after the square-off time; re-run the square-off while any MIS position is open. Done: `FFP_MIS_CUTOFF` from 15:20 IST (MIS stock only; CNC and F&O are not affected); the square-off also runs again while a MIS position or working MIS order exists.
+- [x] B6: modify skips trigger checks once an order has triggered. An order that has not triggered still gets the check.
+- [x] B11: a latency fill needs a quote newer than the one seen at acceptance. **Deviation:** the rule is "quote received at or after the order's eligible time" (the audit's second option), not a sequence number: the sequence counter restarts with the worker, so a stored sequence could block fills after a restart. Effect: in a quiet market an order waits for the next tick instead of filling on the old quote. README updated.
+- [ ] B9: decide with the strategy owners how SHORT stock signals map to a product (MIS sell-to-open or a per-order product), then implement. **Open:** this is a contract decision, not a code fix; no code changed. Options: send MIS for a sell-to-open, or let the order carry its product.
+- [x] S5: the same `internal_id` with a different payload returns a conflict error. Same payload still returns the existing order. Compared: instrument, side, quantity, order type, limit, trigger, time in force. Note: a retry of the original place after a modify (changed quantity or price) now conflicts instead of silently returning the order.
+- [x] S4: bar close waits for late ticks (grace period keyed on exchange time), or counts dropped ticks. Done the second way: dropped late ticks are counted (`late_ticks`, per token) and logged. The grace period itself is unchanged (1 s).
+- [x] Tests: `tests/test_audit_lifecycle.py` (13 cases for B4, B6, B7, B11, S4, S5), written first and failing (7 failed), then passing. **Deviation:** `test_audit_phantom.py`, `test_audit_latency.py` and `test_audit_repro.py` (R2, R4, R8) are not in the repository, so the cases were written from the audit's repro output. `tests/conftest.py` runs the on-commit callbacks when events are read, because a pytest-django test never commits.
+- [ ] Verify: broker suite, the engine's broker-gateway tests and full backend suite in Docker, plus the `apply_execution` benchmark (nothing in the order path may slow down). Done: broker 162 passed, 2 skipped (was 149 passed, 2 skipped); full backend 1921 passed, 6 skipped, 2 failed (the 2 known `test_env_example_platform.py` failures, which also fail on `zerodha_backend`; this includes the engine's broker-gateway tests). **Open:** the `apply_execution` benchmark was not run: no benchmark script exists in the repository, and this phase changes nothing under `apps/`.
 
 ## Phase 4: Weekly CAGR correctness
 

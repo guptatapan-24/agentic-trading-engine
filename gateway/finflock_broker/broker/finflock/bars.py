@@ -6,10 +6,12 @@ bucket always describe the same interval. Daily candles start at 00:00 UTC of
 the session date (the IST session lies inside that UTC day).
 """
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+logger = logging.getLogger(__name__)
 TIMEFRAME_SECONDS = {"5s": 5, "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1d": 86400}
 
 
@@ -61,6 +63,8 @@ class TickBarAggregator:
         self.open_bars = {}
         self.last_volume = {}
         self.closed_until = {}
+        self.late_ticks = 0  # ticks dropped because their window had already closed
+        self.late_ticks_by_token = {}
 
     def on_tick(self, token, price, moment, cumulative_volume=None):
         if price is None or price <= 0:
@@ -69,6 +73,7 @@ class TickBarAggregator:
         start = window_start(moment, self.seconds)
         closed = []
         if self.closed_until.get(token) and start < self.closed_until[token]:
+            self._count_late(token, moment)
             return []
         volume = Decimal(0)
         if cumulative_volume is not None:
@@ -79,6 +84,7 @@ class TickBarAggregator:
         current = self.open_bars.get(token)
         if current is not None and current.start != start:
             if start < current.start:
+                self._count_late(token, moment)
                 return []
             closed.append(self._close(token))
             current = None
@@ -87,6 +93,13 @@ class TickBarAggregator:
         else:
             current.merge(price, volume)
         return closed
+
+    def _count_late(self, token, moment):
+        self.late_ticks += 1
+        self.late_ticks_by_token[token] = self.late_ticks_by_token.get(token, 0) + 1
+        if self.late_ticks == 1 or self.late_ticks % 100 == 0:
+            logger.warning("finflock bar builder dropped %s late tick(s); latest token=%s exchange time=%s",
+                           self.late_ticks, token, moment.isoformat())
 
     def _close(self, token):
         bar = self.open_bars.pop(token)

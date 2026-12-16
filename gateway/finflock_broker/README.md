@@ -141,7 +141,8 @@ quote outside no-arbitrage bounds has `iv: null` rather than a wrong number. `de
 * **Order mapping**: MKT → MARKET (options: LIMIT at LTP +/- 5 %, IOC); LMT → LIMIT; STP → SL-M for equity, SL with
   a 5 % buffer for F&O; STP_LMT → SL. GTC is rejected. Buy stops need trigger > LTP, sell stops trigger < LTP.
 * **Latency**: 250 ms from acceptance (and from a modification) before the order looks at the book; the fill uses
-  the first quote seen after that, never the quote at submission.
+  the first quote received after that, never the quote at submission. In a quiet market an order therefore waits
+  for the next tick.
 * **Market orders** walk the 5 displayed levels. F&O remainder: cancelled (`FFP_IOC_REMAINDER`). Equity remainder:
   filled at the last visible level + 5 bps. No depth at all: whole order at LTP +/- 5 bps (rounded against the
   trader to the tick); an option order is still capped by its protection band.
@@ -170,8 +171,9 @@ quote outside no-arbitrage bounds has `iv: null` rather than a wrong number. `de
   turnover and rounded to paise; GST on unrounded brokerage+exchange+SEBI. Option brokerage is Rs 20 per executed
   order and the Rs 20 cap applies per order across partial fills. Zerodha's contract note rounds some taxes per
   note, so single fills can differ by under a rupee.
-* **Day rules**: 15:20 IST: working MIS orders cancelled, MIS positions closed at market (system orders, origin
-  `SQUARE_OFF`). After 15:30: working DAY orders cancelled (`FFP_DAY_EXPIRED`); options expiring today (or
+* **Day rules**: new MIS orders are rejected from 15:20 IST (`FFP_MIS_CUTOFF`). 15:20 IST: working MIS orders
+  cancelled, MIS positions closed at market (system orders, origin `SQUARE_OFF`); the square-off runs again on every
+  pass while a MIS position or MIS order is still open. After 15:30: working DAY orders cancelled (`FFP_DAY_EXPIRED`); options expiring today (or
   earlier, if missed) settle at intrinsic value from the underlying's last price, futures at the underlying's last
   price, as system orders (origin `EXPIRY`) with an execution. Settlement charges: only STT 0.125 % of intrinsic
   value on long ITM options; nothing else (cash settlement, not a trade). If the underlying price is not
