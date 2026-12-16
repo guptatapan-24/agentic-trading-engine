@@ -115,18 +115,20 @@ Goal: no trading, scoring or benchmark request treats an NSE holiday as a sessio
 
 ## Phase 2: Broker money correctness (margin, funds, settlement, charges)
 
+**Status 16 Dec 2026: code and tests done on branch `rachit-20261216-phase2-broker-money`, not merged.** Open: the real-data baseline and re-run (needs deployed DB access, queries in `docs/audit/phase2_replay_baseline.sql`) and one live paper session. Both are gates for B2, B5 and B8, which tighten the margin check.
+
 Goal: the funds and P&L the engine reads from the paper broker match how Zerodha would behave. Fixes B2, B5, B8, B3, S2, B10, S1.
 
-- [ ] **Baseline first:** replay a fixed window of paper trading (same strategies, same data) on the current code. Record trade count, rejections by reason, net P&L and max drawdown.
-- [ ] B2: subtract unrealised losses from AvailableFunds and BuyingPower.
-- [ ] B5: what-if with no price returns "margin unknown" instead of 0; the engine skips with a clear reason.
-- [ ] B8: hedge-aware fallback margin (defined-risk structures capped at max loss).
-- [ ] Re-run the replay. Compare trade count, rejections, P&L and drawdown. **Stop and review if trades drop sharply.**
-- [ ] B3 + S2: settle expiries at the official expiry-day close (Kite daily candle) and stamp `executed_at` at that close; wait if it is not available yet.
-- [ ] B10: DailyPnL excludes deposits and withdrawals.
-- [ ] S1: once the Phase 0 check is done, update the FUT and option-exercise STT rates if needed. Make the rate date-aware (before / from 1 Apr 2026) if any replay covers earlier dates.
-- [ ] Tests: `test_audit_repro.py` cases R1, R3, R5, R9, R10, R13 turned into regression tests; charges tests for the new rates.
-- [ ] Verify: broker suite and full backend suite in Docker, the replay comparison table, and one live paper session.
+- [ ] **Baseline first:** replay a fixed window of paper trading (same strategies, same data) on the current code. Record trade count, rejections by reason, net P&L and max drawdown. **Open:** no database or fill history is reachable from here, and the broker stores no mark history, so an offline replay would be invented data. Run `phase2_replay_baseline.sql` on the deployed DB before deploying this branch and paste the output.
+- [x] B2: subtract unrealised losses from AvailableFunds and BuyingPower. Done in `paper.py` (`mtm_loss`). Counted: futures, short options, MIS stock; gains are not credited; a long option or delivery stock is not charged twice (its premium or cost already left cash). Orders that only reduce risk are checked without this block, so a stop-out is never refused for the loss it closes (test added; the first draft failed it).
+- [x] B5: what-if with no price returns "margin unknown" instead of 0. `init_margin_change` is `null`, `margin_source` is `unknown`; the engine already skips on `None` with `MARGIN_UNKNOWN` (`execution.py:259`, unchanged). Only legs that need a price for premium or cost (option buys, CNC/MIS stock buys) trigger it.
+- [x] B8: hedge-aware fallback margin. A short option covered by a long of the same underlying, expiry and right is margined at the strike gap (capped at the naked margin). Per-side caps are added up, so a condor is margined at both wings, which is conservative. Partial hedges cover only their quantity.
+- [ ] Re-run the replay. Compare trade count, rejections, P&L and drawdown. **Stop and review if trades drop sharply.** **Open:** needs the baseline above.
+- [x] B3 + S2: settle at the official expiry-day close (Kite daily candle for the underlying), stamped 15:30 IST of the expiry date. A missed expiry waits for that close and never takes a later price. **Deviation:** on the expiry day itself, if the daily candle is not available yet, the last tick is used as before (so settlement never hangs); only a missed expiry waits. The Kite call (`KiteMarket.underlying_close`) has unit tests only through the fake market; it has not been run against Kite.
+- [x] B10: DailyPnL excludes deposits and withdrawals.
+- [x] S1: Zerodha's charges page (fetched 16 Dec 2026) lists futures sell 0.05%, option sell premium 0.15%, option exercise 0.15%. Updated futures 0.02 to 0.05 and exercise 0.125 to 0.15 in `charges_default.json` and the vendored backtest copy (kept identical, a test enforces it). **Not date-aware:** like the earlier premium change, the new rates apply to every date, so a backtest over dates before 1 Apr 2026 uses the new rates. **Open decision:** add a date switch if old-period backtests must stay exact.
+- [x] Tests: `tests/test_audit_money.py` (16 cases for B2, B3, B5, B8, B10, S1, S2) written first and failing (12 failed), then passing. The old repro file's R1, R3, R5, R9, R10 map to these; R13 (what-if with no quote) is the B5 test. Existing charge tests updated to the new rates.
+- [ ] Verify: broker suite and full backend suite in Docker, the replay comparison table, and one live paper session. Done: broker 149 passed, 2 skipped (was 133 passed, 2 skipped); full backend 1920 passed, 6 skipped, 3 failed on the first run: 2 are the known `test_env_example_platform.py` failures that also fail on `zerodha_backend`, 1 was the vendored charges copy, fixed after (`tests/backtest` 30 passed; the full suite was not re-run end to end after that fix). **Open:** the replay table and the live paper session.
 
 ## Phase 3: Broker order lifecycle and engine contract
 
