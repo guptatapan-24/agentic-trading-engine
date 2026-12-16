@@ -30,12 +30,8 @@ class Calendar:
         from .models import NseTradingDay
         rows = rows if rows is not None else NseTradingDay.objects.all()
         self.rows = {r.date: r for r in rows}
-        self.extra = set()
-        for raw in getattr(settings, "NSE_TRADING_HOLIDAYS", []) or []:
-            try:
-                self.extra.add(date.fromisoformat(str(raw).strip()))
-            except ValueError:
-                continue
+        from config import nse_holidays
+        self.extra = nse_holidays.configured()
 
     def is_trading_day(self, d) -> bool:
         d = d.date() if isinstance(d, datetime) else d
@@ -142,12 +138,8 @@ def sync(days_back: int = 400, days_ahead: int = 400) -> dict:
     from .models import NseTradingDay
     today = date.today()
     feed = _feed_holidays()
-    conf = {}
-    for raw in getattr(settings, "NSE_TRADING_HOLIDAYS", []) or []:
-        try:
-            conf[date.fromisoformat(str(raw).strip())] = "NSE_TRADING_HOLIDAYS"
-        except ValueError:
-            continue
+    from config import nse_holidays
+    conf = {d: "NSE_TRADING_HOLIDAYS" for d in nse_holidays.configured()}
     ibkr = _ibkr_hours()
     existing = {r.date: r for r in NseTradingDay.objects.filter(date__gte=today - timedelta(days=days_back),
                                                                date__lte=today + timedelta(days=days_ahead))}

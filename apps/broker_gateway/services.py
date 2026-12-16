@@ -187,9 +187,8 @@ def finflock_database_environment(session):
 def finflock_environment(session, gateway_token):
     """Environment of a FinFlock Broker child. KITE_API_SECRET is never sent: the Backend exchanges the token."""
     capital = session.initial_capital if session.initial_capital is not None else default_initial_capital()
-    holidays = getattr(settings, "NSE_TRADING_HOLIDAYS", []) or []
-    if not isinstance(holidays, str):
-        holidays = ",".join(str(item) for item in holidays)
+    from config import nse_holidays
+    holidays = nse_holidays.as_env()
     return {
         **finflock_database_environment(session),
         # Ephemeral, like the IBKR children: only in the QCH create request and the child process.

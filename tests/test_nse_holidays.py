@@ -18,13 +18,9 @@ def test_every_consumer_sees_the_setting(settings):
     settings.NSE_TRADING_HOLIDAYS = ["2026-12-25"]
     from apps.scorecard.calendar_service import Calendar
     from apps.strategies.option_analytics.gate_runtime import nse_calendar
-    from apps.broker_gateway.services import finflock_environment
 
     assert XMAS in nse_calendar().holidays
     assert not Calendar(rows=[]).is_trading_day(XMAS)
-
-    class Session:
-        mode, initial_capital, pk, id = "PAPER", 1000, 1, 1
     env_value = ",".join(str(d) for d in sorted(nse_holidays.configured()))
     assert env_value == "2026-12-25"
 
@@ -46,6 +42,7 @@ def test_warning_in_december_when_next_year_has_none():
     assert nse_holidays.warnings(date(2026, 12, 16), holidays={XMAS, date(2027, 1, 26)}) == []
 
 
+@pytest.mark.django_db
 def test_readiness_reports_the_warning_without_blocking(settings):
     settings.NSE_TRADING_HOLIDAYS = []
     from apps.execution.readiness import collect_execution_readiness

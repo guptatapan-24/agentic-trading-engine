@@ -120,7 +120,8 @@ def scheduled_cycle_due() -> tuple:
     if not store.get_setting("scheduler_on", True):
         return False, "Scheduler switched off"
     now = now_ist()
-    hol = getattr(settings, "NSE_TRADING_HOLIDAYS", [])
+    from config import nse_holidays
+    hol = nse_holidays.configured()
     if SessionCalendar(hol).is_open(now):
         return True, "in session"
     last = store.get_setting("scheduler_last_cycle")
