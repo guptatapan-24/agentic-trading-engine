@@ -150,14 +150,21 @@ Goal: order states and events the engine sees are always true and actionable. Fi
 
 Goal: no permanent blanks, and correct text for every window. Fixes C4, C2b, C1, C5, C8.
 
-- [ ] C4: NIFTY sync finds missing trading days since the earliest strategy start and requests a duration that covers the oldest gap.
-- [ ] C2b: since-inception NIFTY start, and the chart base, use "last close on or before, at most 7 days old", like the weekly rows.
-- [ ] C1: `capital_table` handles `pnl == 0` explicitly (beats / does not beat / ties) and never prints a negative break-even.
-- [ ] C5: decide and document the risk-free treatment before the start point (from the start point only, or no weekly alpha for `before_first_day` weeks); implement it.
-- [ ] C8: add a note with the carried-forward day count; leave carried-forward days out of the alpha regression.
-- [ ] Update `docs/scorecard/WEEKLY_CAGR_ALPHA.md` for every rule that changed.
-- [ ] Tests: `test_cagr_audit.py` C1, C2b, C4, C5 turned into regression tests. The existing sheet-value tests must stay green unchanged.
-- [ ] Verify: scorecard suite and full backend suite in Docker. Recompute one real strategy before and after, and diff every weekly row: only the rows these fixes target may change.
+- [x] C4: NIFTY sync finds missing trading days since the earliest strategy start and requests a duration that covers the oldest gap. Done in `_gap_duration` (`apps/scorecard/benchmark.py`): a gap older than 28 days gives `N M` (whole months plus one, `1 Y` from 12); otherwise `1 M` as before.
+- [x] C2b: since-inception NIFTY start, and the chart base, use "last close on or before, at most 7 days old", like the weekly rows.
+- [x] C1: `capital_table` handles `pnl == 0` explicitly (beats / does not beat / ties) and never prints a negative break-even.
+- [x] C5: decide and document the risk-free treatment before the start point (from the start point only, or no weekly alpha for `before_first_day` weeks); implement it. Decision: risk-free days are counted from the starting point only; the weekly alpha is still shown. Written in `WEEKLY_CAGR_ALPHA.md`.
+- [x] C8: add a note with the carried-forward day count; leave carried-forward days out of the alpha regression.
+- [x] Update `docs/scorecard/WEEKLY_CAGR_ALPHA.md` for every rule that changed.
+- [x] Tests: `test_cagr_audit.py` C1, C2b, C4, C5 turned into regression tests. The existing sheet-value tests must stay green unchanged.
+- [ ] Verify: scorecard suite and full backend suite in Docker. Recompute one real strategy before and after, and diff every weekly row: only the rows these fixes target may change. Done: scorecard suite 120 passed (was 111 plus 9 new); full backend 1930 passed, 6 skipped, with the 2 known `test_env_example_platform.py` failures left out (they also fail on `zerodha_backend`). The broker suite was not run: nothing under `gateway/` changed. **Open:** the real-strategy before/after diff. The deployed backend is not reachable from here (needs a login). Run `docs/audit/phase4_weekly_rows_dump.py` on the commit before this phase and on this branch, then diff the two JSON files (command in the script).
+
+### Phase 4 results
+
+- New tests are in `tests/scorecard/test_cagr_audit.py` (9 failed before the fixes, all pass after). The sheet-value tests in `test_benchmark.py` are unchanged and green.
+- C5: a test that a full week keeps its risk-free charge (5 days) guards against other rows moving.
+- C8 leaves the since-inception alpha `n` lower by exactly the number of carried-forward days (tested).
+- Not changed: the next day after a carried-forward gap still carries the whole jump; the plan only asks to drop the carried days.
 
 ## Phase 5: Weekly CAGR page clarity (frontend, `zerodha_frontend` branch)
 
