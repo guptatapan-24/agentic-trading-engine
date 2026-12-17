@@ -15,7 +15,8 @@ import pandas as pd
 from . import benchmark as B
 from . import metrics as M
 
-RISK_KEYS = ["calmar", "max_drawdown", "longest_underwater", "sharpe", "sortino", "volatility", "cvar_95_weekly"]
+#: the notebook's ratings: CAGR (vs risk-free), Calmar, Sharpe; plus its absolute return
+RISK_KEYS = ["cagr", "absolute_return", "calmar", "max_drawdown", "longest_underwater", "sharpe", "sortino", "volatility", "cvar_95_weekly"]
 #: Structures compared with another structure's peers (the notebook's PEER_TYPE_FALLBACK)
 PEER_STRUCTURE_FALLBACK = {"multi": "iron_condor"}
 

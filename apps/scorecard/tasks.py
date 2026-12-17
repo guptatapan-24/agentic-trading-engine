@@ -88,6 +88,22 @@ def passive_index_sync(force=False):
         return {"error": str(e)}
 
 
+@shared_task(name="apps.scorecard.tasks.benchmark_refresh", ignore_result=True, expires=1700)
+def benchmark_refresh(force=False):
+    """Daily refresh of the published peers, peer feeds and NIFTY TRI (Weekly CAGR page, section 8.6). From beat
+    (force=False) only once a day after 16:10 IST; the button forces a run."""
+    try:
+        from .peer_refresh import due, refresh
+        from .recorder import now_ist
+        now = now_ist()
+        if not force and not due(now):
+            return {"skipped": "not due"}
+        return refresh(now=now, trigger="manual" if force else "scheduled")
+    except Exception as e:
+        LOG.exception("scorecard benchmark refresh failed")
+        return {"error": str(e)}
+
+
 @shared_task(name="apps.scorecard.tasks.benchmark_sync", ignore_result=True)
 def benchmark_sync(force=True):
     """Fetch NIFTY 50 closes. From beat (force=False) only when the last completed session's close is not stored yet,

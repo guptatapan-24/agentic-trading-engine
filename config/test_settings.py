@@ -29,6 +29,9 @@ INTELLIGENCE_REVIEWS_ENABLED = False
 INTELLIGENCE_LLM_PROVIDER = "fake"
 # Tests must not depend on a developer .env: no remote feature database unless a test sets one.
 REMOTE_FEATURE_DB_URL = ""
+# Scorecard: no outbound requests to NSE or a webhook unless a test turns them on.
+SCORECARD_NSE_CLOSE_FALLBACK = False
+SCORECARD_BENCH_ALERT_WEBHOOK = ""
 QCH_BASE_URL = "https://qch.test/qch-ai"
 QCH_API_KEY = ""
 QCH_THINKING = ""
