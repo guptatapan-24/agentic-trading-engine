@@ -1,0 +1,71 @@
+# LOCAL TESTING ONLY: IBKR paper does everything (market data, option chains, orders, fills).
+# Production is unaffected: it builds from .env.example and never reads this file; it stays on Zerodha + FinFlock.
+#
+#   docker compose -f docker-compose.options.yml -f docker-compose.local-ibkr.yml up -d
+#
+# Guide: docs/agents/LOCAL_IBKR_TESTING.md
+services:
+  # Not started: with this override IBKR places the orders. `--profile zerodha` starts it again if wanted.
+  finflock-broker:
+    profiles: ["zerodha"]
+
+  paper-ibkr-gateway:
+    # The published IB Gateway image production uses for IBKR sessions. LOCAL_IBKR_GATEWAY_IMAGE=finflock-ib-gateway:local
+    # after `docker build -t finflock-ib-gateway:local gateway/IB_gateway` runs your own build instead.
+    image: ${LOCAL_IBKR_GATEWAY_IMAGE:-docker.io/000harish000/trading-engine-ib-gateway@sha256:bb3d83f6b5dbf5223d1693676b313c880f94ec1bf6af03de7c7b1c2a515db4e6}
+    environment:
+      # Watch the IB Gateway login at http://127.0.0.1:18082/novnc/ (set to "false" to save ~64 MB).
+      GATEWAY_REMOTE_DESKTOP_ENABLED: "${LOCAL_IBKR_REMOTE_DESKTOP:-true}"
+      # Paper accounts get DELAYED quotes (15 min). LIVE works only if your IBKR live account shares its market-data
+      # subscriptions with the paper account (Client Portal > Settings > Paper Trading Account).
+      IBKR_MARKET_DATA_TYPE: ${LOCAL_IBKR_MARKET_DATA_TYPE:-DELAYED}
+
+  backend:
+    # Built from this checkout (agents included): `up --build` rebuilds it.
+    build: {context: .}
+    # The frontend dev server (npm run dev) proxies /api/v1 to localhost:8000.
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      flink-jobmanager: {condition: service_healthy}
+      flink-taskmanager: {condition: service_started}
+      paper-ibkr-gateway: {condition: service_healthy}
+    environment:
+      # --- IBKR is the only broker -------------------------------------------------------------------------
+      MARKET_DATA_PRIMARY_PROVIDER: IBKR
+      OPTION_CHAIN_PROVIDER: IBKR
+      # Empty URL = the static Zerodha session is never created; only the IBKR paper session exists.
+      LOCAL_FINFLOCK_BROKER_URL: ""
+      KITE_API_KEY: ""
+      KITE_API_SECRET: ""
+      ZERODHA_LOGIN_SUCCESS_REDIRECT: ""
+      # IBKR refuses API orders on NSE (error 201), so local orders are US stocks by default.
+      # Set LOCAL_IBKR_CURRENCY=INR and LOCAL_IBKR_EXCHANGE=NSE only to look at NSE data (orders will be rejected).
+      DEFAULT_ACCOUNT_CURRENCY: ${LOCAL_IBKR_CURRENCY:-USD}
+      DEFAULT_INSTRUMENT_EXCHANGE: ${LOCAL_IBKR_EXCHANGE:-SMART}
+      ALLOW_LIVE_TRADING: "false"
+      # --- Nothing from the production platform ------------------------------------------------------------
+      PLATFORM_SERVICES_ENABLED: "false"
+      TIMESCALE_DB_URL: ""
+      NFO_INGEST_SCHEDULE_ENABLED: "false"
+      PUBLIC_BASE_URL: http://127.0.0.1:18000
+      CORS_ALLOWED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      CSRF_TRUSTED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      # --- Intelligence + agents ---------------------------------------------------------------------------
+      # fake = no model calls (playbooks and rules still act). qch = real reasoning; needs QCH_API_KEY in your shell.
+      INTELLIGENCE_LLM_PROVIDER: ${INTELLIGENCE_LLM_PROVIDER:-fake}
+      INTELLIGENCE_ENABLED: "true"
+      AGENTS_ENABLED: "true"
+      # Paper account, so agents act on their own by default. CRITICAL actions still wait for you.
+      AGENTS_DEFAULT_MODE: ${LOCAL_AGENTS_MODE:-AUTO}
+      AGENTS_MODES: "{}"
+      # Portfolio ids the Strategy agent may place its own orders on (comma separated). Leave empty at first.
+      AGENTS_TRADING_PORTFOLIO_IDS: ${LOCAL_AGENTS_PORTFOLIO_IDS:-}
+      AGENTS_MAX_ORDER_NOTIONAL: ${LOCAL_AGENTS_MAX_ORDER_NOTIONAL:-5000}
+      AGENTS_DAILY_BUDGET_USD: ${LOCAL_AGENTS_BUDGET_USD:-1}
+      # Lower thresholds so situations are easy to trigger on a $1M paper account (JSON; empty = defaults).
+      AGENTS_RISK_THRESHOLDS: ${LOCAL_AGENTS_RISK_THRESHOLDS:-}
+      AGENTS_EXECUTION_THRESHOLDS: ${LOCAL_AGENTS_EXECUTION_THRESHOLDS:-}
+      AGENTS_STRATEGY_THRESHOLDS: ${LOCAL_AGENTS_STRATEGY_THRESHOLDS:-}

@@ -2,7 +2,7 @@
 
 Agents act on **PAPER only**. Every action goes through the engine's own endpoints, so the engine's risk checks,
 idempotency and kill switches still apply. The intelligence layer stays advisory; agents read its data.
-Reference: [AGENTS.md](AGENTS.md).
+Reference: [AGENTS.md](AGENTS.md). Local test stack on IBKR paper: [LOCAL_IBKR_TESTING.md](LOCAL_IBKR_TESTING.md).
 
 ## 1. Is it healthy?
 

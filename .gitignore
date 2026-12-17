@@ -50,3 +50,6 @@ CLAUDE_*.md
 # Zerodha: local secrets file and any saved Kite session (never commit)
 zerodha.env
 *.kite_session*
+
+# Local IBKR test stack secrets (docker-compose.local-ibkr.yml)
+local-ibkr.env

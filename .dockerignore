@@ -12,3 +12,4 @@ gateway/
 .env.*
 !.env.example
 
+local-ibkr.env

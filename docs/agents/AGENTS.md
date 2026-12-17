@@ -5,7 +5,8 @@ intelligence model, and act through the engine's own controls. **Paper only.** E
 portfolio or a LIVE strategy instance in code, whatever the model says.
 
 See also: [RUNBOOK.md](RUNBOOK.md) (operations), [PROGRESS.md](PROGRESS.md) (session reports),
-[CHANGELOG.md](CHANGELOG.md) (files changed).
+[CHANGELOG.md](CHANGELOG.md) (files changed), [LOCAL_IBKR_TESTING.md](LOCAL_IBKR_TESTING.md) (local test with
+IBKR paper).
 
 ## What changed compared with the advisory agents
 

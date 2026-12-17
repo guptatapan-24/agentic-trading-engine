@@ -63,6 +63,8 @@ PROPOSE (a person approves) or AUTO. They run in the supervisord program
 `celery-agents` (queue `agents`), which is not a readiness role. API:
 `/api/v1/agents/`; settings: `AGENTS_*` in `.env.example`. See
 `docs/agents/AGENTS.md`, `docs/agents/RUNBOOK.md` and `docs/agents/PROGRESS.md`.
+To test them locally with an IBKR paper account doing all broker work, see
+`docs/agents/LOCAL_IBKR_TESTING.md`.
 
 ## External services and safety
 
