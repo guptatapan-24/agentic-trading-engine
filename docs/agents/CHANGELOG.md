@@ -1,12 +1,5 @@
 # Trading agents: changelog
 
-## 2026-12-17: local test stack on IBKR paper
-
-Added `docker-compose.local-ibkr.yml` (override for `docker-compose.options.yml`), `local-ibkr.env.example` and
-`docs/agents/LOCAL_IBKR_TESTING.md`. Locally, IBKR paper provides market data, option chains, orders and fills;
-FinFlock Broker is not started. `local-ibkr.env` added to `.gitignore` and `.dockerignore`. Production files
-(`.env.example`, `docker-compose.options.yml`, code) unchanged.
-
 ## 2026-12-16: agents layer (branches `agents_backend`, `agents_frontend`)
 
 ### Added (backend, `apps/agents/`)

@@ -11,7 +11,6 @@ Design and reference: [AGENTS.md](AGENTS.md). Operations: [RUNBOOK.md](RUNBOOK.m
 | 4 Message bus between agents | **Done** | Session 1 |
 | 5 API + Agents page (frontend) | **Done** | Session 1 |
 | 6 Run against the real QCH model | **Not done** | QCH host not reachable from the build machine; check on the deployment (RUNBOOK section 7) |
-| 6b Local test stack on IBKR paper | **Done, not run** | `LOCAL_IBKR_TESTING.md`; the Compose config renders, the stack was not started here (no IBKR credentials) |
 | 7 Live deployment check (PROPOSE for one day, then AUTO one agent at a time) | **Not done** | RUNBOOK section 2 |
 | 8 LIVE trading | **Not planned** | Paper only, enforced in code |
 
