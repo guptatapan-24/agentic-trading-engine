@@ -33,7 +33,8 @@ DEFAULT_SETTINGS = {
                       "max_files_per_run": 40, "request_delay_s": 1.0, "rules": DEFAULT_RULES},
     # Daily refresh of the published peers, NIFTY TRI and peer feeds (section 8.6): once a day after `after` (IST, the
     # notebook's 16:10), `delay_s` between pages; a fetched row is stale after `stale_days` without a good read.
-    "peer_refresh": {"enabled": True, "after": "16:10", "delay_s": 2.0, "stale_days": 3, "tri_fetch": True,
+    # `tri_fetch` is off until its live answer from niftyindices.com has been checked once (the TRI file import stays).
+    "peer_refresh": {"enabled": True, "after": "16:10", "delay_s": 2.0, "stale_days": 3, "tri_fetch": False,
                      "quantsapp_discover": True},
 }
 
