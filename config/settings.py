@@ -842,7 +842,14 @@ if SCORECARD_ENABLED:
                                      "kwargs": {"force": False}},
         # Passive NIFTY weekly indices (section 8): NSE bhavcopy files, outside market hours, a capped number per run.
         "scorecard-passive-index-sync": {"task": "apps.scorecard.tasks.passive_index_sync", "schedule": 1800.0},
+        # Published peers, peer feeds and NIFTY TRI (section 8.6): checked every 30 minutes, runs once a day after 16:10 IST.
+        "scorecard-benchmark-refresh": {"task": "apps.scorecard.tasks.benchmark_refresh", "schedule": 1800.0,
+                                        "kwargs": {"force": False}},
     })
+# Slack / Teams incoming webhook for peer sources that could not be refreshed (optional).
+SCORECARD_BENCH_ALERT_WEBHOOK = os.getenv("FINFLOCK_BENCH_ALERT_WEBHOOK", "")
+# NSE's daily index file fills NIFTY 50 closes no broker session gave (the last 10 days).
+SCORECARD_NSE_CLOSE_FALLBACK = os.getenv("SCORECARD_NSE_CLOSE_FALLBACK", "true").lower() == "true"
 
 
 # ---------------------------------------------------------------------------

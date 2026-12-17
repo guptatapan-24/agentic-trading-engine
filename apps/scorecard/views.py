@@ -351,6 +351,7 @@ def benchmark_summary(request):
     from .calendar_service import Calendar
     from .instances import all_instances, get_settings
     from .passive import indices_summary
+    from .peer_refresh import last_refresh
     as_of = _as_of(request)
     mode = (request.GET.get("mode") or "PAPER").upper()
     results = _latest_results(as_of, mode) if as_of else {}
@@ -374,7 +375,7 @@ def benchmark_summary(request):
                         "risk_free": (st.get("risk_free") or {}),
                         "thresholds": {k: st[k] for k in ("min_days_cagr", "min_days_any", "min_returns")},
                         "benchmarks": indices_summary((st.get("risk_free") or {}).get("INR"), ctx["indices"]),
-                        "peers": ctx["peers"]}))
+                        "peers": ctx["peers"], "peer_refresh": last_refresh(), "context": CONTEXT}))
 
 
 def benchmark_instance(request, key):
@@ -426,6 +427,60 @@ def benchmark_peers(request):
         except (TypeError, ValueError) as e:
             return 400, None, {"code": "INVALID_PEER", "message": str(e), "details": {}}
     return _idempotent(request, "sc-peer", body, handle)
+
+
+#: the notebook's context line for the page (SEBI study of individual equity-derivatives traders, Aug 2026)
+CONTEXT = {"sebi_fy26_individual_fo_loss_share": 0.877,
+           "note": "SEBI FY26 study: 87.7% of individual equity-derivatives traders made net losses (90.9% in FY25).",
+           "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/aug-2026/1787233601328.pdf"}
+
+
+def benchmark_peers_refresh(request):
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request) or {}
+
+    def handle():
+        from .tasks import benchmark_refresh as task
+        res = task.apply_async(kwargs={"force": True}, retry=False)
+        return 202, {"queued": True, "task_id": str(res.id)}, None
+    return _idempotent(request, "sc-peer-refresh", body, handle)
+
+
+def benchmark_peers_history(request):
+    invalid = method_guard(request, "GET")
+    if invalid:
+        return invalid
+    from .models import ScPeerHistory
+    qs = ScPeerHistory.objects.order_by("-checked", "-id")
+    pid = request.GET.get("peer_id")
+    if pid:
+        qs = qs.filter(peer_id=pid)
+    return response(_j({"history": list(qs.values("peer_id", "checked", "field", "value", "source")[:2000])}))
+
+
+def benchmark_peers_series(request):
+    from .peer_refresh import import_series, series_rows
+    if request.method == "GET":
+        pid = request.GET.get("peer_id") or ""
+        return response(_j({"peer_id": pid, "series": series_rows(pid)}))
+    invalid = method_guard(request, "POST")
+    if invalid:
+        return invalid
+    body = _body(request)
+    if body is None or not isinstance(body.get("csv"), str) or not body.get("peer_id"):
+        return _err(400, "INVALID_JSON", "Body must be {\"peer_id\": ..., \"csv\": \"date,nav|ret ...\"}")
+    actor = _actor(request)
+
+    def handle():
+        try:
+            return 200, import_series(str(body["peer_id"]), body["csv"], source=f"file import by {actor}"), None
+        except ValueError as e:
+            return 400, None, {"code": "INVALID_SERIES", "message": str(e), "details": {}}
+    import hashlib
+    return _idempotent(request, "sc-peer-series", {"peer_id": body["peer_id"],
+                                                   "csv_sha256": hashlib.sha256(body["csv"].encode()).hexdigest()}, handle)
 
 
 def benchmark_tri(request):

@@ -31,7 +31,16 @@ DEFAULT_SETTINGS = {
     "passive_index": {"underlying": "NIFTY", "start": "2025-09-02", "strike_step": 50, "capital_per_lot": 100000,
                       "unhedged_capital_per_lot": 250000, "slippage_bps": 40, "keep_expiries": 2, "strike_band": 0.08,
                       "max_files_per_run": 40, "request_delay_s": 1.0, "rules": DEFAULT_RULES},
+    # Daily refresh of the published peers, NIFTY TRI and peer feeds (section 8.6): once a day after `after` (IST, the
+    # notebook's 16:10), `delay_s` between pages; a fetched row is stale after `stale_days` without a good read.
+    # `tri_fetch` is off until its live answer from niftyindices.com has been checked once (the TRI file import stays).
+    "peer_refresh": {"enabled": True, "after": "16:10", "delay_s": 2.0, "stale_days": 3, "tri_fetch": False,
+                     "quantsapp_discover": True},
 }
+
+
+def refresh_settings() -> dict:
+    return {**DEFAULT_SETTINGS["peer_refresh"], **(get_settings().get("peer_refresh") or {})}
 
 
 @dataclass

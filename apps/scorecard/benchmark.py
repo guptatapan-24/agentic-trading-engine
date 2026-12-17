@@ -29,6 +29,40 @@ WHAT_IF_CAPITALS = [100000, 250000, 500000, 1000000, 2500000]
 PLAUSIBLE_MIN_CLOSE = 1000.0
 #: closes in the last 365 days below which a sync asks for a full year again (NSE has about 248 sessions a year)
 FULL_YEAR_CLOSES = 200
+#: NSE's daily index file (the notebook's top-up): fills a close no broker session gave, for the last few sessions
+NSE_CLOSE_URL = "https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:%d%m%Y}.csv"
+NSE_USER_AGENT = "FinflockScorecard/1.0 (NIFTY 50 daily close; one file a day)"
+NSE_TOPUP_DAYS = 10
+
+
+def _nse_get(url, headers=None, timeout=None):
+    import requests
+    return requests.get(url, headers=headers, timeout=timeout)
+
+
+def _nse_topup(cal: Calendar, today: date, include_today: bool, have: set) -> dict:
+    """{date: close} from NSE's ind_close_all file for the trading days of the last NSE_TOPUP_DAYS days that have no
+    stored close. Off with settings.SCORECARD_NSE_CLOSE_FALLBACK = False. Never raises."""
+    from django.conf import settings
+    from .core.peer_scrape import parse_ind_close_all
+    from .models import ScBenchmarkClose
+    if not getattr(settings, "SCORECARD_NSE_CLOSE_FALLBACK", True):
+        return {}
+    days = cal.trading_days(today - timedelta(days=NSE_TOPUP_DAYS), today if include_today else today - timedelta(days=1))
+    stored = set(ScBenchmarkClose.objects.filter(symbol=SYMBOL, date__in=days).values_list("date", flat=True)) | set(have)
+    out = {}
+    for d in [d for d in days if d not in stored]:
+        try:
+            r = _nse_get(NSE_CLOSE_URL.format(d=d), headers={"User-Agent": NSE_USER_AGENT}, timeout=30)
+            if r.status_code != 200 or not r.text.strip():
+                continue
+            v = parse_ind_close_all(r.text)
+        except Exception as e:
+            LOG.warning("scorecard: NSE index file for %s not read: %s", d, e)
+            continue
+        if v is not None and v >= PLAUSIBLE_MIN_CLOSE:
+            out[d] = v
+    return out
 
 
 # ------------------------------------------------------------------------------------------- NIFTY closes
@@ -175,6 +209,13 @@ def _sync(now, sessions) -> dict:
         if after_close and not got_today:
             # The Zerodha gateway publishes a daily candle only once its UTC day has ended (05:30 IST next morning).
             errors.append(f"{broker} session: no close for {today} yet")
+    nse = _nse_topup(cal, today, after_close, set(stored))
+    for d, c in sorted(nse.items()):
+        ScBenchmarkClose.objects.update_or_create(symbol=SYMBOL, date=d, defaults={"close": c, "source": "NSE ind_close_all"})
+        stored[d] = "NSE ind_close_all"
+    if nse:
+        LOG.info("scorecard: %s NIFTY 50 closes from NSE's daily index file (%s)", len(nse), ", ".join(str(d) for d in sorted(nse)))
+    got_today = today in stored
     if stored:
         days = sorted(stored)
         out = {"stored": len(days), "source": " + ".join(dict.fromkeys(stored[d] for d in days)),

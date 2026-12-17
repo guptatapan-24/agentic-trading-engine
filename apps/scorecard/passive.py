@@ -209,7 +209,7 @@ def indices_summary(rf_annual, indices: dict = None) -> dict:
     chain = {"first": agg["first"], "last": agg["last"], "days_ok": agg["n"],
              "days_missing": days.filter(status="MISSING").count(), "days_not_yet": days.filter(status="NOT_YET").count(),
              "last_fetched": days.aggregate(m=Max("fetched_at"))["m"], "source": "NSE F&O bhavcopy (UDiFF)"}
-    return {"indices": rows, "chain": chain, "settings": cfg,
+    return {"indices": rows, "chain": chain, "settings": cfg, "market": market_rows(rf_annual),
             "costs": "Zerodha charges calculator (dated STT) per order, plus slippage on premium; exercise STT on long ITM legs"}
 
 
@@ -248,7 +248,6 @@ def _tri_columns(header: list) -> tuple:
 def import_tri(text: str, actor: str) -> dict:
     """NIFTY 50 TRI closes from a niftyindices.com export. A value at or below the price index close of the same day
     (or below a plausible level) is refused: that is the price series, not the TRI."""
-    from .models import ScBenchmarkClose
     rows = [r for r in csv.reader(io.StringIO(str(text or "").strip())) if any(c.strip() for c in r)]
     if len(rows) < 2:
         raise ValueError("The file has no data rows")
@@ -262,6 +261,16 @@ def import_tri(text: str, actor: str) -> dict:
             rejected.append({"line": n, "reason": str(e)[:120]})
             continue
         parsed.append((n, d, v))
+    out = store_tri(parsed, f"niftyindices.com export (file import by {actor})")
+    out["rejected"] = rejected + out["rejected"]
+    return out
+
+
+def store_tri(parsed: list, source: str) -> dict:
+    """Store [(line or label, date, value)] as NIFTY 50 TRI closes, refusing a value below a plausible level or not
+    above the price index close of the same day (that is the price series). Shared by the file import and the fetch."""
+    from .models import ScBenchmarkClose
+    rejected = []
     price = dict(ScBenchmarkClose.objects.filter(symbol=PRICE_SYMBOL, date__in=[d for _n, d, _v in parsed])
                  .values_list("date", "close"))
     good = []
@@ -273,7 +282,7 @@ def import_tri(text: str, actor: str) -> dict:
                                                   "this looks like the price series, not the TRI"})
         else:
             good.append((d, v))
-    source = f"niftyindices.com export (file import by {actor})"[:80]
+    source = source[:80]
     for d, v in good:
         ScBenchmarkClose.objects.update_or_create(symbol=TRI_SYMBOL, date=d, defaults={"close": v, "source": source})
     return {"stored": len(good), "rejected": rejected,
@@ -283,3 +292,24 @@ def import_tri(text: str, actor: str) -> dict:
 def tri_closes() -> pd.Series:
     from .models import ScBenchmarkClose
     return pd.Series(dict(ScBenchmarkClose.objects.filter(symbol=TRI_SYMBOL).values_list("date", "close")), dtype=float)
+
+
+MARKET = [(PRICE_SYMBOL, "NIFTY 50 (price)", "Exchange index; the headline NIFTY figures and alpha use it"),
+          (TRI_SYMBOL, "NIFTY 50 TRI", "Total return (dividends reinvested); shown beside the price figures")]
+
+
+def market_rows(rf_annual) -> list:
+    """NIFTY 50 price and TRI over their whole stored history with the passive indices' formulas and CAGR status (the
+    notebook's market-index benchmark rows)."""
+    from .instances import get_settings
+    from .models import ScBenchmarkClose
+    st = get_settings()
+    th = {k: st[k] for k in ("min_days_cagr", "min_days_any")}
+    out = []
+    for sym, label, note in MARKET:
+        eq = pd.Series(dict(ScBenchmarkClose.objects.filter(symbol=sym).order_by("date").values_list("date", "close")),
+                       dtype=float)
+        out.append({"key": sym, "label": label, "kind": "market index", "note": note, "closes": len(eq),
+                    **PI.index_metrics(eq.sort_index() if len(eq) else None, rf_annual, th)})
+    return out
+

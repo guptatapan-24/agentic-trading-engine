@@ -1,9 +1,11 @@
 """Published peer figures for the Weekly CAGR page (docs/scorecard/WEEKLY_CAGR_ALPHA.md section 8.4).
 
-Staff enter and re-check them (POST benchmark/peers/); the server never fetches a third-party page. The seed is the
-benchmark notebook's registry as of 16 Dec 2026, stored as reported and not re-checked by the server: every row
-carries its source, as-of date and the day it was last checked, and is flagged STALE once `review_days` have passed.
-Rows are never deleted by code; staff disable a row instead, so a re-seed cannot bring back what they removed.
+Rows with fetch = "scrape" are re-read from their source page once a day (peer_refresh.py, section 8.6); feeds
+(csv_url / json_url) bring a peer's own series; staff can enter or correct any row (POST benchmark/peers/). The seed is
+the benchmark notebook's registry as of 16 Dec 2026. Every row carries its source, as-of date and the day it was last
+read; a manual row is STALE once `review_days` have passed, a fetched one when its last read failed or is older than
+`peer_refresh.stale_days` (3). Every value read or entered is kept in sc_peer_history. Rows are never deleted by code;
+staff disable a row instead, so a re-seed cannot bring back what they removed.
 """
 from __future__ import annotations
 
@@ -15,10 +17,11 @@ SEED_NOTE = "Entered from the benchmark notebook (16 Dec 2026), as reported; not
 _TR = dict(provider="ThetaRules", kind="published NIFTY strategy backtest", underlying="NIFTY", data_kind="backtest",
            verification="third_party_backtest", review_days=30,
            source="thetarules.com/in, NIFTY backtest table ('a year' return since 2020, after charges, daily closes, default settings)",
-           source_url="https://thetarules.com/in/", as_of=SEED_CHECKED, period_start=date(2020, 1, 1),
+           source_url="https://thetarules.com/in/", fetch="scrape", as_of=SEED_CHECKED, period_start=date(2020, 1, 1),
            capital_basis="not stated on the India page", net_of_costs="charges yes")
 _QS = dict(provider="Quantsapp", kind="published NIFTY weekly backtest (strategy library)", underlying="NIFTY",
            data_kind="backtest", verification="third_party_backtest", review_days=365, source="Quantsapp backtesting library",
+           fetch="scrape",
            as_of=SEED_CHECKED, period_start=date(2025, 10, 1), period_end=date(2026, 9, 30), lots=1, holding="Positional",
            expiry_cycle="weekly", capital_basis="1 lot per leg; margin not given",
            net_of_costs="after-cost figure = Rs 20 an order + bid-ask slippage; statutory charges excluded")
@@ -56,7 +59,7 @@ SEED = [
          source="Quantsapp backtesting library (listing value)", pnl_inr=-19200, notes="Listing headline, before costs."),
     dict(peer_id="crisil_aif_cat3", provider="CRISIL", name="CRISIL AIF Index - Cat III (INR), 10-year",
          kind="AIF industry index (asset-weighted)", structure="aggregate", underlying="Category III AIFs (all strategies)",
-         data_kind="aggregate", verification="index_provider", review_days=200,
+         data_kind="aggregate", verification="index_provider", review_days=200, fetch="scrape",
          source="CRISIL AIF benchmarks (values as on 30 Sep 2025)",
          source_url="https://intelligence.crisil.com/en/homepage/what-we-do/research/investment-research-product/investment-products-pms-aif-and-insurance/alternate-investment-funds-benchmarks.html",
          as_of=date(2025, 9, 30), period_start=date(2015, 9, 30), period_end=date(2025, 9, 30), cagr=0.127,
@@ -73,14 +76,18 @@ SEED = [
          source_url="https://careparrva.com", notes="Live, verified numbers: the only kind that should outrank everything else."),
 ]
 
-DATE_FIELDS = {"as_of", "checked_on", "period_start", "period_end"}
+DATE_FIELDS = {"as_of", "checked_on", "period_start", "period_end", "last_changed"}
 FLOAT_FIELDS = {"cagr", "max_dd", "sharpe", "calmar", "alpha_annual", "beta", "pnl_inr", "pnl_inr_after_costs", "max_dd_inr",
                 "win_rate", "profit_factor", "lots", "ytd_return", "worst_year"}
 INT_FIELDS = {"trades", "ytd_year", "review_days"}
 TEXT_FIELDS = {"provider", "name", "kind", "structure", "underlying", "data_kind", "verification", "source", "source_url",
-               "holding", "expiry_cycle", "capital_basis", "net_of_costs", "notes"}
-EDITABLE = DATE_FIELDS | FLOAT_FIELDS | INT_FIELDS | TEXT_FIELDS | {"enabled"}
+               "holding", "expiry_cycle", "capital_basis", "net_of_costs", "notes", "fetch", "fetch_url"}
+EDITABLE = (DATE_FIELDS - {"last_changed"}) | FLOAT_FIELDS | INT_FIELDS | TEXT_FIELDS | {"enabled"}
 DATA_KINDS = {"live", "paper", "backtest", "aggregate", "index"}
+FETCH_KINDS = {"manual", "scrape", "csv_url", "json_url"}
+#: figures the notebook keeps a daily history of (peer_history.csv)
+HISTORY_FIELDS = ["cagr", "max_dd", "sharpe", "calmar", "alpha_annual", "beta", "pnl_inr", "pnl_inr_after_costs",
+                  "max_dd_inr", "trades", "win_rate", "profit_factor", "ytd_return", "worst_year"]
 #: the notebook's sanity ranges (`_plausible`): a value outside is refused, never stored
 RANGES = {"cagr": (-0.9, 3.0), "max_dd": (-1.0, 0.0), "ytd_return": (-0.95, 5.0), "worst_year": (-1.0, 5.0),
           "win_rate": (0.0, 1.0), "profit_factor": (0.0, 50.0), "pnl_inr": (-5e6, 5e6), "pnl_inr_after_costs": (-5e6, 5e6),
@@ -108,20 +115,76 @@ def as_dict(p) -> dict:
     return out
 
 
-def is_stale(p: dict, today: date) -> bool:
-    """Not re-checked within its review interval (or never checked)."""
+def stale_days() -> int:
+    from .instances import refresh_settings
+    return int(refresh_settings()["stale_days"])
+
+
+def is_stale(p: dict, today: date, fetched_stale_days: int = None) -> bool:
+    """A fetched row: its last read failed, or it was not read for `stale_days`. A manual row: not re-checked within its
+    review interval. Never checked: stale."""
+    if str(p.get("scrape_status") or "").startswith("failed"):
+        return True
     if not p.get("checked_on"):
         return True
-    return (today - date.fromisoformat(str(p["checked_on"])[:10])).days > int(p.get("review_days") or 30)
+    age = (today - date.fromisoformat(str(p["checked_on"])[:10])).days
+    if (p.get("fetch") or "manual") != "manual":
+        return age > (fetched_stale_days if fetched_stale_days is not None else stale_days())
+    return age > int(p.get("review_days") or 30)
 
 
-def peer_rows(today: date, enabled_only: bool = False) -> list:
+def _days(p) -> int:
+    try:
+        return (date.fromisoformat(str(p["period_end"])[:10]) - date.fromisoformat(str(p["period_start"])[:10])).days + 1
+    except (TypeError, ValueError, KeyError):
+        return 365
+
+
+def derived(p: dict) -> dict:
+    """The notebook's per-peer figures: Calmar from CAGR and drawdown when not reported, and rupee P&L (Quantsapp) on a
+    per-lot, per-year basis (after costs when given)."""
+    out = {"calmar_calc": p.get("calmar"), "pnl_inr_per_lot_year": None, "pnl_basis": None}
+    if out["calmar_calc"] is None and p.get("cagr") is not None and p.get("max_dd"):
+        out["calmar_calc"] = float(p["cagr"]) / abs(float(p["max_dd"]))
+    if p.get("pnl_inr") is not None or p.get("pnl_inr_after_costs") is not None:
+        after = p.get("pnl_inr_after_costs") is not None
+        v = float(p["pnl_inr_after_costs"] if after else p["pnl_inr"])
+        out["pnl_inr_per_lot_year"] = v * 365 / _days(p) / float(p.get("lots") or 1)
+        out["pnl_basis"] = "after costs" if after else "before costs"
+    return out
+
+
+def peer_rows(today: date, enabled_only: bool = False, series: dict = None) -> list:
+    """Every peer with `stale`, the derived figures and, for a peer with its own series, the figures recomputed from it
+    (they then replace the reported CAGR, drawdown, Calmar, Sharpe, alpha and beta, as in the notebook)."""
     from .models import ScPeer
     ensure_seed()
     qs = ScPeer.objects.order_by("provider", "peer_id")
     if enabled_only:
         qs = qs.filter(enabled=True)
-    return [{**d, "stale": is_stale(d, today)} for d in (as_dict(p) for p in qs)]
+    sd = stale_days()
+    if series is None:
+        from .peer_refresh import series_metrics_all
+        series = series_metrics_all()
+    rows = []
+    for d in (as_dict(p) for p in qs):
+        d = {**d, "stale": is_stale(d, today, sd), "metrics_source": "as reported"}
+        m = series.get(d["peer_id"])
+        if m:
+            d.update({k: m[k] for k in ("cagr", "max_dd", "calmar", "sharpe", "alpha_annual", "beta")},
+                     series_start=m["start"], series_end=m["end"], series_points=m["points"],
+                     series_periods=m["periods"], series_status=m["status"], metrics_source="recomputed from series")
+        d.update(derived(d))
+        rows.append(d)
+    return rows
+
+
+def record_history(peer_id: str, values: dict, source: str, on: date) -> int:
+    from .models import ScPeerHistory
+    rows = [ScPeerHistory(peer_id=peer_id, checked=on, field=k, value=float(v), source=source)
+            for k, v in values.items() if k in HISTORY_FIELDS and v is not None]
+    ScPeerHistory.objects.bulk_create(rows)
+    return len(rows)
 
 
 def _clean(field, v):
@@ -143,6 +206,10 @@ def _clean(field, v):
         v = str(v).strip()
         if field == "data_kind" and v not in DATA_KINDS:
             raise ValueError(f"data_kind must be one of {', '.join(sorted(DATA_KINDS))}")
+        if field == "fetch" and v not in FETCH_KINDS:
+            raise ValueError(f"fetch must be one of {', '.join(sorted(FETCH_KINDS))}")
+        if field == "fetch_url" and v and not v.startswith("https://"):
+            raise ValueError("fetch_url must be an https:// address")
         return v
     lo, hi = RANGES.get(field, (None, None))
     if lo is not None and not lo <= v <= hi:
@@ -171,4 +238,6 @@ def update_peer(data: dict, actor: str) -> dict:
         setattr(p, k, v)
     p.updated_by = actor
     p.save()
+    from .recorder import now_ist
+    record_history(pid, {k: v for k, v in values.items() if k in HISTORY_FIELDS}, "staff", now_ist().date())
     return as_dict(p)

@@ -293,7 +293,8 @@ class ScPassiveIndexTrade(models.Model):
 
 
 class ScPeer(models.Model):
-    """A published peer figure (backtest, fund index or live provider) as staff entered it. Never fetched by the server."""
+    """A published peer figure (backtest, fund index or live provider): read from its source page once a day
+    (fetch = scrape), from a series feed (csv_url / json_url) or entered by staff (manual)."""
     peer_id = models.CharField(max_length=80, unique=True)
     enabled = models.BooleanField(default=True)
     provider = models.CharField(max_length=80)
@@ -331,8 +332,56 @@ class ScPeer(models.Model):
     capital_basis = models.CharField(max_length=300, blank=True)
     net_of_costs = models.CharField(max_length=200, blank=True)
     notes = models.TextField(blank=True)
+    # Daily refresh (section 8.6): manual / scrape (the source page) / csv_url / json_url (a series feed at fetch_url)
+    fetch = models.CharField(max_length=12, default="manual")
+    fetch_url = models.CharField(max_length=400, blank=True)
+    yearly_returns = models.JSONField(null=True, blank=True)       # ThetaRules: {"2020": 0.148, ..., "2026 YTD": -0.016}
+    last_changed = models.DateField(null=True, blank=True)
+    scrape_status = models.CharField(max_length=200, blank=True)   # ok / partial / failed: <reason>
     updated_by = models.CharField(max_length=120, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = "sc_peers"
+
+
+class ScPeerHistory(models.Model):
+    """Every peer figure read or entered, by day (the notebook's peer_history.csv)."""
+    peer_id = models.CharField(max_length=80, db_index=True)
+    checked = models.DateField()
+    field = models.CharField(max_length=40)
+    value = models.FloatField()
+    source = models.CharField(max_length=20)                       # scrape / staff / feed
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "sc_peer_history"
+        indexes = [models.Index(fields=["peer_id", "checked"])]
+
+
+class ScPeerSeries(models.Model):
+    """A peer's own NAV or return series (weekly or daily); its CAGR, drawdown, Calmar, Sharpe, alpha and beta are then
+    recomputed with the Scorecard formulas instead of the reported figures."""
+    peer_id = models.CharField(max_length=80)
+    date = models.DateField()
+    nav = models.FloatField(null=True, blank=True)
+    ret = models.FloatField(null=True, blank=True)
+    source = models.CharField(max_length=80, blank=True)
+
+    class Meta:
+        db_table = "sc_peer_series"
+        unique_together = [("peer_id", "date")]
+
+
+class ScBenchmarkRefresh(models.Model):
+    """One daily refresh of the published peers, NIFTY TRI and peer feeds (shown on the Weekly CAGR page)."""
+    trigger = models.CharField(max_length=20)
+    day = models.DateField(null=True, blank=True)                   # IST date the refresh is for (once a day)
+    status = models.CharField(max_length=10, default="RUNNING")     # RUNNING / OK / PARTIAL / FAILED
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    summary = models.JSONField(default=dict)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "sc_benchmark_refreshes"

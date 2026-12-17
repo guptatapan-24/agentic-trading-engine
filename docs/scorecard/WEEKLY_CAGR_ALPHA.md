@@ -160,22 +160,26 @@ before this change have no per-leg marks; the page says so and still shows the t
    Historical Data → "Total returns Index Values", Equity → Broad Market Indices → NIFTY 50, at most one year a request,
    then "csv format". The file (columns IndexName, Date, Total Returns Index, Net Total Return Index) is read as it is:
    the Total Returns column is stored, the Net one ignored.
-6. Peers (section 8.4): re-check each source within its review interval and update it (`POST benchmark/peers/`);
-   a stale row is flagged on the page.
+6. Peers (section 8.4): ThetaRules, Quantsapp and CRISIL are re-read every day after 16:10 IST (section 8.6; the
+   "Refresh peers now" button runs it at once). A row whose read failed, or that was not read for 3 days, is flagged
+   STALE. Rows entered by hand (fetch `manual`) are re-checked by staff within their review interval
+   (`POST benchmark/peers/`). Set `FINFLOCK_BENCH_ALERT_WEBHOOK` to be told when a source fails.
 
 ## 8. Benchmarks beyond NIFTY (from the benchmark notebook)
 
 Source: `Finflock_Weekly_CAGR_Benchmarks.ipynb` (16 Dec 2026). Decision (16 Dec 2026): the rules in sections 2 to 4
 stay as they are (alpha = daily alpha × 252, the price index is the headline NIFTY, weekly CAGR over the real days,
 risk-free from the starting point, carried-forward days out of the regression). The notebook's measures are added
-next to them, under new keys; no existing field changes (tested). Its other formulas are not used: it compounds the
+next to them, under new keys; no existing field changes (tested). Decision (17 Dec 2026): everything else in the
+notebook is in the backend and on the page too (sections 8.6 to 8.9), including the daily refresh of the published
+figures from their source pages; the three formulas below stay the Scorecard's. Its other formulas are not used: it compounds the
 daily alpha, measures since-inception NIFTY on the TRI, annualises every week over 7 days, charges 7/365 of the
 risk-free rate a week and counts no carried-forward days.
 
 ### 8.1 Risk (`report.risk`)
 
-The Scorecard's own stored measures for the strategy, with their status and rating, unchanged: Calmar, maximum
-drawdown, longest time under water, Sharpe, Sortino, volatility, weekly CVaR 95%. Added from the complete weekly rows
+The Scorecard's own stored measures for the strategy, with their status and rating, unchanged: CAGR (rated against
+the risk-free rate, the notebook's `rating_cagr`), absolute return, Calmar, maximum drawdown, longest time under water, Sharpe, Sortino, volatility, weekly CVaR 95%. Added from the complete weekly rows
 (`window` = "Week", both returns present): **up capture** = mean strategy return ÷ mean NIFTY return over weeks NIFTY
 rose, **down capture** the same over weeks it fell, **winning weeks** = share of weeks with a positive return. Status:
 `min_weeks_tail` (40) weeks "OK", 20 "Low data", fewer "Insufficient data".
@@ -184,7 +188,10 @@ rose, **down capture** the same over weeks it fell, **winning weeks** = share of
 
 The total-return index (dividends reinvested), stored in `sc_benchmark_closes` as `NIFTY50_TRI`. It comes from the
 niftyindices.com historical-data export, imported by staff (`POST benchmark/tri/` with `{"csv": ...}`, or
-`manage.py scorecard import-tri --file`); the server does not fetch it. A value at or below the price index close of
+`manage.py scorecard import-tri --file`), or fetched by the daily refresh (section 8.6) from the same site's
+historical-data service for the days after the last stored one. The fetch ships switched off (`peer_refresh.tri_fetch`
+false): its live answer has not been checked yet; staff turn it on in the settings after one good run of
+`fetch_tri`. Both go through the same checks. A value at or below the price index close of
 the same day is refused (it is the price series), as is one below 1,000. Shown beside the price figures over the same
 dates, with the same start rule (last close on or before the start, at most 7 days old): `nifty_tri_return`,
 `nifty_tri_cagr`, `cagr_difference_tri`. The headline NIFTY figures and alpha stay on the price index.
@@ -229,12 +236,14 @@ second apart, with the user agent `FinflockScorecard/1.0 (...)`. The indices are
 ### 8.4 Peers (`report.vs_peers`, `peers`)
 
 Published figures in `sc_peers`, one row per source and structure, each with provider, data kind (live / paper /
-backtest / aggregate / index), verification, source and URL, as-of date, `checked_on` and `review_days`. **Staff
-enter and re-check them** (`POST benchmark/peers/`); the server never reads a third-party page. Values outside the
-notebook's ranges are refused (fractions: 0.85, not 85; a drawdown is never positive). A row not re-checked within its
-review interval is `stale`. Rows are disabled, never deleted.
+backtest / aggregate / index), verification, source and URL, as-of date, `checked_on`, `review_days` and `fetch`
+(`scrape`: read from its source page every day, section 8.6; `csv_url` / `json_url`: a series feed, section 8.7;
+`manual`: staff only). Staff can enter or correct any row (`POST benchmark/peers/`). Values outside the notebook's
+ranges are refused (fractions: 0.85, not 85; a drawdown is never positive). A fetched row is `stale` when its last
+read failed or is older than 3 days (`peer_refresh.stale_days`); a manual row when not re-checked within its review
+interval. Rows are disabled, never deleted.
 
-Seed (16 Dec 2026, from the notebook, as reported and not re-checked by the server): ThetaRules NIFTY backtests per
+Seed (16 Dec 2026, from the notebook; the daily refresh then replaces the figures with the source pages'): ThetaRules NIFTY backtests per
 structure (iron condor +10.8% a year, max drawdown −14.4%, and five more), four Quantsapp NIFTY weekly iron condor
 backtests (rupee P&L for one lot, Oct 2025 to Sep 2026), CRISIL AIF Cat III 10-year 12.7% (30 Sep 2025), and two
 disabled templates (Nifty AIF benchmark, PaRRVA).
@@ -256,8 +265,61 @@ is not "OK", exactly as `vs_index` does. The figures are still given; the page m
 
 ### 8.5 API
 
-`GET benchmark/summary/` adds `benchmarks` (indices with status, chain coverage, settings) and `peers` (enabled, with
-`stale`); each row's report adds `structure`, `underlying`, `risk`, `vs_index`, `vs_peers`. `GET benchmark/indices/`
-(`?key=` adds that index's positions), `POST benchmark/indices/sync/`, `GET|POST benchmark/peers/`,
+`GET benchmark/summary/` adds `benchmarks` (indices with status, chain coverage, settings, and `market`: NIFTY 50
+price and TRI, section 8.8), `peers` (enabled, with `stale`, the derived figures and `metrics_source`),
+`peer_refresh` (the last daily refresh) and `context` (section 8.9); each row's report adds `structure`, `underlying`,
+`risk`, `vs_index`, `vs_peers`. `GET benchmark/indices/` (`?key=` adds that index's positions),
+`POST benchmark/indices/sync/`, `GET|POST benchmark/peers/`, `POST benchmark/peers/refresh/` (run the daily refresh
+now), `GET benchmark/peers/history/?peer_id=`, `GET|POST benchmark/peers/series/` (`{"peer_id", "csv"}`),
 `POST benchmark/tri/`. Every POST needs an Idempotency-Key. If these blocks fail, the report keeps its own figures and
 says `benchmarks_error`.
+
+### 8.6 Daily refresh of the published figures (`apps/scorecard/peer_refresh.py`)
+
+The notebook's section 8b, run by the scorecard worker (`benchmark_refresh`, checked every 30 minutes from beat) once
+a day after 16:10 IST, weekends included; at most 3 attempts a day when it fails. Settings `peer_refresh`.
+
+| Source | Read | Stored |
+|---|---|---|
+| ThetaRules `thetarules.com/in/strategies/` | The NIFTY grid | Per structure: CAGR, max drawdown, every year's return (`yearly_returns`), this year's YTD, the worst full year. A new row in their table becomes a new peer |
+| Quantsapp `quantsapp.com/backtesting/strategies` | The listing, then every enabled Quantsapp page | New condor / fly / butterfly / credit-spread backtests are added (monthly ones disabled). Per page: period, trades, P&L before and after costs, win rate, drawdown in rupees, profit factor, positional or intraday, weekly or monthly |
+| CRISIL AIF benchmarks | The Category III (INR) row | 10-year return as the CAGR, the other periods in the notes, the "values as on" date |
+| Peer feeds (`fetch` = `csv_url` / `json_url`) | `fetch_url` | The peer's series (section 8.7) |
+| niftyindices.com (only with `tri_fetch` on; off by default) | NIFTY 50 TRI after the last stored day | Through the TRI checks of section 8.2 |
+
+The parsers are the notebook's, unchanged, tested on saved copies of the real pages (the ThetaRules one from 17 Dec
+2026). Safeguards: robots.txt honoured (read once per site and run); one request per page, 2 seconds apart; an honest
+user agent (`FinflockBenchmarks/1.0`); every number through the peer sanity ranges before it replaces the stored one;
+a value missing from the page keeps the stored one; a failed read keeps every stored value and marks the row
+`failed: <reason>` (stale at once), a refused value marks it `partial`; every value read is added to
+`sc_peer_history` (`source` = scrape, staff or feed), with `last_changed` on the row; failed rows are posted to
+`FINFLOCK_BENCH_ALERT_WEBHOOK` when set. Each run is recorded in `sc_benchmark_refreshes` (status OK, PARTIAL or
+FAILED, what was added and what failed) and shown on the page.
+
+### 8.7 Peer series
+
+A peer that shares its own NAV or returns (`date` + `nav`, or `date` + `ret` as decimals), weekly or daily, through a
+file (`POST benchmark/peers/series/`) or a feed, is scored with the Scorecard's formulas instead of its reported
+figures: CAGR (365-day year), maximum drawdown, Calmar, Sharpe, and Jensen's alpha and beta against the NIFTY 50 price
+index on the series' own dates. A series with a median gap of 4 days or more is weekly (52 periods a year), otherwise
+daily (252); alpha is the per-period alpha × periods, the Scorecard's rule (the notebook compounds it). A return series
+starts at 1.0 one period before its first date. The row then says `metrics_source` "recomputed from series" and these
+figures are used in every gap and rank of section 8.4.
+
+### 8.8 NIFTY 50 benchmark rows (`benchmarks.market`)
+
+The price index and the TRI over their whole stored history, with the passive indices' formulas and CAGR status:
+CAGR, maximum drawdown, Calmar, Sharpe. NSE's daily index file (`ind_close_all_<DDMMYYYY>.csv`, the notebook's
+top-up) fills NIFTY 50 closes no broker session gave for the last 10 days, stored with the source
+"NSE ind_close_all"; a broker close is never replaced by it, and a later broker sync replaces it
+(`SCORECARD_NSE_CLOSE_FALLBACK`, on by default).
+
+### 8.9 Derived peer figures and context
+
+Every peer row carries the notebook's derived figures: `calmar_calc` (the reported Calmar, else CAGR / |max drawdown|),
+`pnl_inr_per_lot_year` and `pnl_basis` (rupee P&L after costs when given × 365 / period days / lots). The summary's
+`context` carries SEBI's FY26 finding (87.7% of individual equity-derivatives traders made net losses; study of
+Aug 2026) with its source. The page also offers the notebook's outputs: the risk / return chart (CAGR against maximum
+drawdown with the Calmar 1 and 2 lines), CSV downloads of the strategy table, the benchmark and peer table and every
+passive-index position, and the JSON payload.
+
