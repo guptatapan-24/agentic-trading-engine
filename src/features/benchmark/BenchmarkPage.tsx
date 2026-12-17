@@ -3,24 +3,18 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {useSearchParams} from 'react-router-dom'
 import {ErrorState, Skeleton} from '../../components/ui'
 import {post} from '../scorecard/queries'
+import {BenchmarkAdmin, BenchmarksView, GROUPS, GroupCells, GroupHeads, GroupSubHeads, groupWidth, RiskSection, VsIndexSection,
+  VsPeersSection} from './Benchmarks'
+import type {Group} from './Benchmarks'
+import {level, money, num, pct, pp, tone} from './format'
 import {benchmarkQueries} from './queries'
-import type {Alpha, BenchmarkRow, BenchmarkSync, CapitalTable, Num, Report, Week} from './types'
+import type {Alpha, BenchmarkRow, BenchmarkSync, CapitalTable, Report, Week} from './types'
 import '../scorecard/scorecard.css'
 import './benchmark.css'
 
 const PlotlyChart = lazy(() => import('../../components/charts/PlotlyChart'))
 
 // ------------------------------------------------------------------------------------------- formatting
-const pct = (v: Num | undefined, digits = 2) => (v === null || v === undefined || Number.isNaN(v) ? '—' : `${(v * 100).toFixed(digits)}%`)
-const pp = (v: Num | undefined) => (v === null || v === undefined ? '—' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)} pp`)
-const num = (v: Num | undefined, digits = 2) => (v === null || v === undefined ? '—' : v.toFixed(digits))
-const level = (v: Num | undefined) => (v === null || v === undefined ? '—' : v.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}))
-function money(v: Num | undefined, currency = 'INR') {
-  if (v === null || v === undefined || Number.isNaN(v)) return '—'
-  const sign = v < 0 ? '-' : ''
-  return `${sign}${currency === 'INR' ? '₹' : `${currency} `}${Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 2})}`
-}
-const tone = (v: Num | undefined) => (v === null || v === undefined ? 'sc-grey' : v > 0 ? 'sc-pos' : v < 0 ? 'sc-neg' : '')
 // Times in IST. The API sends UTC ("…Z" / "+00:00") for server timestamps and "+05:30" for marks: convert any
 // offset to Asia/Kolkata; a string without an offset is already local and is shown as is.
 const IST = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -60,6 +54,7 @@ export function BenchmarkPage() {
   const asOf = params.get('as_of') || ''
   const mode = (params.get('mode') || 'PAPER').toUpperCase()
   const open = params.get('instance')
+  const view = params.get('view') || 'strategies'
   const set = (k: string, v: string | null) => { const p = new URLSearchParams(params); if (v) p.set(k, v); else p.delete(k); setParams(p, {replace: true}) }
   const queryClient = useQueryClient()
   // After "Fetch NIFTY closes": poll every 4 s until the worker records a newer attempt that has finished (3 min cap).
@@ -85,7 +80,7 @@ export function BenchmarkPage() {
   return <div className="sc-page">
     <header className="panel sc-header">
       <div className="sc-title"><span>Finflock / Trading</span><h1>Weekly CAGR</h1>
-        <p>Weekly and since-inception CAGR per strategy against NIFTY 50, with alpha and beta. From the engine's own fills, marks and capital; nothing simulated.</p></div>
+        <p>Weekly and since-inception CAGR per strategy against NIFTY 50, with alpha and beta, risk, the passive NIFTY weekly index of the same structure and published peers. From the engine's own fills, marks and capital; nothing simulated.</p></div>
       <div className="sc-controls">
         <label>As of <input type="date" value={asOf || s?.as_of || ''} onChange={(e) => set('as_of', e.target.value)} /></label>
         <div className="sc-segment" role="group" aria-label="Mode">{['PAPER', 'LIVE'].map((m) =>
@@ -93,11 +88,14 @@ export function BenchmarkPage() {
         <button className="button-secondary" disabled={sync.isPending || (Boolean(waiting) && !stalled)} onClick={() => sync.mutate()}>{sync.isPending || (waiting && !stalled) ? 'Fetching…' : 'Fetch NIFTY closes'}</button>
         <button className="button-primary" disabled={runAll.isPending} onClick={() => runAll.mutate()}>{runAll.isPending ? 'Queued…' : 'Recompute all'}</button>
       </div>
+      <div className="sc-segment bm-views" role="group" aria-label="View">{([['strategies', 'Strategies'], ['benchmarks', 'Benchmarks and peers'], ['admin', 'Admin']] as const).map(([k, label]) =>
+        <button key={k} className={view === k ? 'active' : ''} onClick={() => { const p = new URLSearchParams(params); p.delete('instance'); if (k === 'strategies') p.delete('view'); else p.set('view', k); setParams(p, {replace: true}) }}>{label}</button>)}</div>
       {s && <div className="sc-strip">
         <span>As of <b>{s.as_of ?? 'no scorecard run yet'}</b></span>
         <span>{b?.label} <b>{b?.last_date ? `${level(b.last_close)} · ${b.last_date}` : 'no closes stored'}</b></span>
         <span>Source <b>{b?.source ?? '—'}</b></span>
         <span>Risk-free <b>{Object.entries(s.risk_free).map(([c, v]) => `${c} ${(v * 100).toFixed(2)}%`).join(' · ') || 'not set'}</b></span>
+        {s.peer_refresh && <span>Peers refreshed <b className={s.peer_refresh.status === 'OK' ? '' : 'sc-neg'}>{s.peer_refresh.day} · {s.peer_refresh.status}</b></span>}
       </div>}
     </header>
     {runAll.isSuccess && <div className="sc-note">Queued in the scorecard worker; the page refreshes when it finishes (usually under a minute).</div>}
@@ -106,8 +104,10 @@ export function BenchmarkPage() {
     {b && b.closes === 0 && <div className="sc-note sc-note-amber">No NIFTY 50 closes stored yet. Press "Fetch NIFTY closes" (a Zerodha or IBKR session must be connected).</div>}
     {q.isLoading && <Skeleton lines={8} height={360} />}
     {q.error && <ErrorState title="Weekly CAGR unavailable" error={q.error} onRetry={() => void q.refetch()} />}
-    {s && !open && <Overview rows={s.rows} asOf={asOf} onOpen={(k) => set('instance', k)} />}
-    {s && open && <Detail k={open} asOf={asOf || s.as_of || ''} mode={mode} onBack={() => set('instance', null)} />}
+    {s && view === 'strategies' && !open && <Overview rows={s.rows} asOf={asOf} onOpen={(k) => set('instance', k)} />}
+    {s && view === 'strategies' && open && <Detail k={open} asOf={asOf || s.as_of || ''} mode={mode} onBack={() => set('instance', null)} />}
+    {s && view === 'benchmarks' && <BenchmarksView s={s} />}
+    {s && view === 'admin' && <BenchmarkAdmin peers={s.peers ?? []} />}
   </div>
 }
 
@@ -130,24 +130,29 @@ function useRecompute(asOf: string) {
 
 function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onOpen: (k: string) => void}) {
   const [search, setSearch] = useState('')
+  const [show, setShow] = useState<Record<Group, boolean>>({risk: true, index: true, peers: true})
+  const hasBlocks = rows.some((r) => r.report?.risk !== undefined)
+  const cols = hasBlocks ? show : {risk: false, index: false, peers: false}
   const recompute = useRecompute(asOf)
   const shown = rows.filter((r) => !search || `${r.name} ${r.kind} ${r.instance_key}`.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => Number(b.report?.status === 'OK') - Number(a.report?.status === 'OK'))
   return <section className="panel sc-section">
     <div className="sc-row">
       <input aria-label="Search" placeholder="Search strategy" value={search} onChange={(e) => setSearch(e.target.value)} />
-      <span className="sc-muted">Click a strategy for week-by-week figures, the chart, CAGR by capital and its legs. Hover a header for the formula.</span>
+      <span className="sc-muted">Click a strategy for week-by-week figures, risk, its passive index and peers, the chart, CAGR by capital and its legs. Hover a header for the formula.</span>
+      {hasBlocks && <span className="sc-segment" role="group" aria-label="Columns">{(Object.keys(GROUPS) as Group[]).map((g) =>
+        <button key={g} className={show[g] ? 'active' : ''} onClick={() => setShow({...show, [g]: !show[g]})}>{GROUPS[g]}</button>)}</span>}
     </div>
     {recompute.isSuccess && <div className="sc-note">Recompute queued for {recompute.variables}.</div>}
     {recompute.error && <div className="sc-note sc-note-red">{(recompute.error as Error).message}</div>}
     {!shown.length ? <p className="sc-muted">No strategies match.</p> :
       <div className="sc-scroll"><table className="sc-table bm-table"><thead>
         <tr><th rowSpan={2}>Strategy</th><th rowSpan={2}>Capital</th>
-          <th colSpan={9} className="bm-group">Latest week</th><th colSpan={5} className="bm-group">Since inception</th><th rowSpan={2} /></tr>
+          <th colSpan={9} className="bm-group">Latest week</th><th colSpan={5} className="bm-group">Since inception</th><GroupHeads show={cols} /><th rowSpan={2} /></tr>
         <tr><th>Week</th><th>P&L</th><th title={HELP.weekReturn}>Return</th><th title={HELP.weekCagr}>Weekly CAGR</th>
           <th title={HELP.nifty}>NIFTY</th><th title={HELP.nifty}>NIFTY CAGR</th><th title={HELP.excess}>Excess</th>
           <th title={HELP.cagrDiff}>CAGR diff</th><th title={HELP.weekAlpha}>Alpha (wk)</th>
-          <th>CAGR</th><th>NIFTY CAGR</th><th title={HELP.alpha}>Alpha (ann.)</th><th title={HELP.beta}>Beta</th><th>Status</th></tr>
+          <th>CAGR</th><th>NIFTY CAGR</th><th title={HELP.alpha}>Alpha (ann.)</th><th title={HELP.beta}>Beta</th><th>Status</th><GroupSubHeads show={cols} /></tr>
       </thead>
       <tbody>{shown.map((r) => {
         const rep = r.report
@@ -172,14 +177,15 @@ function Overview({rows, asOf, onOpen}: {rows: BenchmarkRow[]; asOf: string; onO
             <td className={`sc-mono ${tone(a?.alpha_annual)}`} title={`${a?.status} · n = ${a?.n}`}>{pct(a?.alpha_annual)}{a?.status !== 'OK' && <sup>*</sup>}</td>
             <td className="sc-mono" title={`${a?.status} · n = ${a?.n}`}>{num(a?.beta)}</td>
             <td className="sc-sub">{si?.status}</td>
-          </> : <td colSpan={14} className="sc-muted">{rep ? `${rep.status}${rep.notes.length ? `: ${rep.notes[0]}` : ''}` : 'Not scored yet for this date: press Recompute'}</td>}
+            <GroupCells rep={rep} show={cols} />
+          </> : <td colSpan={14 + groupWidth(cols)} className="sc-muted">{rep ? `${rep.status}${rep.notes.length ? `: ${rep.notes[0]}` : ''}` : 'Not scored yet for this date: press Recompute'}</td>}
           <td onClick={(e) => e.stopPropagation()}>
             <button className="button-secondary bm-small" disabled={recompute.isPending && recompute.variables === r.instance_key}
               onClick={() => recompute.mutate(r.instance_key)}>{recompute.isPending && recompute.variables === r.instance_key ? 'Queued…' : 'Recompute'}</button>
           </td>
         </tr>
       })}</tbody></table></div>}
-    <p className="sc-muted">* Weekly CAGR is 7 days annualised and swings hard; since-inception CAGR and alpha carry the scorecard's data status (CAGR needs {'≥'} 90 days, alpha {'≥'} 60 daily returns to be "OK"). Hover for details.</p>
+    <p className="sc-muted">* Weekly CAGR is 7 days annualised and swings hard; since-inception CAGR and alpha carry the scorecard's data status (CAGR needs {'≥'} 90 days, alpha {'≥'} 60 daily returns to be "OK"). Hover for details.{hasBlocks && ' Risk, passive-index and peer figures are grey with * when their data status is not "OK" (indicative only). ThetaRules and Quantsapp are third-party backtests: compare structure with structure, never rank a backtest against live P&L; Quantsapp publishes rupee P&L for one lot, so it is compared per lot per year.'}</p>
   </section>
 }
 
@@ -211,6 +217,10 @@ function Detail({k, asOf, mode, onBack}: {k: string; asOf: string; mode: string;
       </section>
       {r.status !== 'OK' ? <div className="sc-note sc-note-amber">{r.status}</div> : <>
         <Comparison r={r} />
+        {r.benchmarks_error && <div className="sc-note sc-note-amber">Benchmarks beyond NIFTY not computed: {r.benchmarks_error}</div>}
+        <RiskSection r={r} />
+        <VsIndexSection r={r} />
+        <VsPeersSection r={r} />
         <AlphaSection r={r} />
         <Chart r={r} />
         <Weeks r={r} />
@@ -241,6 +251,10 @@ function Comparison({r}: {r: Report}) {
     ['Strategy CAGR minus NIFTY CAGR', pp(si.cagr_difference), pp(w?.cagr_difference), HELP.cagrDiff],
     ['CAGR status', indicative(si) ? `${si.status}: ${si.days} days annualised, indicative only` : si.status, '7 days annualised (indicative)'],
   ]
+  if (si.nifty_tri_start !== undefined) rows.splice(11, 0,
+    ['NIFTY 50 TRI return (dividends reinvested)', pct(si.nifty_tri_return, 3), '—', 'Total return index over the same dates; the headline NIFTY figures and alpha stay on the price index'],
+    ['NIFTY 50 TRI CAGR', `${pct(si.nifty_tri_cagr)}${indicative(si) && si.nifty_tri_cagr !== null && si.nifty_tri_cagr !== undefined ? ' (indicative)' : ''}`, '—'],
+    ['Strategy CAGR minus NIFTY TRI CAGR', pp(si.cagr_difference_tri), '—'])
   return <section className="panel sc-section">
     <h3>Strategy vs NIFTY 50</h3>
     <div className="sc-scroll"><table className="sc-table bm-compare"><thead><tr><th /><th>Since first fill</th><th>Latest week</th></tr></thead>

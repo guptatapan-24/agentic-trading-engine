@@ -17,6 +17,8 @@ export interface SinceInception {
   start: string; end: string; days: number; pnl?: Num; return: Num; cagr: Num; nifty_start: Num; nifty_end: Num
   nifty_return: Num; nifty_cagr: Num; excess_return: Num; cagr_difference: Num; status: string
   indicative_only?: boolean   // fewer than min_days_any days annualised: show greyed, never as the headline
+  // NIFTY 50 TRI (dividends reinvested) over the same dates; the headline and alpha stay on the price index
+  nifty_tri_start?: Num; nifty_tri_end?: Num; nifty_tri_return?: Num; nifty_tri_cagr?: Num; cagr_difference_tri?: Num
 }
 
 export interface Alpha {
@@ -50,6 +52,75 @@ export interface Report {
   series?: {date: string; nav: number; strategy_index: number; nifty_close: Num; nifty_index: Num}[]
   what_if_capital?: {since_inception: CapitalTable; week: CapitalTable | null}
   legs?: Legs | null
+  // Benchmarks beyond NIFTY (Backend/docs/scorecard/WEEKLY_CAGR_ALPHA.md section 8); absent on an older backend
+  structure?: string | null; underlying?: string | null
+  risk?: Risk; vs_index?: VsIndex; vs_peers?: VsPeers; benchmarks_error?: string
+}
+
+export interface RiskMeasure {value: Num; status: string | null; rating: string | null}
+export interface Capture {weeks: number; up_weeks: number; down_weeks: number; up_capture: Num; down_capture: Num; win_weeks: Num; status: string}
+export interface Risk {
+  cagr?: RiskMeasure; absolute_return?: RiskMeasure
+  calmar: RiskMeasure; max_drawdown: RiskMeasure; longest_underwater: RiskMeasure; sharpe: RiskMeasure; sortino: RiskMeasure
+  volatility: RiskMeasure; cvar_95_weekly: RiskMeasure; capture: Capture
+}
+
+export interface VsIndex {
+  index_key: string | null; index_label: string | null; note: string | null
+  index_start: string | null; index_end: string | null; index_return: Num; index_cagr: Num; index_max_drawdown: Num
+  excess_cagr: Num; alpha_annual: Num; beta: Num; r_squared: Num; n: number; alpha_status: string
+  cagr_status: string; indicative_only: boolean
+}
+
+export interface VsPeers {
+  thetarules: null | {peer_id: string; name: string; cagr: Num; max_dd: Num; calmar: Num; stale: boolean; cagr_gap: Num
+    calmar_gap: Num; ytd: Num; ytd_gap: Num; ours_ytd: Num; ours_ytd_partial: boolean | null}
+  quantsapp: null | {count: number; basis: string; median_per_lot_year: number; best_per_lot_year: number; best_name: string
+    ours_per_lot_year: Num; ours_lots_per_position: Num; gap: Num; stale: boolean}
+  crisil_cat3: null | {peer_id: string; cagr: number; gap: Num; stale: boolean}
+  live_peers: null | {count: number; median_cagr: number; percentile: number}
+  published_backtests: null | {count: number; percentile: number}
+  ours?: {ytd: Num; ytd_partial: boolean; pnl_per_year: Num; lots: Num}
+  cagr_status?: string; indicative_only?: boolean
+}
+
+export interface IndexMetrics {
+  start: string | null; end: string | null; days: number; cagr: Num; max_drawdown: Num; calmar: Num; sharpe: Num
+  status: string; indicative_only: boolean
+}
+export interface PassiveIndex extends IndexMetrics {
+  key: string; label: string; rule: Record<string, number> | null; capital: Num; positions: number
+}
+export interface MarketIndex extends IndexMetrics {key: string; label: string; kind: string; note: string; closes: number}
+export interface Benchmarks {
+  indices: PassiveIndex[]; market?: MarketIndex[]
+  chain: {first: string | null; last: string | null; days_ok: number; days_missing: number; days_not_yet: number
+    last_fetched: string | null; source: string}
+  settings: Record<string, unknown>; costs: string
+}
+
+export interface Peer {
+  peer_id: string; enabled: boolean; provider: string; name: string; kind: string; structure: string; underlying: string
+  data_kind: string; verification: string; source: string; source_url: string; as_of: string | null; checked_on: string | null
+  review_days: number; period_start: string | null; period_end: string | null
+  cagr: Num; max_dd: Num; sharpe: Num; calmar: Num; alpha_annual: Num; beta: Num
+  pnl_inr: Num; pnl_inr_after_costs: Num; max_dd_inr: Num; trades: number | null; win_rate: Num; profit_factor: Num; lots: Num
+  ytd_return: Num; ytd_year: number | null; worst_year: Num; holding: string | null; expiry_cycle: string | null
+  capital_basis: string; net_of_costs: string; notes: string; updated_by: string; updated_at: string
+  fetch?: string; fetch_url?: string; yearly_returns?: Record<string, number | null> | null; last_changed?: string | null
+  scrape_status?: string; stale: boolean
+  metrics_source?: string; calmar_calc?: Num; pnl_inr_per_lot_year?: Num; pnl_basis?: string | null
+  series_start?: string; series_end?: string; series_points?: number; series_periods?: number; series_status?: string
+}
+
+export interface PeerRefresh {
+  id: number; trigger: string; day: string | null; status: string; started_at: string; finished_at: string | null
+  failed: string[]; partial: string[]; added: string[]; tri: {stored?: number; error?: string; note?: string} | null; error: string
+}
+
+export interface IndexTrade {
+  opened: string; expiry: string; legs: string | unknown; lot_size: number; spot_open: Num; spot_expiry: Num
+  settle_source: string; credit: Num; charges: Num; net_pnl: Num; status: string
 }
 
 export interface BenchmarkSync {
@@ -74,6 +145,8 @@ export interface BenchmarkRow {
 export interface BenchmarkSummary {
   as_of: string | null; mode: string; benchmark: BenchmarkStatus; rows: BenchmarkRow[]
   risk_free: Record<string, number>; thresholds: {min_days_cagr: number; min_days_any: number; min_returns: number}
+  benchmarks?: Benchmarks; peers?: Peer[]; peer_refresh?: PeerRefresh | null
+  context?: {sebi_fy26_individual_fo_loss_share: number; note: string; source_url: string}
 }
 
 export interface BenchmarkDetail {as_of: string | null; mode: string; benchmark: BenchmarkStatus; report: Report | null}

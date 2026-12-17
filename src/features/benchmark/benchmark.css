@@ -8,3 +8,10 @@
 .bm-capital h4 { margin: 0 0 .35rem; font-size: .72rem; color: var(--text-soft); }
 .bm-configured td { background: var(--surface-subtle); font-weight: 700; }
 .bm-total td { font-weight: 700; border-top: 1px solid var(--border-strong); }
+/* Benchmarks beyond NIFTY: new column groups, views, the benchmarks panel and its Admin form. */
+.bm-table th.bm-new { color: var(--accent, #2f81f7); }
+.bm-views { margin-top: .6rem; }
+.bm-downloads { gap: .35rem; margin-left: auto; }
+.bm-positions { max-height: 420px; overflow-y: auto; }
+.bm-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .5rem .9rem; margin: .6rem 0; }
+.bm-form label { display: flex; flex-direction: column; gap: .2rem; font-size: .7rem; color: var(--text-soft); }
