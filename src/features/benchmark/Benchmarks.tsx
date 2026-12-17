@@ -407,7 +407,7 @@ export function BenchmarkAdmin({peers}: {peers: Peer[]}) {
     </section>
     <section className="panel sc-section">
       <h3>NIFTY 50 TRI and passive indices</h3>
-      <p className="sc-muted">The daily refresh fetches the TRI from niftyindices.com. If that fails, import the site's export (Reports → Historical Data → Total returns Index Values, NIFTY 50, csv); a value not above the price index is refused.</p>
+      <p className="sc-muted">Import the TRI from niftyindices.com's export. The daily refresh fetches it itself only once its TRI fetch is turned on in the settings (peer_refresh.tri_fetch); until then, or if a fetch fails, import the site's export (Reports → Historical Data → Total returns Index Values, NIFTY 50, csv); a value not above the price index is refused.</p>
       <div className="sc-row">
         <input aria-label="TRI file" type="file" accept=".csv,text/csv" onChange={async (e) => setTri(await readFile(e.target.files?.[0]))} />
         <button className="button-secondary" disabled={!tri || act.isPending} onClick={() => act.mutate({path: 'benchmark/tri/', body: {csv: tri}})}>Import TRI</button>
