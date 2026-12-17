@@ -288,6 +288,18 @@ def test_tri_is_fetched_from_niftyindices_and_validated_like_the_import(db, monk
     assert cinfo["name"] == "NIFTY 50" and cinfo["startDate"] == "12-Dec-2026" and cinfo["endDate"] == "16-Dec-2026"
 
 
+def test_the_daily_refresh_leaves_niftyindices_alone_until_staff_turn_the_tri_fetch_on(db, monkeypatch, site):
+    """Its live answer is not yet checked, so the TRI keeps coming from the file import until staff turn it on."""
+    from apps.scorecard import instances as I
+    posted = []
+    monkeypatch.setattr(R, "_http_post", lambda url, *a, **kw: posted.append(url) or _Resp(200, '{"d":"[]"}'))
+    assert I.refresh_settings()["tri_fetch"] is False
+    assert "tri" not in R.refresh(now=NOW, trigger="test") and posted == []
+    I.set_setting("peer_refresh", {**I.refresh_settings(), "tri_fetch": True}, actor="tester")
+    R.refresh(now=NOW + timedelta(days=1), trigger="test")
+    assert posted and posted[0].endswith("getTotalReturnIndexString")
+
+
 def test_nse_daily_file_fills_a_close_no_broker_session_gave(db, settings, monkeypatch):
     settings.SCORECARD_NSE_CLOSE_FALLBACK = True
     from apps.scorecard import calendar_service as CS
