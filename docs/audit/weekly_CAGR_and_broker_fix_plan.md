@@ -225,6 +225,33 @@ Source: `Finflock_Weekly_CAGR_Benchmarks.ipynb` (16 Dec 2026). Decided with the 
   - Weekly CAGR page (Phase 5 frontend branch) against this backend: renders, no console errors, every value equal to the API.
   - Not Phase 7, seen on deployed: the 16 Dec NIFTY close is stored from IBKR as 25,652.20; NSE's official close is 25,666.70.
 
+## Phase 8: Everything else in the benchmark notebook, backend and page (branches `rachit-20261217-phase8-benchmarks-backend` off `zerodha_backend`, `rachit-20261217-phase8-benchmarks-page` off `zerodha_frontend`)
+
+Decided with the user on 17 Dec: the server now reads the published peers itself once a day (the notebook's section 8b), which replaces the 16 Dec "server scrapes nothing" decision; Admin edits and file imports stay as fallbacks. The Scorecard formulas stay (no compounded alpha, no TRI headline, no 7/365 weekly risk-free).
+
+- [x] Daily refresh (Celery beat, once a day after 16:10 IST): ThetaRules grid, Quantsapp listing and pages, CRISIL Cat III. robots.txt honoured, 2 s between pages, honest user agent, every value through the peer sanity ranges, last good value kept on a failed read, every value read kept in `sc_peer_history`, fetched rows STALE after 3 days without a good read, webhook alert (`FINFLOCK_BENCH_ALERT_WEBHOOK`, commented in `.env.example`) for rows that failed.
+- [x] Quantsapp discovery: new condor, fly, butterfly and credit-spread backtests in the listing become peers (monthly ones disabled).
+- [x] Peer feeds (`csv_url` / `json_url`) and peer series import: a peer with its own NAV or return series is scored with the Scorecard formulas (CAGR, drawdown, Calmar, Sharpe, alpha, beta). Covered by tests; no real feed exists yet.
+- [x] NIFTY 50 TRI fetch from niftyindices.com through the TRI import checks. Built and tested on a response in the notebook's shape; ships switched off (`peer_refresh.tri_fetch` false) because its live answer could not be checked from here. The TRI keeps coming from the file import until staff turn it on.
+- [x] NIFTY close fallback: NSE's daily index file (`ind_close_all`) fills a close no broker session gave (missing days only, last 10 days).
+- [x] NIFTY 50 price and TRI rows (CAGR, max drawdown, Calmar, Sharpe over their stored history) beside the passive indices.
+- [x] Risk block gains CAGR (rated against risk-free) and absolute return; peer rows gain the notebook's derived figures (Calmar, rupees per lot per year); summary gains `market`, `peer_refresh` and the SEBI FY26 context line; endpoints for refresh, history and series.
+- [x] Page (`zerodha_frontend`): overview columns for risk, passive index and peers (toggles, grey with `*` when indicative); detail sections Risk, vs passive index, vs peers; TRI rows in the comparison table; "Benchmarks and peers" view (refresh line and button, risk-vs-return chart, NIFTY and passive-index table, index positions with CSV, peer table with data-kind filter, CSV and JSON downloads, SEBI context); Admin view (peer editor that sends only changed fields, series upload, TRI import, index sync, refresh). An older backend keeps the old table.
+- [x] Tests written first and failing, then passing; the sheet-value tests unchanged and green.
+- [x] Update `docs/scorecard/WEEKLY_CAGR_ALPHA.md` (8 intro, 8.1, 8.2, 8.4, 8.5; new 8.6 to 8.9; section 7 step 6).
+- [x] Verify: scorecard and full backend suites in Docker; live refresh against the real sites; real-strategy before/after diff; page against a real backend response.
+
+### Phase 8 results
+
+- Tests: `tests/scorecard/test_cagr_benchmarks_refresh.py`, 20 cases, on saved copies of the real pages (ThetaRules saved live on 17 Dec; Quantsapp and CRISIL from the notebook). Committed first; collection failed with `peer_refresh` missing, then all pass. One more case added later for the TRI fetch default, failing first. Frontend: `tests/benchmarkBlocks.test.tsx`, 6 cases.
+- Suites (Docker): scorecard 184 passed. Full backend 1995 passed, 6 skipped, 2 failed: `test_env_example_platform.py` on `KITE_API_SECRET` and `FINFLOCK_BROKER_POSTGRES_HOST`, both lines already on `zerodha_backend`. Frontend: vitest 204 passed, 15 failed, the same 15 as on `zerodha_frontend` (198 plus the 6 new); `tsc` clean.
+- Live refresh against the real sites (throwaway DB, TRI fetch off), run three times (twice directly, once from the page's button): status OK, nothing failed or partial. 14 Quantsapp peers added (2 monthly, disabled), 125 history rows, nothing stale. Figures that changed from the notebook's seed: max-pain condor Rs 24,949 before and Rs 18,150 after costs (34 trades); 2-DTE timed condor Rs -19,152 / -29,648; ThetaRules YTDs and worst years filled. The ThetaRules iron butterfly's worst full year is -8.8%; the seed's -10.7% is its 2026 YTD.
+- NSE `ind_close_all` live: closes for 7 to 16 Dec; 16 Dec 25,666.70 (NSE official close), 8 Dec 25,935.35 (the analyst sheet's value). The fallback fills missing days only: the deployed 16 Dec close stored from IBKR (25,652.20, Phase 7) is not overwritten.
+- Real-strategy check: the 5 deployed PAPER strategies' real 14 to 16 Dec P&L (legacy 22, 23, 26, 28, 29; Rs 1,00,000 capital stand-in) and NSE's NIFTY price and TRI exports, scored on `zerodha_backend` and on this branch, full reports diffed: 10 differences, all the added `risk.cagr` and `risk.absolute_return` (5 strategies x 2). No existing field changed.
+- Page against that real backend (local Docker, the same 5 strategies, live refresh, this frontend branch in Chrome): every overview figure equal to the API for all 5 strategies (Calmar, max drawdown, Sharpe, CVaR, ThetaRules CAGR, gap and YTD, Quantsapp rupees per lot per year, CRISIL gap). NIFTY rows equal to a separate recompute from the NSE export files (price 3.24% over 502 days, TRI 0.27% over 365 days). TRI return 11 to 16 Dec -0.984%, equal to the price return to 3 decimals (no ex-dividend day in the window; checked on the export). The refresh button ran the real refresh end to end (POST 202, run OK). No console errors. The passive indices show "Insufficient data" there because that local DB holds no bhavcopy; their figures were checked in Phase 7.
+- SEBI context: 87.7% of individual equity F&O traders made net losses in FY26 (90.9% in FY25), from SEBI's August 2026 study.
+- Left for whoever deploys: migration `0005_peer_refresh`; outbound HTTPS to thetarules.com, www.quantsapp.com, intelligence.crisil.com, nsearchives.nseindia.com (and www.niftyindices.com once the TRI fetch is on); optional `FINFLOCK_BENCH_ALERT_WEBHOOK`. To turn the TRI fetch on: run `python manage.py shell -c "from datetime import date, timedelta; from apps.scorecard import peer_refresh as R; print(R.fetch_tri(date.today() - timedelta(days=10), date.today()))"` once on deployed; if it stores rows, set `peer_refresh.tri_fetch` to true in the Scorecard settings.
+
 ## Order and urgency at a glance
 
 | Phase | Findings | Why this order |
@@ -237,3 +264,4 @@ Source: `Finflock_Weekly_CAGR_Benchmarks.ipynb` (16 Dec 2026). Decided with the 
 | 5 | C6, C7 | Weekly CAGR presentation |
 | 6 | B12, B13, B14, S3, README | Hygiene |
 | 7 | Notebook benchmarks (backend) | Risk, TRI, passive indices, peers beside the existing Weekly CAGR figures |
+| 8 | Rest of the notebook (backend and page) | Daily peer refresh, peer series, NIFTY rows, NSE close fallback, the page for Phases 7 and 8 |
