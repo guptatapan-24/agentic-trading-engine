@@ -1,7 +1,7 @@
-import {useState} from 'react'
+import {useEffect, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {ArrowLeft, ArrowRight, Check, CircleCheck, ShieldCheck} from 'lucide-react'
-import {Link, useNavigate} from 'react-router-dom'
+import {Link, useNavigate, useSearchParams} from 'react-router-dom'
 import {mutationOptions, request} from '../../api/client'
 import {AdvisoryBanner} from '../intelligence/AdvisoryBanner'
 import {queries} from '../../api/queries'
@@ -49,14 +49,17 @@ export function CreateStrategyPage() {
   const policies = useQuery(queries.strategyPolicies())
   const riskProfiles = useQuery(queries.riskProfiles())
   const [step, setStep] = useState(0)
-  const [draft, setDraft] = useState<Draft>(initialDraft)
+  // An idea from the Intelligence pages can fill in the form by link. Nothing is created until the person presses Create.
+  const [searchParams] = useSearchParams()
+  const suggestedKey = searchParams.get('definition') || ''
+  const [draft, setDraft] = useState<Draft>(() => ({...initialDraft, ticker: (searchParams.get('underlying') || '').slice(0, 20).toUpperCase(), riskProfile: searchParams.get('risk_profile') || ''}))
   const [validation, setValidation] = useState<string | null>(null)
   const [resolution, setResolution] = useState<InstrumentResolution | null>(null)
   const definition = definitions.data?.find((item) => item.key === draft.definitionKey) || null
   const isOptionDefinition = definition?.strategy_kind === 'OPTIONS'
   // Risk-profile mode needs the Backend flag on and a definition it covers; otherwise the schema form below is unchanged.
   const catalogue = riskProfiles.data?.enabled && definition && riskProfiles.data.definition_keys.includes(definition.key) ? riskProfiles.data : null
-  const selectedProfile = catalogue ? (draft.riskProfile || catalogue.default_profile) : ''
+  const selectedProfile = catalogue ? (catalogue.profiles[draft.riskProfile] ? draft.riskProfile : catalogue.default_profile) : ''
   const effectiveParameters = catalogue ? catalogue.profiles[selectedProfile]?.parameters ?? draft.parameters : draft.parameters
   const create = useMutation<StrategyInstance, Error, boolean | void>({
     mutationFn: (activateRequested) => {
@@ -83,6 +86,14 @@ export function CreateStrategyPage() {
     const selected = definitions.data?.find((item) => item.key === key)
     setDraft((current) => ({...current, definitionKey: key, timeframe: selected?.supported_timeframes[0] || '', parameters: {...(selected?.default_parameters || {})}}))
   }
+  const suggested = definitions.data?.find((item) => item.key === suggestedKey)
+  useEffect(() => {
+    if (!suggested) return
+    const timeframe = searchParams.get('timeframe') || ''
+    setDraft((current) => current.definitionKey ? current : {...current, definitionKey: suggested.key, parameters: {...(suggested.default_parameters || {})},
+      timeframe: suggested.supported_timeframes.includes(timeframe) ? timeframe : suggested.supported_timeframes[0] || '',
+      name: current.name || [current.ticker, suggested.name, timeframe].filter(Boolean).join(' ')})
+  }, [suggested, searchParams])
   const validateStep = () => {
     let error = ''
     if (step === 0 && !draft.ticker.trim()) error = 'Enter a ticker before continuing.'
@@ -104,6 +115,7 @@ export function CreateStrategyPage() {
 
   return <div className="page-stack create-strategy-page">
     <PageHeader eyebrow="Strategies / New" title="Create a strategy" description={`Build for ${portfolio?.name || 'the selected portfolio'}. Execution mode comes from its assigned Gateway session${executionMode ? ` (${executionModeLabel(executionMode)})` : ''}.`} actions={<Link className="button-secondary" to="/strategies"><ArrowLeft />Back to strategies</Link>} />
+    {suggested && <p className="inline-note" role="note">Filled in from an idea: {suggested.name}. Check every step. Nothing is created until you press Create.</p>}
     <ol className="wizard-steps" aria-label="Create strategy progress">{steps.map((label, index) => <li key={label} className={index === step ? 'active' : index < step ? 'complete' : ''}><span>{index < step ? <Check /> : index + 1}</span><strong>{label}</strong></li>)}</ol>
     <TerminalPanel id="create-strategy-wizard" className="wizard-panel" collapsible={false}>
       {step === 0 && <div className="wizard-content"><div className="wizard-heading"><span>1</span><div><h2>Choose the instrument or option underlying</h2><p>Search the broker by ticker or company name, then select and qualify the exact stock or index underlying through this portfolio&apos;s assigned Gateway.</p></div></div><BrokerInstrumentSearch value={draft.ticker} suggestions={instruments.data || []} autoFocus includeIndices portfolioId={selectedPortfolioId} gatewaySessionId={executionSession?.id} onValueChange={(ticker) => setDraft((current) => ({...current, ticker}))} onContractSelected={(contract) => setDraft((current) => ({...current, exchange: contract.exchange}))} onResolved={(value) => {setResolution(value); setValidation(null)}} /></div>}

@@ -5,6 +5,9 @@ import {authSessionQuery, logOut} from '../features/auth/session'
 import {queries} from '../api/queries'
 import {ErrorState, StatusBadge} from '../components/ui'
 import {MarketTickerBar} from '../components/terminal/MarketTickerBar'
+import {Assistant} from '../features/assistant/Assistant'
+import {useAssistant} from '../features/assistant/store'
+import {MorningPopup} from '../features/insights/MorningInsight'
 import {useSelection} from '../stores/useSelection'
 import {useWorkspacePreferences} from '../stores/workspacePreferences'
 
@@ -35,6 +38,8 @@ export function AppShell() {
   const signOut = async () => {
     try { await logOut() } catch { /* the session is cleared locally either way */ }
     queryClient.clear()
+    useAssistant.getState().reset()  // the chat is never kept after logging out
+    useAssistant.getState().setOpen(false)
     navigate('/login', {replace: true})
   }
   const isFetching = useIsFetching()
@@ -85,6 +90,8 @@ export function AppShell() {
         {selection.error && <div className="global-error"><ErrorState error={selection.error} compact /></div>}
         <main className="page-content"><Outlet /></main>
       </div>
+      <MorningPopup />
+      <Assistant />
     </div>
   )
 }

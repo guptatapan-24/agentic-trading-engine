@@ -5,6 +5,7 @@ import type {Order, Position} from '../../api/types'
 import {ActivityTimeline} from '../../components/ActivityTimeline'
 import {TerminalChart} from '../../components/charts/TerminalChart'
 import {DataTable, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatMoney, formatNumber} from '../../components/ui'
+import {MorningBar} from '../insights/MorningInsight'
 import {useSelection} from '../../stores/useSelection'
 
 export function DashboardPage() {
@@ -33,6 +34,7 @@ export function DashboardPage() {
   ]
 
   return <div className="page-stack">
+    <MorningBar />
     <PageHeader eyebrow="Portfolio command center" title={`Good overview${portfolio ? `, ${portfolio.name}` : ''}`} description="Monitor capital, execution, and the operating conditions that can block new risk." actions={<Freshness updatedAt={summary.dataUpdatedAt} stale={summary.isStale} fetching={summary.isFetching} onRefresh={() => void summary.refetch()} />} />
     {summary.isError && <ErrorState title="Some dashboard data may be stale" error={summary.error} onRetry={() => void summary.refetch()} compact />}
     <section className="operating-strip" aria-label="Operating status">

@@ -1,6 +1,7 @@
 import {useMemo, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {ChevronDown, Play} from 'lucide-react'
+import {useSearchParams} from 'react-router-dom'
 import type {StrategyInstance} from '../../api/types'
 import {EmptyState, ErrorState, Skeleton, StatusBadge, formatDateTime} from '../../components/ui'
 import {backtestQueries, startBacktest} from './queries'
@@ -43,10 +44,19 @@ function isoDaysAgo(days: number) {
   return date.toISOString().slice(0, 10)
 }
 
+const isoDay = (value: string | null) => (value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '')
+
 export function BacktestTab({strategy}: {strategy: StrategyInstance}) {
   const defaults = useQuery(backtestQueries.defaults(strategy.id))
   const runs = useQuery(backtestQueries.runs(strategy.id))
-  const [selected, setSelected] = useState<number | null>(null)
+  // A link can bring the dates of a new run (?from=&to=) or open one past run (?run=). The person still presses Run.
+  const [searchParams] = useSearchParams()
+  const from = isoDay(searchParams.get('from'))
+  const to = isoDay(searchParams.get('to'))
+  const linked = Number(searchParams.get('run')) || null
+  const [picked, setPicked] = useState<{linked: number | null; id: number} | null>(null)
+  const selected = picked && picked.linked === linked ? picked.id : linked
+  const setSelected = (id: number) => setPicked({linked, id})
   const runId = selected ?? runs.data?.[0]?.id ?? null
 
   if (defaults.isLoading) return <Skeleton lines={6} height={360} />
@@ -56,7 +66,7 @@ export function BacktestTab({strategy}: {strategy: StrategyInstance}) {
   }
 
   return <div className="bt-page">
-    <RunForm strategy={strategy} onStarted={setSelected} />
+    <RunForm key={`${from}|${to}`} strategy={strategy} onStarted={setSelected} suggestedFrom={from} suggestedTo={to} />
     <section className="bt-section">
       <header className="bt-section-head"><h2>Past runs</h2>{runs.data && runs.data.length > 0 && <span className="bt-muted">{runs.data.length} shown</span>}</header>
       {runs.isLoading ? <Skeleton lines={3} /> : runs.isError ? <ErrorState compact error={runs.error} /> :
@@ -68,14 +78,16 @@ export function BacktestTab({strategy}: {strategy: StrategyInstance}) {
   </div>
 }
 
-function RunForm({strategy, onStarted}: {strategy: StrategyInstance; onStarted: (id: number) => void}) {
+function RunForm({strategy, onStarted, suggestedFrom, suggestedTo}: {strategy: StrategyInstance; onStarted: (id: number) => void; suggestedFrom: string; suggestedTo: string}) {
   const queryClient = useQueryClient()
   const defaults = useQuery(backtestQueries.defaults(strategy.id)).data!
   const latest = defaults.history_to || isoDaysAgo(1)
   const earliest = defaults.history_from || isoDaysAgo(730)
   const threeMonthsBack = isoDaysAgo(91) > earliest ? isoDaysAgo(91) : earliest
-  const [from, setFrom] = useState(threeMonthsBack)
-  const [to, setTo] = useState(latest)
+  // Suggested dates outside our history are moved to its edge, never silently replaced by the default range.
+  const within = (value: string) => (value < earliest ? earliest : value > latest ? latest : value)
+  const [from, setFrom] = useState(suggestedFrom ? within(suggestedFrom) : threeMonthsBack)
+  const [to, setTo] = useState(suggestedTo ? within(suggestedTo) : latest)
   const [capital, setCapital] = useState(String(Math.round(Number(defaults.default_capital) || 0) || ''))
   const [costs, setCosts] = useState('1')
   const start = useMutation({

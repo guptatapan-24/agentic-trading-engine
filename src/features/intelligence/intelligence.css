@@ -126,3 +126,12 @@
   .intel-verdict-result { font-size: 1.5rem; }
   .intel-strike-row { grid-template-columns: 1fr; gap: .3rem; }
 }
+
+/* Tabs with the admin sign-in on the right */
+.intel-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.intel-tabs-row > .tabs { flex: 1 1 auto; }
+.intel-admin { display: flex; align-items: center; gap: .6rem; font-size: .78rem; }
+.intel-admin svg { width: 15px; height: 15px; }
+.intel-admin > span, .intel-admin > button { display: inline-flex; align-items: center; gap: .35rem; }
+.intel-admin > [role="alert"], .intel-admin-error { color: var(--critical); }
+.intel-admin .intel-admin-dialog header > svg { width: 22px; height: 22px; color: var(--accent); }
