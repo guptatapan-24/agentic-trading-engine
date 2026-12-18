@@ -754,3 +754,29 @@ Local only: nothing committed, pushed or deployed. **Owner approval (18 Dec 2026
 - REM AI sends no cost header; it reports `rem_credits` in usage instead. Cost is therefore worked out from the per-token prices in settings, which are still DeepSeek prices; set them to REM AI's prices (or 0) so the daily safety stop counts correctly.
 - With one model for every job, every call gets the long read timeout (`QCH_TIMEOUT_DEEP_SECONDS`, 300 s). The chat still ends on time (45 s), but a hung call holds a chat slot until the timeout.
 - The Assistant itself is still off on the server (`INTELLIGENCE_CHAT_ENABLED` is not set in `.env.example`).
+
+## Session 24 (18 Dec 2026): Assistant answers as a client briefing; first fixes after go-live
+
+Feedback from the first use on the server: a strategy question looked only at finished trades and picked the wrong one of
+two strategies called "Test"/"test"; numbers came out raw (0.0179, win rate 1.0, profit factor Infinity); one source showed
+as "F1"; answers were long; heads-up cards cluttered the chat; the Intelligence tabs showed as plain links.
+
+Changes:
+- Answer rules (prompt v3): conclusion first, then up to 3 points of proof; plain numbers (1.79%, 100%, Rs amounts); no ids,
+  keys or codes; "too early to judge" instead of listing Insufficient-data measures; no CAGR/Sharpe under three months;
+  market terms in plain words, no outside rules of thumb; no filler.
+- A question about a named strategy always reads its open trades (with live warnings), its finished trades and its state;
+  when several strategies share the name all are read and the answer says which one it means.
+- Live warnings and option legs reach the Assistant and the Insights "Needs attention" list as plain sentences
+  (`facts.plain_alert`, `facts.plain_leg`), with the strategy name in front on the Insights page.
+- Scorecard figures carry plain values and a `too_early` flag. Infinity and NaN never reach the browser (`facts.number`,
+  `views_assistant._finite`): a profit factor of Infinity had made the browser drop the whole performance card.
+- After the one repair round, a paragraph that still fails the check is dropped and the rest is shown (R20), instead of
+  falling back to the bare facts.
+- Frontend: heads-up messages removed from the chat (the warnings stay on the Insights page); Intelligence tabs styled as
+  tabs; open-trade cards show their warnings; "Not on record" replaces "Could not check".
+
+Tests: `tests/intelligence/test_answer_quality.py` (10). All intelligence tests pass (613); frontend Assistant/Intelligence 49.
+Live check with REM AI on a local copy of the same situation: the "test" question now names the right strategy, explains both
+warnings in plain words and lists the legs correctly. REM AI answered HTTP 429 (rate limit for the key) after about 20 test
+questions in a few minutes; the client retries three times. The limit of the key is unknown: ask the REM AI team.

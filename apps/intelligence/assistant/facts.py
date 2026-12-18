@@ -4,6 +4,8 @@ Every lookup returns {"title", "as_of", "source", "link", "data"}: small, labell
 Never included: account numbers, usernames, broker user ids, portfolio names (they contain the account number), tokens and
 session ids. Names typed by people are cleaned before they leave this file. Nothing here writes, orders or calls a broker.
 """
+import math
+import re
 from datetime import datetime, time, timedelta
 
 from django.utils import timezone
@@ -27,7 +29,46 @@ def fact(title, data, *, source, link="", as_of=None):
 
 
 def number(value, digits=2):
-    return None if value is None else round(float(value), digits)
+    """A rounded number, or None when there is none. Infinity (a profit factor with no losing trade) is None too."""
+    if value is None:
+        return None
+    value = float(value)
+    return round(value, digits) if math.isfinite(value) else None
+
+
+STRIKE_ALERT = re.compile(r"The underlying is (-?\d+(?:\.\d+)?)% from the short ([CP]) strike (\d+(?:\.\d+)?)")
+GIVEBACK_ALERT = re.compile(r"(\d+)% of the peak profit has been given back.*?level (\d+)%")
+
+
+def plain_leg(leg):
+    """One leg as a sentence, so nobody has to read BUY/SELL codes: "Sold 65 x 24500 call at 40"."""
+    kind = {"C": "call", "P": "put"}.get(leg.right or "", "")
+    what = f"{number(leg.strike):g} {kind}".strip() if leg.strike is not None and kind else leg.symbol
+    price = number(leg.entry_avg_price)
+    verb = "Sold" if str(leg.entry_side).upper() == "SELL" else "Bought"
+    return f"{verb} {number(leg.entry_quantity - leg.exit_quantity):g} x {what}" + (f" at {price:g}" if price is not None else "")
+
+
+def plain_alert(text, instrument=""):
+    """A live-monitor warning in words a client reads without a glossary. Unknown wording is kept as it is."""
+    where = instrument or "The price"
+    found = STRIKE_ALERT.search(text or "")
+    if found:
+        pct, side, strike = float(found.group(1)), "call" if found.group(2) == "C" else "put", found.group(3)
+        if pct <= 0:
+            return (f"{where} has moved {abs(pct):g}% past the {strike} {side} we sold, into the zone where that option loses "
+                    f"money for us.")
+        return f"{where} is {pct:g}% away from the {strike} {side} we sold."
+    found = GIVEBACK_ALERT.search(text or "")
+    if found:
+        gave, level = int(found.group(1)), int(found.group(2))
+        if gave > 100:
+            return (f"The trade has lost all of its best profit and is now below where it started ({gave}% of the peak profit "
+                    f"given back; the warning level is {level}%).")
+        if gave == 100:
+            return f"The trade has given back all of its best profit (the warning level is {level}%)."
+        return f"The trade has given back {gave}% of its best profit (the warning level is {level}%)."
+    return text
 
 
 def today(now=None):
@@ -90,10 +131,11 @@ def positions(now=None, instance_id=None):
             "result_now": number(snap.mark_pnl) if snap else None, "measured_at": snap.observed_at.isoformat() if snap else None,
             "prices": snap.quote_freshness.lower() if snap else "unavailable",
             "pct_of_max_loss": number(snap.pct_of_max_loss, 1) if snap else None, "pct_of_max_profit": number(snap.pct_of_max_profit, 1) if snap else None,
-            "serious_alerts": list(LiveAlert.objects.filter(episode=episode, severity="HIGH", last_seen__gte=now - timedelta(days=1))
-                                   .order_by("-last_seen").values_list("text", flat=True)[:2]),
+            "warnings": [plain_alert(text, episode.instrument_symbol) for text in LiveAlert.objects.filter(
+                episode=episode, severity="HIGH", last_seen__gte=now - timedelta(days=1)).order_by("-last_seen").values_list("text", flat=True)[:3]],
             "legs": [{"symbol": leg.symbol, "side": leg.entry_side, "right": leg.right, "strike": number(leg.strike),
-                      "quantity": number(leg.entry_quantity - leg.exit_quantity), "entry_price": number(leg.entry_avg_price)} for leg in legs],
+                      "quantity": number(leg.entry_quantity - leg.exit_quantity), "entry_price": number(leg.entry_avg_price),
+                      "plain": plain_leg(leg)} for leg in legs],
             "link": f"/intelligence/episodes/{episode.pk}/report"})
     return fact("Open trades", {"count": len(rows), "trades": rows}, source="Live monitor", link="/intelligence/live", as_of=now)
 
@@ -233,18 +275,66 @@ def performance(mode=None, instance_id=None):
             continue
         if not (result.trades or {}) and not result.measures:
             continue
+        measures = {m: v for m in MEASURES if (v := (result.measures or {}).get(m))}
         row = {"strategy": result.name, "mode": row_mode.lower(), "currency": result.currency, "error": result.error or None,
-               "measures": {m: {"value": number(v.get("value"), 4), "status": v.get("status")} for m in MEASURES if (v := (result.measures or {}).get(m))}}
+               "measures": {m: {"value": number(v.get("value"), 4), "status": v.get("status")} for m, v in measures.items()},
+               "plain": _plain_measures(measures)}
         try:
             report = instance_report(result)
             whole, week = report.get("since_inception") or {}, report.get("week") or {}
             row["profit_since_start"] = number(whole.get("pnl"))
-            row["against_nifty"] = {"since_start": _numbers(whole), "last_week": _numbers(week), "notes": (report.get("notes") or [])[:2]}
+            row["against_nifty"] = {"since_start": _numbers(whole), "last_week": _numbers(week), "notes": (report.get("notes") or [])[:2],
+                                    "plain": {"since_start": _plain_returns(whole), "last_week": _plain_returns(week)}}
         except Exception:  # the comparison is extra; the scorecard's figures stand without it
             row["against_nifty"] = None
         rows.append(row)
     return fact("Performance", {"available": bool(rows), "as_of_day": run.as_of.isoformat(), "strategies": rows[:20]},
                 source="Strategy Scorecard", link="/weekly-cagr")
+
+
+PLAIN_MEASURES = {"absolute_return": "return", "cagr": "yearly_rate", "max_drawdown": "deepest_drop", "win_rate": "trades_won",
+                  "cost_drag": "charges_share", "sharpe": "sharpe", "profit_factor": "profit_factor"}
+
+
+def _too_early(status):
+    return "insufficient" in str(status or "").lower()
+
+
+def _percent(value, signed=False):
+    value = number(value, 6)
+    return None if value is None else f"{value * 100:{'+' if signed else ''}.2f}%"
+
+
+def _plain_measures(measures):
+    """The scorecard's figures as a person reads them: 0.0179 is "+1.79%", a win rate of 1.0 is "100.00%". "too_early" is true when
+    every figure is still marked Insufficient data, so the answer says it is too early to judge instead of listing them."""
+    out = {}
+    for key, item in measures.items():
+        value, label = item.get("value"), PLAIN_MEASURES[key]
+        if key == "profit_factor":
+            try:
+                infinite = value is not None and math.isinf(float(value))
+            except (TypeError, ValueError):
+                infinite = False
+            out[label] = "no losing trade yet" if infinite else (None if number(value) is None else f"{number(value):.2f}")
+        elif key == "sharpe":
+            out[label] = None if number(value) is None else f"{number(value):.2f}"
+        else:
+            out[label] = _percent(value, signed=key == "absolute_return")
+    out = {k: v for k, v in out.items() if v is not None}
+    out["too_early"] = bool(measures) and all(_too_early(item.get("status")) for item in measures.values())
+    return out
+
+
+def _plain_returns(row):
+    """Returns in a comparison with NIFTY as signed percentages; the other fields stay as they are in the raw numbers."""
+    out = {}
+    for key, value in (row or {}).items():
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and any(w in str(key) for w in ("return", "excess", "alpha")):
+            shown = _percent(value, signed=True)
+            if shown:
+                out[str(key)] = shown
+    return out
 
 
 def _numbers(row):

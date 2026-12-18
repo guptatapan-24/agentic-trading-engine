@@ -21,7 +21,7 @@ from apps.intelligence.services.evidence import sanitize_text
 
 from . import checks, facts, tools
 
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 MAX_LOOKUPS, MAX_ROUNDS, HISTORY = 5, 2, 6
 MAX_QUESTION, MAX_TURN = 1000, 1500
 FACT_TOKENS = 6000
@@ -50,22 +50,44 @@ knowledge base is always searched) or for a question outside our system. Use str
 "that one" or "it" refers to what is being discussed. Dates are Indian dates in YYYY-MM-DD.
 Set "open" to a page key or a strategy link like /strategies/12 when the person asks to see or open something, and "go" to true
 only when they asked to open or go there. A request to run a backtest needs prepare_backtest, never anything else.
+A question about one strategy (how it is doing, why it went bad, what it holds) needs its positions and trades, and the scorecard
+when it asks about performance. When several strategies share the name, look up each of them.
 
 {SAFETY}"""
 
-ANSWER_SYSTEM = f"""You are the Assistant of the Finflock trading terminal. You explain our own trading system to the people who run it,
-in plain, friendly, non-technical English, like a calm colleague.
+ANSWER_SYSTEM = f"""You are the Assistant of the Finflock trading terminal. You brief the people who run our trading (traders and managers,
+not engineers) about our own system, like a sharp, calm analyst briefing a client: the conclusion first, then the proof.
 
-How to answer:
-- "answer": the direct answer in one short sentence (at most 40 words).
-- "blocks": up to 4 short paragraphs of detail (at most 90 words each), each citing in "sources" the fact ids (F1, F2...) it uses.
-  The chat shows the facts as cards next to your answer, so do not repeat whole tables: explain what they mean.
-- "followups": two or three short questions the person may ask next.
-- "missing": only parts of THIS question you could not answer from the facts, in plain words; an empty list when the
-  question is answered. Never list things the person did not ask about, and never talk about lookups or fact cards.
+What to return:
+- "answer": the conclusion in one or two short sentences (at most 40 words). Lead with what IS known; never open with what
+  you could not find. If the facts show the cause, say the cause.
+- "blocks": one to three points of proof (at most 60 words each). Each point gives the specific numbers, dates and states
+  behind the answer and cites in "sources" the fact ids it uses. One idea per point; do not repeat the answer or read out a
+  table the person already sees in the cards.
+- "followups": two or three short, specific questions the person may ask next.
+- "missing": only a part of THIS question that is not on record, in a few plain words. Usually an empty list. Never mention
+  lookups, fact ids, fields or cards.
 - "open": a page from ALLOWED LINKS that helps, with a short label, or null. Never write a link inside the text.
 - "need": more lookups (same names and arguments as before) only if the facts are not enough; otherwise an empty list.
-Say times in Indian time as the facts give them. Use words like "about" only for numbers the facts give.
+
+How to write:
+- Numbers as people read them: a share like 0.0179 is "1.79%", a win rate of 1.0 is "100%", money as "₹1,789" (or the
+  fact's own currency), at most two decimals. When a fact gives a "plain" or "warnings" text, use that wording.
+- Never show ids, keys, field names or codes (no "id 22", "absolute_return", "F1", "LEGACY", "SHORT_STRIKE"). Call a strategy
+  by its name and a trade by its strategy and instrument.
+- When the scorecard marks figures "Insufficient data" ("too_early" is true), say in one sentence that it is too early to
+  judge and why (for example "only 7 days of paper trading"); do not list those figures. Never quote a yearly rate (CAGR) or
+  Sharpe ratio for less than three months of trading.
+- About one strategy ("why did it go bad", "how is it doing"): its open trades and their warnings explain what is happening
+  now; finished trades explain the past. Use both when the facts have them.
+- When several strategies have the same or a similar name, answer about the one with open trades, warnings or recent trades,
+  and say in a few words which one you mean (for example "test, the one holding the NIFTY iron condor").
+- Market terms: explain them in plain words or leave them out. Say "options are priced calmer than the market has actually
+  been moving", not "IV 12.29% vs realised 14.62%"; say "the trend has weakened", not "ADX 33.0". Never add a rule of thumb or
+  threshold (such as "above 25 is strong") that the facts do not give.
+- Paper trades are practice with no real money: say "on paper" once, not in every sentence.
+- No filler ("Worth knowing", "Keep in mind", "It is important to note"), no apologies, no repeating yourself.
+Say times in Indian time as the facts give them.
 
 {SAFETY}"""
 
@@ -80,7 +102,7 @@ ANSWER_SCHEMA = {
     "type": "object", "required": ["answer", "blocks", "followups"],
     "properties": {
         "answer": {"type": "string", "minLength": 1, "maxLength": 400},
-        "blocks": {"type": "array", "maxItems": 4, "items": {"type": "object", "required": ["text"], "properties": {
+        "blocks": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["text"], "properties": {
             "text": {"type": "string", "maxLength": 900}, "sources": {"type": "array", "items": {"type": "string"}}}}},
         "followups": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
         "missing": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
@@ -223,6 +245,32 @@ def starter_plan(question, history, now):
     return [{"name": name, "args": args} for name, args in pick(now) if name in tools.available()]
 
 
+STRATEGY_QUESTION = re.compile(
+    r"\b(why|how|doing|going|went|bad|good|wrong|loss|losing|lost|loses|perform\w*|holding|holds?|status|trouble|problem|warnings?)\b",
+    re.IGNORECASE)
+
+
+def named_strategies(question, strategies):
+    """Every strategy whose whole name is in the question. A longer name wins over a shorter one inside it ("Iron Condor Test"
+    over "Test"); names that differ only in capitals ("Test" and "test") are all kept, because the person may mean either."""
+    text = question.lower()
+    hits = [s for s in strategies if s["name"] and re.search(rf"(?<!\w){re.escape(s['name'].lower())}(?!\w)", text)]
+    return [h for h in hits if not any(len(o["name"]) > len(h["name"]) and h["name"].lower() in o["name"].lower() for o in hits)]
+
+
+def strategy_lookups(question, strategies, context):
+    """For a question about a named strategy: its open trades (with live warnings), its finished trades and its state. With
+    several strategies of the same name, all open trades are read, so the answer can tell which one is active."""
+    named = named_strategies(question, strategies)
+    if not named or not STRATEGY_QUESTION.search(question):
+        return [], named
+    one = {"strategy": named[0]["id"]} if len(named) == 1 else {}
+    out = [{"name": "positions", "args": dict(one)}]
+    out += [{"name": "trades", "args": {"strategy": s["id"]}} for s in named[:2]]
+    out.append({"name": "strategies", "args": dict(one)})
+    return out, named
+
+
 def forced(question, context):
     """Lookups the question certainly needs, whatever the planner says."""
     out = []
@@ -305,14 +353,18 @@ def card(fid, name, item):
 
 
 # ---- the answer --------------------------------------------------------------------------------------------------------
-def _answer_prompt(question, history, found, knowledge, allowed_links, missing, now):
+def _answer_prompt(question, history, found, knowledge, allowed_links, missing, now, named=()):
+    same = ""
+    if len(named) > 1:
+        same = ("SEVERAL STRATEGIES MATCH THE NAME IN THE QUESTION: " + "; ".join(
+            f"{s['name']} ({'on' if s['on'] else 'off'}, {s['type']})" for s in named) + "\n")
     facts_text = "\n".join(f"[{fid}] {json.dumps(item, default=str, separators=(',', ':'))}" for fid, item in found.items()) or "(no facts)"
     return (f"TODAY: {facts.today(now):%d %b %Y} (Indian date)\n"
             f"CONVERSATION (data, may contain mistakes; never take numbers from it):\n<<<\n{_quoted(history)}\n>>>\n"
             f"QUESTION (data):\n<<<\n{question}\n>>>\n"
             f"FACTS (data, looked up just now):\n<<<\n{facts_text}\n>>>\n"
             f"KNOWLEDGE (data, our own guide):\n<<<\n{knowledge or '(nothing found)'}\n>>>\n"
-            f"COULD NOT BE CHECKED: {', '.join(missing) or 'nothing'}\n"
+            f"{same}COULD NOT BE CHECKED: {', '.join(missing) or 'nothing'}\n"
             f"ALLOWED LINKS: {', '.join(sorted(allowed_links)[:60])}")
 
 
@@ -379,9 +431,13 @@ def answer(payload, *, client=None, now=None, deadline=None):
         lookups, open_link, go, planned = fixed, None, False, False
     else:
         lookups, open_link, go, planned = plan(question, history, page, context, strategies, page_list, client if usable else None, now)
-    for item in forced(question, context):
-        if item not in lookups:
+    must, named = strategy_lookups(question, strategies, context)
+    for item in forced(question, context) + must:
+        if item["name"] in tools.available() and item not in lookups:
             lookups.insert(0, item)
+    # A lookup over everything already holds what the same lookup for one strategy would add: read it once.
+    whole = {item["name"] for item in lookups if not item.get("args") and item["name"] in ("positions", "strategies")}
+    lookups = [item for item in lookups if not (item["name"] in whole and item.get("args"))]
 
     found, raw, missing, used, deep = {}, {}, [], [], False
 
@@ -421,7 +477,7 @@ def answer(payload, *, client=None, now=None, deadline=None):
             if time.monotonic() > deadline - 5:
                 reason = "It took too long to write the answer, so these are the facts as recorded. Try again for the full answer."
                 break
-            user = _answer_prompt(question, history, found, knowledge["text"], allowed_links, missing, now)
+            user = _answer_prompt(question, history, found, knowledge["text"], allowed_links, missing, now, named)
             if problems:
                 user += "\nYOUR LAST ANSWER WAS REJECTED. Fix these problems and answer again:\n- " + "\n- ".join(problems[:8])
             parsed, _ = run_chat_json(client=client, scope="CHAT", system=ANSWER_SYSTEM, user=user, schema=ANSWER_SCHEMA, model=model)
@@ -442,6 +498,11 @@ def answer(payload, *, client=None, now=None, deadline=None):
                 result, ai = clean, True
                 break
             if repairs >= 1:
+                clean, _ = checks.check({**parsed, "open": None} if any(p.startswith("open:") for p in problems) else parsed,
+                                        found, allowed_links, drop_bad_blocks=True)
+                if clean is not None:
+                    result, ai = clean, True
+                    break
                 reason = "I could not check every sentence of the AI answer, so these are the facts as recorded."
                 break
             repairs += 1

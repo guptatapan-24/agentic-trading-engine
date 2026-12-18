@@ -114,8 +114,8 @@ def attention(now=None, checks=None):
         if days is not None and days <= NEAR_EXPIRY_DAYS:
             when = "today" if days == 0 else "tomorrow" if days == 1 else "already"
             add(SERIOUS, f"The {t['instrument']} trade of {t['strategy']} {'has expired and still shows as open' if days < 0 else 'expires ' + when}", t["link"])
-        for text in t["serious_alerts"]:
-            add(SERIOUS, text, t["link"])
+        for text in t["warnings"]:
+            add(SERIOUS, f"{t['strategy']}: {text}", t["link"])
     for level, text, link in checks or []:
         add(level, text, link)
     return sorted(out, key=lambda item: item["level"] != SERIOUS)

@@ -96,8 +96,20 @@ def sentence_problems(text, allowed_numbers, *, max_words=MAX_BLOCK_WORDS):
     return problems
 
 
-def check(parsed, found, page_links):
-    """(clean answer or None, problems). Bad follow-ups are dropped; a bad sentence makes the whole answer go back for repair."""
+def check(parsed, found, page_links, *, drop_bad_blocks=False):
+    """(clean answer or None, problems). Bad follow-ups are dropped; a bad sentence makes the whole answer go back for repair.
+    With drop_bad_blocks (after the repair round), a detail paragraph that still fails is left out instead (R20: only checked
+    text is shown); the headline answer must still pass, and at least one paragraph must remain when there were any."""
+    if drop_bad_blocks:
+        keep = []
+        for block in parsed.get("blocks") or []:
+            cited = [s for s in block.get("sources") or [] if s in found]
+            unknown = [s for s in block.get("sources") or [] if s not in found]
+            if not unknown and not sentence_problems((block.get("text") or "").strip(), allowed_for(found, cited) if cited else allowed_for(found)):
+                keep.append(block)
+        if parsed.get("blocks") and not keep:
+            return None, ["blocks: no paragraph could be checked"]
+        parsed = {**parsed, "blocks": keep}
     problems = []
     every = allowed_for(found)
     head = (parsed.get("answer") or "").strip()

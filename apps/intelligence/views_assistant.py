@@ -6,6 +6,7 @@ A question always ends within the time limit: with the full answer, or with what
 import asyncio
 import json
 import logging
+import math
 import threading
 import time
 
@@ -38,8 +39,19 @@ def starters():
     return list(STARTERS)
 
 
+def _finite(value):
+    """JSON has no Infinity or NaN: a browser cannot read a line that holds one, and would drop the whole event."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
 def _line(event):
-    return (json.dumps(event, default=str, separators=(",", ":")) + "\n").encode("utf-8")
+    return (json.dumps(_finite(event), default=str, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
 
 
 def _start(work):
