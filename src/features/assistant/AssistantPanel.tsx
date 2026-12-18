@@ -5,7 +5,7 @@ import {useEffect, useRef, useState} from 'react'
 import {Link, useNavigate} from 'react-router-dom'
 import {assistantStatusQuery} from './api'
 import {FactCard} from './cards'
-import {HeadsUpMessage, TaughtList, TeachCard, WrongButton} from './extras'
+import {TaughtList, TeachCard, WrongButton} from './extras'
 import {useAssistant, type ChatMessage} from './store'
 
 const FALLBACK_STARTERS = ['What needs my attention today?', 'Why did no strategy trade today?', 'What are we holding right now?', 'What is TQS?']
@@ -32,7 +32,6 @@ function Reply({message, last}: {message: ChatMessage; last: boolean}) {
   const running = useAssistant((state) => state.running)
   const answer = message.answer
   const titles = Object.fromEntries(message.cards.map((card) => [card.id, card.title]))
-  if (message.headsUp) return <HeadsUpMessage item={message.headsUp} />
   return <div className="as-reply" aria-busy={message.status === 'running'}>
     {message.status === 'running' && <p className="as-working" role="status"><Loader2 className="spin" aria-hidden="true" />{message.steps[message.steps.length - 1] ?? 'Thinking'}…</p>}
     {answer && <p className="as-answer">{answer.answer}</p>}
@@ -41,7 +40,7 @@ function Reply({message, last}: {message: ChatMessage; last: boolean}) {
     {answer?.blocks.map((block, i) => <div key={i} className="as-block"><p>{block.text}</p>
       {block.sources.length > 0 && <small className="as-cites">From {block.sources.map((id) => titles[id] ?? id).join(', ')}</small>}</div>)}
     {message.cards.length > 0 && <div className="as-cards">{message.cards.map((card) => <FactCard key={card.id} card={card} />)}</div>}
-    {answer && answer.missing.length > 0 && <p className="as-muted as-missing">Could not check: {answer.missing.join('; ')}.</p>}
+    {answer && answer.missing.length > 0 && <p className="as-muted as-missing">Not on record: {answer.missing.map((m) => m.replace(/[.\s]+$/, '')).join('; ')}.</p>}
     {answer?.open && <Link className="as-button as-button-ghost" to={answer.open.link}>{answer.open.label}<ArrowUpRight aria-hidden="true" /></Link>}
     {answer?.teach && <TeachCard understood={answer.teach} />}
     {answer && !answer.ai && message.cards.length > 0 && <p className="as-note">Shown from the records, without AI wording.</p>}
@@ -86,7 +85,7 @@ export default function AssistantPanel() {
     onCancel: async () => stop(),
   })
   const status = useQuery(assistantStatusQuery())
-  const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant' && !m.headsUp)?.id
+  const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')?.id
   const [showTaught, setShowTaught] = useState(false)
 
   useEffect(() => {

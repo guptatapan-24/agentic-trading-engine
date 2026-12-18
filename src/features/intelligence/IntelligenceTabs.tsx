@@ -2,6 +2,7 @@ import {useQuery} from '@tanstack/react-query'
 import {NavLink} from 'react-router-dom'
 import {adminQueries} from './admin'
 import {AdminSignIn} from './AdminSignIn'
+import './intelligence.css'
 
 // Sub-navigation shared by the intelligence pages (one sidebar item, several views). Routes are unchanged:
 // "Today" is the former Sessions page and "Trades" the former Trade episodes page.

@@ -130,6 +130,12 @@
 /* Tabs with the admin sign-in on the right */
 .intel-tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
 .intel-tabs-row > .tabs { flex: 1 1 auto; }
+/* The tabs are links, not buttons: give them the same look as the shared .tabs buttons (styles/pages.css). */
+.intel-tabs-row > .tabs a { min-width: max-content; padding: .68rem .85rem; border-bottom: 2px solid transparent; color: var(--text-muted);
+  font-size: .75rem; font-weight: 650; text-decoration: none; }
+.intel-tabs-row > .tabs a:hover { color: var(--text); }
+.intel-tabs-row > .tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
+.intel-tabs-row > .tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .intel-admin { display: flex; align-items: center; gap: .6rem; font-size: .78rem; }
 .intel-admin svg { width: 15px; height: 15px; }
 .intel-admin > span, .intel-admin > button { display: inline-flex; align-items: center; gap: .35rem; }

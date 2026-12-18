@@ -101,7 +101,7 @@ export async function ask(payload: AskPayload, onEvent: (event: ChatEvent) => vo
   }
 }
 
-// ---- Teach, "This is wrong", heads-up -------------------------------------------------------------------------------------
+// ---- Teach, "This is wrong" ---------------------------------------------------------------------------------------------
 export type TeachKind = 'HOUSE_RULE' | 'IDEA' | 'FACT'
 export interface Understood {
   text: string
@@ -113,11 +113,8 @@ export interface Understood {
   explain: string
 }
 export interface Taught {id: number; kind: TeachKind; kind_label: string; text: string; strategy_key: string; author: string; status: 'ACTIVE' | 'RETIRED'; created_at: string; retired_reason: string}
-export interface HeadsUp {id: string; level: string; at: string; text: string; link: string; ask: string; context: {strategy?: number; trade?: number}}
 
 export const taughtQuery = () => ({queryKey: ['intelligence', 'assistant', 'taught'], queryFn: () => request<Taught[]>('intelligence/assistant/teach/')})
-export const headsUpQuery = () => ({queryKey: ['intelligence', 'assistant', 'heads-up'], queryFn: () => request<HeadsUp[]>('intelligence/assistant/heads-up/'),
-  refetchInterval: 60_000, retry: false})
 
 export function previewTeach(text: string) {
   return request<Understood>('intelligence/assistant/teach/preview/', {method: 'POST', body: JSON.stringify({text})})

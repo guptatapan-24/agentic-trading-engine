@@ -1,5 +1,5 @@
 import {create} from 'zustand'
-import {ask, type Answer, type AskPayload, type Card, type HeadsUp} from './api'
+import {ask, type Answer, type AskPayload, type Card} from './api'
 
 /** The conversation lives only in this browser tab's memory. A refresh, closing the tab, logging out or New chat ends it.
  *  Nothing here is written to localStorage or sent anywhere except the question being asked. */
@@ -14,7 +14,6 @@ export interface ChatMessage {
   answer?: Answer
   error?: string
   question?: string   // for an assistant message: the question it answers (Retry asks it again)
-  headsUp?: HeadsUp   // a message the Assistant brought without being asked
 }
 
 export interface Context {strategy?: number; trade?: number; run?: number}
@@ -29,9 +28,6 @@ interface AssistantState {
   watching: WatchedBacktest | null
   readyRun: {run: number; strategy: number; label: string} | null
   page: string
-  seen: string[]
-  unread: boolean
-  addHeadsUp: (items: HeadsUp[]) => void
   setOpen: (open: boolean) => void
   setWide: (wide: boolean) => void
   setPage: (page: string) => void
@@ -66,7 +62,7 @@ export function contextFrom(page: string, cards: Card[], previous: Context): Con
 }
 
 function history(messages: ChatMessage[]): AskPayload['history'] {
-  return messages.filter((m) => !m.headsUp && (m.status === 'done' || m.role === 'user')).slice(-HISTORY).map((m) => ({
+  return messages.filter((m) => m.status === 'done' || m.role === 'user').slice(-HISTORY).map((m) => ({
     role: m.role, text: m.role === 'user' ? m.text : [m.answer?.answer, ...(m.answer?.blocks.map((b) => b.text) ?? [])].filter(Boolean).join(' ').slice(0, 1500),
   }))
 }
@@ -100,14 +96,8 @@ export const useAssistant = create<AssistantState>((set, get) => {
   }
 
   return {
-    messages: [], open: false, wide: false, running: false, context: {}, watching: null, readyRun: null, page: '/', seen: [], unread: false,
-    setOpen: (open) => set(open ? {open, unread: false} : {open}),
-    addHeadsUp: (items) => {
-      const fresh = items.filter((item) => !get().seen.includes(item.id))
-      if (!fresh.length) return
-      set((state) => ({seen: [...state.seen, ...fresh.map((item) => item.id)], unread: !state.open,
-        messages: [...state.messages, ...fresh.map((item) => ({id: nextId(), role: 'assistant' as const, text: item.text, status: 'done' as const, steps: [], cards: [], headsUp: item}))]}))
-    },
+    messages: [], open: false, wide: false, running: false, context: {}, watching: null, readyRun: null, page: '/',
+    setOpen: (open) => set({open}),
     setWide: (wide) => set({wide}),
     setPage: (page) => set((state) => ({page, context: contextFrom(page, [], state.context)})),
     send: (question, context) => {

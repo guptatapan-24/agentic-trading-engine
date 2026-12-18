@@ -54,6 +54,7 @@ function Positions({card}: {card: Card}) {
     {t.pct_of_max_loss !== null && t.pct_of_max_loss !== undefined && <div className="as-meter" role="meter" aria-valuemin={0} aria-valuemax={100}
       aria-valuenow={Math.max(0, Math.min(100, t.pct_of_max_loss))} aria-label={`${pctValue(t.pct_of_max_loss, false, 1)} of the largest possible loss used`}>
       <span style={{width: `${Math.max(0, Math.min(100, t.pct_of_max_loss))}%`}} /><small>{pctValue(t.pct_of_max_loss, false, 1)} of the largest loss used</small></div>}
+    {(t.warnings ?? []).map((w: string, i: number) => <p key={i} className="as-warn"><AlertTriangle aria-hidden="true" />{w}</p>)}
   </li>)}</Rows>
 }
 
@@ -139,8 +140,9 @@ function Ideas({card}: {card: Card}) {
 function Performance({card}: {card: Card}) {
   const d = card.data
   if (!d.available) return <p className="as-muted">The scorecard has no figures yet.</p>
-  return <Rows>{d.strategies.slice(0, 6).map((s: any, i: number) => <li key={i}><span>{s.strategy} <small>({s.mode})</small></span>
-    <span>{s.profit_since_start === null || s.profit_since_start === undefined ? '—' : money(s.profit_since_start, s.currency)}</span></li>)}</Rows>
+  return <Rows>{d.strategies.slice(0, 6).map((s: any, i: number) => <li key={i}><span>{s.strategy} <small>({s.mode}{s.plain?.too_early ? ', too early to judge' : ''})</small></span>
+    <span>{s.profit_since_start === null || s.profit_since_start === undefined ? '—' : money(s.profit_since_start, s.currency)}
+      {s.plain?.return && <small> {s.plain.return}</small>}</span></li>)}</Rows>
 }
 
 function Backtests({card}: {card: Card}) {

@@ -136,9 +136,9 @@ test('Stop ends a slow answer at once', async () => {
   expect(useAssistant.getState().running).toBe(false)
 })
 
-// ---- phase 5: heads-up, Teach, "This is wrong", taught list ------------------------------------------------------------
+// ---- phase 5: Teach, "This is wrong", taught list ------------------------------------------------------------
 interface Sent {path: string; body: any; key: string | null} // eslint-disable-line @typescript-eslint/no-explicit-any
-function showMore(replies: ChatEvent[][], {headsUp = [] as unknown[], taught = [] as unknown[]} = {}) {
+function showMore(replies: ChatEvent[][], {taught = [] as unknown[]} = {}) {
   const sent: Sent[] = []
   let turn = 0
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -150,8 +150,7 @@ function showMore(replies: ChatEvent[][], {headsUp = [] as unknown[], taught = [
       return new Response(lines, {status: 200})
     }
     let data: unknown = {enabled: true, ai: true, forecasts: true, starters: []}
-    if (path.endsWith('/heads-up/')) data = headsUp
-    else if (path.endsWith('/teach/') && init?.method !== 'POST') data = taught
+    if (path.endsWith('/teach/') && init?.method !== 'POST') data = taught
     else if (path.endsWith('/teach/')) data = {id: 3, kind: body.kind, kind_label: body.kind === 'HOUSE_RULE' ? 'House rule' : 'Idea to test', text: body.text, status: 'ACTIVE'}
     else if (path.includes('/teach/3/')) data = {id: 3, status: 'RETIRED'}
     else if (path.endsWith('/report/')) data = {id: 1, status: 'OPEN'}
@@ -161,18 +160,6 @@ function showMore(replies: ChatEvent[][], {headsUp = [] as unknown[], taught = [
   render(<QueryClientProvider client={client}><MemoryRouter><Where /><Routes><Route path="*" element={<Assistant />} /></Routes></MemoryRouter></QueryClientProvider>)
   return sent
 }
-
-test('a heads-up arrives without asking, marks the button, and can be explained', async () => {
-  const user = userEvent.setup()
-  const sent = showMore([[answer({answer: 'The trade is close to its short strike.'}), {type: 'done'}]], {headsUp: [
-    {id: 'alert:4:1', level: 'SERIOUS', at: '2026-12-18T06:00:00Z', text: 'Weekly condor: NIFTY is close to the short strike', link: '/intelligence/episodes/7/report',
-      ask: 'Explain the alert on trade 7', context: {trade: 7}}]})
-  await user.click(await screen.findByRole('button', {name: 'Open the Assistant (new heads-up)'}))
-  expect(await screen.findByText(/NIFTY is close to the short strike/)).toBeInTheDocument()
-  await user.click(screen.getByRole('button', {name: 'Explain'}))
-  await waitFor(() => expect(sent).toHaveLength(1))
-  expect(sent[0].body).toMatchObject({question: 'Explain the alert on trade 7', context: {trade: 7}, history: []})
-})
 
 test('Teach shows what it understood and saves only after Confirm', async () => {
   const user = userEvent.setup()
@@ -228,7 +215,7 @@ test('a second click while an answer is coming does not ask again', async () => 
       await gate
       return new Response([answer(), {type: 'done'}].map((e) => JSON.stringify(e)).join('\n') + '\n', {status: 200})
     }
-    const data = path.includes('heads-up') || path.includes('/backtest') ? [] : {enabled: true, ai: true, forecasts: true, starters: []}
+    const data = path.includes('/backtest') ? [] : {enabled: true, ai: true, forecasts: true, starters: []}
     return new Response(JSON.stringify({ok: true, data, error: null, meta: {}}), {status: 200})
   }))
   const client = new QueryClient({defaultOptions: {queries: {retry: false}}})

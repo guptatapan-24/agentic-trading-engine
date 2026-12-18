@@ -1,9 +1,8 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {AlertTriangle, ArrowUpRight, BookmarkPlus, Check, Flag} from 'lucide-react'
+import {BookmarkPlus, Check, Flag} from 'lucide-react'
 import {useState} from 'react'
-import {Link} from 'react-router-dom'
 import {formatIst} from '../intelligence/time'
-import {reportAnswer, retireTaught, saveTeach, taughtQuery, type Answer, type HeadsUp, type TeachKind, type Understood} from './api'
+import {reportAnswer, retireTaught, saveTeach, taughtQuery, type Answer, type TeachKind, type Understood} from './api'
 import {useAssistant} from './store'
 
 /** Teach: shows what was understood; saved only when the person presses Confirm. */
@@ -46,17 +45,6 @@ export function WrongButton({question, answer}: {question: string; answer: Answe
     {send.isError && <p className="as-error" role="alert">{send.error.message}</p>}
     <div className="as-row"><button type="button" className="as-button" disabled={send.isPending} onClick={() => send.mutate()}>Send report</button>
       <button type="button" className="as-quiet" onClick={() => setOpen(false)}>Cancel</button></div>
-  </div>
-}
-
-export function HeadsUpMessage({item}: {item: HeadsUp}) {
-  const send = useAssistant((state) => state.send)
-  return <div className="as-headsup" role="status">
-    <p><AlertTriangle aria-hidden="true" /><span><b>Heads-up</b> · {formatIst(item.at)}<br />{item.text}</span></p>
-    <div className="as-row">
-      <button type="button" className="as-button as-button-ghost" onClick={() => send(item.ask, item.context)}>Explain</button>
-      <Link className="as-link" to={item.link}>Open<ArrowUpRight aria-hidden="true" /></Link>
-    </div>
   </div>
 }
 
