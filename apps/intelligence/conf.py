@@ -53,6 +53,43 @@ def context_enabled():
     return enabled() and bool(getattr(settings, "INTELLIGENCE_CONTEXT_ENABLED", False))
 
 
+def knowledge_enabled():
+    """Intelligence v2 knowledge base and its nightly Keeper. Separate from `enabled()` so it can be switched off alone."""
+    return enabled() and bool(getattr(settings, "INTELLIGENCE_KNOWLEDGE_ENABLED", False))
+
+
+def predictions_enabled():
+    """Intelligence v2 replays, forecasts, ideas and the learning engine. Needs the knowledge base (market days)."""
+    return knowledge_enabled() and bool(getattr(settings, "INTELLIGENCE_PREDICTIONS_ENABLED", False))
+
+
+def morning_enabled():
+    """Intelligence v2 morning insight. Needs the forecasts."""
+    return predictions_enabled() and bool(getattr(settings, "INTELLIGENCE_MORNING_ENABLED", False))
+
+
+def chat_enabled():
+    """Intelligence v2 Assistant (the chatbot). Needs the knowledge base; forecasts are used when they are on."""
+    return knowledge_enabled() and bool(getattr(settings, "INTELLIGENCE_CHAT_ENABLED", False))
+
+
+def chat_seconds():
+    return max(10, int(getattr(settings, "INTELLIGENCE_CHAT_MAX_TURN_SECONDS", 45)))
+
+
+def chat_per_minute():
+    return int(getattr(settings, "INTELLIGENCE_CHAT_PER_MINUTE", 10))
+
+
 def context_sources():
     raw = str(getattr(settings, "INTELLIGENCE_CONTEXT_SOURCES", "") or "")
     return [part.strip().lower() for part in raw.split(",") if part.strip()]
+
+
+def admin_session_seconds():
+    return int(getattr(settings, "INTELLIGENCE_ADMIN_SESSION_SECONDS", 8 * 3600))
+
+
+def admin_sign_in_limit():
+    """Sign-in attempts per minute and user."""
+    return int(getattr(settings, "INTELLIGENCE_ADMIN_SIGN_IN_PER_MINUTE", 5))

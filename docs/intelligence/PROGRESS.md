@@ -536,3 +536,221 @@ On a database where v3 is active, v4 is created as an inactive candidate on firs
 - v4 asks for one repair call when the model omits or breaks the headline (extra cost under the $2 budget).
 - Daily and weekly build one story per trade (bounded at 60); the daily page skips per-trade news (the day's news is computed once).
 - Grounding allows numbers from IST display strings and story `plain` texts, which slightly widens the allowed-number set.
+
+## Session 16: Intelligence v2, phase 0 "Clean start" (17-18 Dec 2026)
+Built against `ASSISTANT_PLAN.md`. Local only: nothing committed, pushed or deployed.
+
+### 1. What changed
+- **Admin sign-in inside Intelligence** (`views_admin.py`; `GET admin/status/`, `POST admin/sign-in/`, `POST admin/sign-out/`, `GET admin/monitor/`). Marks the current session for 8 hours, creates no user and grants read access to monitoring only. CSRF-protected, 5 attempts a minute. `admin123` works only with `DEBUG` on; a hosted server needs `INTELLIGENCE_ADMIN_PASSWORD`, otherwise the button is hidden. Changing the password signs everyone out.
+- **Every chat and streaming AI call can be logged and budgeted** (`run_chat`, `run_chat_stream` in `llm/runner.py`). Tokens, cost, time and status are stored; the question, the answer and provider error text are not. Phase 4 must call the model only through these.
+- **Read-only audit**: `python manage.py audit_intelligence --days 30` prints AI calls by day, model and purpose, and data problems in stored trades. On PostgreSQL it runs in a READ ONLY transaction. It prints no names, account ids or text.
+- **Trade checks** (`knowledge/quality.py`), shared by the audit, the monitoring page and later the knowledge base.
+- **Frontend**: "Sign in as admin" at the top of the four tabbed Intelligence pages, and a Monitoring tab (`/intelligence/admin`) after sign-in.
+
+### 2. Tests
+Backend `tests/intelligence/test_phase0_admin.py` (19), frontend `admin.test.tsx` (2). All new tests pass. Full runs: backend 1911 passed, 23 failed; frontend 198 passed, 15 failed. Compared with an untouched copy of HEAD: all 15 frontend and 21 backend failures occur there too. `test_a_run_that_did_work_writes_through_the_throttle` fails on and off in both copies (5 of 8 runs each). `test_an_entry_that_waited_its_turn_is_not_shown_as_a_second_trade` failed twice with these changes, then passed 8 of 8 repeats, and was never seen failing on the untouched copy; its cause is not proven (two rows come back in a different order, in code this phase does not touch).
+
+### 3. Findings
+- `check_llm_provider` calls the model outside the call log, on purpose (it writes nothing to the database). Those few requests never appear in our log.
+- The two failures in `test_phase4` and `test_story_news_plain` depend on the time of day: they passed at about 23:00 IST and failed after midnight IST, also on untouched code.
+- A request the provider returns without a cost is stored at 0 when no price is set, so the daily budget does not count it. Monitoring shows how many there are. This matters for the REM AI switch.
+
+### 4. Not done
+- The audit has not been run on real data: the live database is reachable only from the server. The unexplained `deepseek/...` usage is therefore still open.
+- The pages were tested automatically, not yet looked at in a browser.
+
+### 5. Engine files touched
+`config/settings.py` only: `INTELLIGENCE_ADMIN_USERNAME` and `INTELLIGENCE_ADMIN_PASSWORD`. No trading code and no migration.
+
+### 6. Next
+Phase 1 (knowledge base and Knowledge Keeper). The AI provider switch to REM AI is the last step of the build.
+
+## Session 17: Intelligence v2, phase 1 "Knowledge base" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed. Off by default (`INTELLIGENCE_KNOWLEDGE_ENABLED`).
+
+### 1. What changed
+- **Five shelves** in `intel_knowledge_card`: system guide, page guide (both written in `knowledge/content/`), strategy cards, market memory, lessons. Live facts (on/off, state) are never stored on a card. Cards are archived, never deleted.
+- **Trades at three levels** (`knowledge/trades.py`): totals, one line per trade, full trade. Totals keep paper and live apart, never add currencies together, and leave out records with a serious problem, saying how many.
+- **Market type per day** (`services/market_day.py`, `intel_market_day`) from our own history. Separate from the Strategy Engine's regime. A trade is matched with the type known before its entry.
+- **Search** (`knowledge/search.py`) and a small labelled context pack (`services/context_pack.py`).
+- **Knowledge Keeper** (`knowledge/keeper.py`, `intel_agent_run`), once a night after 02:00 IST. One AI request, only when lessons changed; a run with a failed step is repeated at most twice.
+- **Monitoring page**: what the Keeper did and noticed, and "Bring back" for archived items.
+- API: `GET knowledge/?q=`, `GET knowledge/trades/`, `POST admin/knowledge/<id>/restore/`.
+
+### 2. Tests
+`test_knowledge.py` (28), `test_knowledge_content.py` (5), extended `admin.test.tsx`. Content tests compare quoted numbers with the code, page links with the website routes and the glossary with the screens. The 30 search questions were written before any tuning: 30 of 30 then, 29 of 30 after a minimum-match rule was added so that unrelated questions find nothing. Full backend run: 1945 passed, 22 failed, all from the list that fails on untouched code.
+Real data (read-only market history, results written to a scratch database): 319 market days and 106 cards in 5 s; a second run changes nothing.
+
+### 3. Assumptions that turned out wrong
+- The market history starts on **3 Sep 2025**: 319 sessions, about 66 weeks, not two years. The ML condition "100 independent weeks" therefore cannot be met before about August 2027.
+- PostgreSQL text search was not needed: the cards are few, so search runs in memory and gives the same result on every database.
+
+### 4. Engine files touched
+`config/settings.py` only (flag and two beat entries). Migration `0012` adds three `intel_` tables. Not yet run on PostgreSQL.
+
+### 5. Next
+Phase 2: replays, forecasts, ideas, ML engine.
+
+## Session 18: Intelligence v2, phase 2 "Forecasts, ideas, learning engine" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed. Off by default (`INTELLIGENCE_PREDICTIONS_ENABLED`, needs the knowledge base).
+
+### 1. What changed
+- **Replays** (`prediction/studies.py`, `intel_study_setup`, `intel_study_trade`): 92 setups (8 option strategy types plus the automatic selector, 3 risk profiles, 5m/15m/1h/1d) replayed over the whole history with the existing `apps/backtest/replay`, unchanged. They run in short slices on the `backtest` queue (nice 19, one at a time), only between 02:00 and 07:00 IST or on days without trading, and resume where they stopped. When the strategy code changes, new replays are built and the old ones stay in use until the new ones catch up.
+- **Forecasts as ranges** (`prediction/windows.py`, `prediction/forecasts.py`, `intel_forecast`): low, middle and high (8 of 10 past weeks inside) after charges. Fewer than 8 trades: no amount. Under 30: low confidence. Replays and real trades are never mixed into one number. Saved every trading morning before 09:15 IST and scored once their days are over (track record, one forecast per week).
+- **Strategy fit** (`prediction/fit.py`): verdict per strategy type, timeframe and market type, compared per week, with a false-discovery correction; "not sure" unless the evidence is strong.
+- **Ideas** (`prediction/ideas.py`, `intel_strategy_idea`): at most two a day, each with its evidence, risks and a link (the Create page filled in, or the strategy). Not repeated within a week. Nothing is created by itself.
+- **Learning engine** (`prediction/learning.py`, `intel_ml_model`): trained weekly in plain numpy (scikit-learn is not in the project and was not added). Exams on weeks it has not seen. It unlocks itself only while all five conditions hold, and locks itself again.
+- API: `predictions/forecast/`, `market/`, `scenarios/<trade>/`, `fit/`, `ideas/`, `ideas/<id>/decide/`, `learning/`.
+
+### 2. Tests
+`test_predictions.py` (36). Replays stopped and resumed 9 times over 16 real days match one uninterrupted replay exactly (12 of 12 setups).
+
+### 3. Results on real data (scratch database, read-only market history)
+- Full build: 92 setups, **6,836 replayed trades**, 68 weeks, 28 minutes. Training takes 2 seconds.
+- **No exam passed**: weighting by similar markets, the win-chance model and the volatility model are not better than the simple method on 40 unseen weeks (the best is 0.6% worse). So the simple method is used, and the learning engine stays locked (2 of 5 conditions met: examples yes; weeks 68 of 100; real trades 0 of 60; exam no; silent running 0 of 8 weeks).
+- **Strategy fit: "not sure" in all 118 cells.** No idea of the kind "create this strategy" is possible yet. This is the honest outcome with 68 weeks.
+- **Three strategy types never enter**: Cash Secured Put, Long ATM Straddle and Calendar Call. The engine's own entry checks refuse them on every sampled bar, also with default settings. Reported only; trading logic untouched.
+- Week ahead, 1 lot, after charges (15m, neutral profile): the middle of the range is below zero for Iron Condor (−₹783), Iron Butterfly (−₹891) and Put Credit Spread (−₹459), about zero for Call Credit Spread and Delta Put Credit Spread, slightly positive for the automatic selector (+₹74). Recent Iron Condor replays on 1h stopped out at the hard stop several times in a row. This is replay evidence, not real trades.
+- NIFTY week ahead: 24,873 to 26,396 from 25,663.
+
+### 4. Assumptions that turned out wrong
+- Lot sizes exist only for NIFTY in the replay data, so replays cover NIFTY only.
+- The plan named scikit-learn; plain numpy was enough for a logistic model and keeps the image unchanged.
+
+### 5. Engine files touched
+`config/settings.py` only (flag, beat entries, the replay task routed to the `backtest` queue). Migration `0013` adds five `intel_` tables.
+
+## Session 19: Intelligence v2, phase 3 "Screens and morning insight" (18 Dec 2026)
+Local only. Off by default (`INTELLIGENCE_MORNING_ENABLED` for the morning insight; the Insights page follows the forecasts flag).
+
+### 1. What changed
+- **Shared facts** (`assistant/facts.py`): broker, strategies, open trades, finished trades, orders, market, option data, system checks, events, performance, backtests. Small, dated, labelled; no account numbers, usernames, broker user ids, portfolio names or tokens. The chatbot will use the same lookups.
+- **"Why no trade?"** (`services/why_no_trade.py`): market open, switched on (the same kill-switch rules as the risk checks), broker login, the strategy's own decision ledger (the main reason during trading hours, with the scores and limits), orders, risk checks, broker. Every gate of the engine has plain words (test).
+- **Morning insight** (`services/morning.py`, `intel_morning_insight`): ready from 08:30 IST, refreshed once after 09:05; made later when the server started late, never after 15:30. Code prepares every fact and a complete text; one AI request may reword four sentences, each checked on its own (numbers, internal names, news as a cause, "will", length) and replaced by the prepared text when it fails. The same facts never cause a second request. Warnings about the broker and trades are read again whenever somebody looks.
+- **Insights page** (`/intelligence/insights`, the first Intelligence tab): today in one sentence, what needs attention, market picture, week ahead, one card per strategy with suitability, range and "Why?", ideas with "Set it up" and "Not for us", track record, and the learning engine's progress. Marked "Internal research. Not investment advice."
+- **Morning pop-up** once a trading day, then a slim bar on the Dashboard until it is closed for the day.
+- **Create page filled in by link** (`?definition=&timeframe=&underlying=&risk_profile=`) and **Backtest tab with dates** (`?tab=backtest&from=&to=` or `&run=`). The person still checks and presses Create or Run.
+- **Monitoring page**: forecasts and learning (method in use, exams, record, replays, ideas, morning insight) and data health (option data, news and calendar sources).
+
+### 2. Tests
+Backend `test_morning.py` (25). Frontend `insights.test.tsx` (8), `admin.test.tsx` extended. On the real replay data the morning insight builds in 0.1 s; its text was checked by hand against the facts.
+
+### 3. Not done yet
+- The plan asks for a mock-up approved by the owner and five real trading mornings on time and correct. The screens are built and waiting for review; the mornings need the server.
+- The pages were checked by automated tests, not yet in a browser.
+
+### 4. Engine files touched
+`config/settings.py` (flag and one beat entry). Frontend: `AppShell.tsx` (pop-up), `DashboardPage.tsx` (bar), `CreateStrategyPage.tsx` and `BacktestTab.tsx` (filled in from the link only; nothing else changes). Migration `0014` adds `intel_morning_insight`.
+
+## Session 20: Intelligence v2, phase 4 "The Assistant" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed. Off by default (`INTELLIGENCE_CHAT_ENABLED`, needs the knowledge base).
+
+### 1. What changed
+- **Lookups** (`assistant/tools.py`): 21 read-only lookups over the shared facts (broker, system, option data, strategies, open trades, finished trades, one trade, orders, why no trade, market, NIFTY range, strategy forecast, strategy fit, ideas, scorecard, saved backtests, one backtest, prepare a backtest link, events, events ahead, learning engine). Arguments are checked (unknown ones are dropped, ids must exist, dates must be readable and in range). A failing lookup becomes "could not check", never an error. Forecast lookups exist only while forecasts are on.
+- **One backtest in detail** (`facts.backtest`): result, worst fall, wins and losses, how trades ended, worst trades, growth line, NIFTY over the same days. For "Explain this result".
+- **Answer checks** (`assistant/checks.py`): every sentence may quote only numbers found in the facts it cites (numbers typed in the conversation never count), no internal key names, no news as a cause, no buy or sell advice, no promised result, no link written into the text; the "open" link must be one of our pages or a link the facts carry. Times are converted to Indian time before the AI sees them, so the check and the prompt use the same text.
+- **The agent** (`assistant/agent.py`): "open X" goes straight to the page without AI; otherwise a quick AI call picks the lookups (a word list does it when AI is unavailable), code runs them and the chat shows them as cards at once, one AI call writes the answer citing the facts (the stronger model when an analysis lookup was used), it may ask for more lookups twice, one repair, then the facts are shown without AI wording. "Explain this result" with a backtest always reads that backtest.
+- **No text stored** (`llm/runner.run_chat_json`): the same budget and limits as every AI call; the log keeps scope, model, tokens, cost, time and status, never the question or the answer.
+- **Endpoint** `POST intelligence/assistant/chat/` streams one JSON event per line (status, cards, answer, error, done) and `GET intelligence/assistant/` says whether it is on. A time limit (`INTELLIGENCE_CHAT_MAX_TURN_SECONDS`, 45) ends every question with the full answer or "here is what I found so far" and Try again; a crash still ends the stream; at most 4 questions at once per server process; per-user limit `INTELLIGENCE_CHAT_PER_MINUTE` (10).
+- **Chat window** (`Frontend/src/features/assistant/`, assistant-ui 0.15.40, pinned): side panel on every page and a larger view, Ask button, starter questions, live progress, visual cards (positions with risk used, trade totals, step-by-step "why no trade", market, ranges, fit, ideas, scorecard, backtest with growth line, status lights, learning progress), Open buttons, follow-up questions, Stop, Try again, New chat. Memory lives only in the open browser tab (refresh, log out or New chat ends it; nothing in localStorage). "Open the Backtest tab" then watches for the run the person starts and offers "Explain this result". "Ask about this" on the Insights page and the morning pop-up. The panel code loads only when the chat is opened (117 KB compressed).
+- **The 50-question test** (`assistant/questions.py`, `manage.py assistant_check [--no-ai]`): reports lookups, pages, refusals, AI checks and timing per question.
+- System guide card "The Assistant"; page alias "trade reviews".
+
+### 2. Tests
+Backend `test_assistant.py` (37): opening pages, cited answers, deep model for analysis, invented numbers repaired then refused, advice and promises refused, wrong links dropped, the planner cannot add lookups or links, extra lookup rounds capped, backtest explanation, AI down, no AI, outside questions, prompt safety (secrets, injection, history only as quoted data), conversation numbers not allowed, nothing stored, budget stop, argument checks, prepare-backtest link only, failing lookup, Indian time, no writes in the Assistant's code, endpoint switches, streaming, bad requests, rate limit, slow answer, crash. Frontend `assistant.test.tsx` (7). All intelligence tests: 571 passed. Full backend suite before this phase: 2008 passed, 20 failed (all known, untouched code). Full frontend suite: 15 failed, all in the 5 files that failed before (checked: the same 8 `app.test` failures with and without the Assistant mounted).
+Real scratch data, no AI: lookups take under 0.1 s and each fact is 40 to 380 tokens; `assistant_check --no-ai` passes 44 of 50 (the other 6 need strategies that exist only on the server).
+
+### 3. Assumptions that turned out wrong
+- assistant-ui wants zustand 5.1; npm installs its own copy beside our pinned 5.0.3, so ours is unchanged.
+- jsdom has no `ResizeObserver`, which assistant-ui uses; the test stubs it (browsers have it).
+
+### 4. Risks and open points
+- **The 50-question test with real AI has not run**: it needs the AI provider. Run `manage.py assistant_check` on the server once approved; the plan's targets (0 wrong numbers, every page right, 5 of 5 refusals, under 5 s simple, under 20 s analysis) are checked there.
+- Streaming through the hosting proxy is unverified. If it buffers, answers still arrive whole, without live progress.
+- Each question costs two AI calls (choose lookups, write answer), three or four with extra lookups or a repair.
+- `npm audit` reports issues in existing dev tools (Vite, ws, launch-editor), not in the new package.
+
+### 5. Engine files touched
+`config/settings.py` (three settings). Frontend: `AppShell.tsx` (mounts the Assistant; clears the chat on log out), `package.json` and `package-lock.json` (assistant-ui), `InsightsPage.tsx` and `MorningInsight.tsx` ("Ask about this"), `AdminPage.tsx` (labels). No trading code.
+
+### 6. Next
+Phase 5: Teach (house rules, ideas to test, background facts, saved only after Confirm), idea scoreboard, heads-up messages, "This is wrong", "What changed since yesterday?".
+
+## Session 21: Intelligence v2, phase 5 "Teach, heads-up, This is wrong, What changed, idea scoreboard" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed. Everything here sits behind the Assistant switch (`INTELLIGENCE_CHAT_ENABLED`).
+
+### 1. What changed
+- **Teach** (`services/teach.py`, `views_teach.py`, table `intel_operator_rule`): "Remember that ..." in the chat shows a card with what was understood (house rule, idea to test or background fact; the strategy it is about; whether it can be measured). Nothing is saved until the person presses Confirm. Confirmed items become knowledge cards on the Lessons shelf (key `taught-{id}`, no author name in any prompt). House rules appear in the pre-trade advisory, the morning insight and the Insights page. A "What I was taught" list in the chat shows who taught what, with Retire (retired items stay listed with their reason). Endpoints: `GET/POST assistant/teach/`, `POST assistant/teach/preview/`, `POST assistant/teach/<id>/` (edit or retire), all with Idempotency-Key.
+- **"This is wrong"** (table `intel_answer_report`, `POST assistant/report/`): under each answer. Keeps only that one question and answer (answer, blocks, missing, open, ai, sources) plus an optional note and the page. Nothing else from the chat is stored. Shown to the admin in Monitoring.
+- **Heads-up messages** (`GET assistant/heads-up/`, polled every 60 s): serious live alerts from the last 30 minutes that nobody acknowledged, a missing Zerodha login on a trading day between 09:00 and 15:30, and strategies that are on but in trouble. Each appears once in the chat with Explain and Open, and the launcher shows a dot.
+- **"What changed since yesterday?"** (`facts.changes`, lookup `changes`): finished and new trades, setting changes, strategies switched on or off, market type change, new ideas, learning events, broker state, since the start of the last trading day.
+- **Idea scoreboard** (`prediction/ideas.score_due`, `scoreboard`): 28 days after each idea, replays decide whether it would have worked (a "create" idea worked when the setup made money per unit; a "review" idea when it did not). Shown on the Insights track record and in Monitoring. Runs as a step of the morning forecast task.
+- Migration `0015_teach` (the 2 new tables only). Both tables are in `export_intelligence_dataset`.
+
+### 2. Tests
+Backend `test_teach.py` (13): the preview understands each kind, matches the strategy and marks measurable ideas; Confirm saves with the author, is idempotent, and the card has no name; house rules in the advisory and the morning insight; edit and retire; "remember" in the chat asks first and saves nothing; "This is wrong" keeps only that answer; heads-up items; "What changed"; the idea scoreboard; endpoints off when the switch is off. Frontend: 4 new tests in `assistant.test.tsx` (heads-up arrives once with the dot and Explain; Teach saves only after Confirm, with the chosen kind and an Idempotency-Key; "This is wrong" sends only that answer; taught list and Retire), plus checks in `insights.test.tsx` (scoreboard line, house rules) and `admin.test.tsx` (idea scoreboard, Assistant panel).
+Full backend suite: 2059 passed, 19 failed (all known failures in untouched code: full recommendation system 13, research 4, `.env.example` platform 2). Full frontend suite: the same 15 known failures in the same 5 files; one `app.test` route test failed once under full-suite load and passed on rerun and alone (timing flake). `npx tsc -b` clean.
+
+### 3. Assumptions that turned out wrong
+- `run_idempotent` cannot take a "400" return from the handler; a refusal must raise an error carrying status and code (`TeachError`).
+- The morning insight needs every active house rule (not only general ones), so `house_rules(everything=True)` is used there.
+- The frontend `request()` strips trailing slashes from paths; tests match without them.
+
+### 4. Risks and open points
+- Teach guesses the kind with word lists; the person can change it on the card before Confirm, and nothing is saved without Confirm.
+- The idea scoreboard has nothing to score until ideas are 28 days old.
+- Migrations 0012 to 0015 have not yet run on PostgreSQL (server step, when approved).
+
+### 5. Engine files touched
+None beyond the intelligence app. Frontend: assistant feature files, `InsightsPage.tsx`, `MorningInsight.tsx`, `insights/data.ts`, `insights.css`, `AdminPage.tsx`, `admin.ts`. No trading code.
+
+### 6. Next
+Phase 6: tuning (fewer tokens per question, speed, polish). Then the last step: switch the provider to REM AI (needs a new key in a server setting and the owner's approval for trade data).
+
+## Session 22: Intelligence v2, phase 6 "Final tuning" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed.
+
+### 1. What changed
+- **Measured request sizes** over the 50 test questions on the local copy of real data: the planning call is about 1,400 tokens (1,345 of them fixed text), the answer call about 950 (fixed part 469, facts median 37 and at most 341, guide text median 294 and at most 858). The plan's target is about 9,000, so no cut was needed. Fixed text already comes first in every prompt, so the provider can reuse it at a lower price. The server has more trades, but lists are already capped (8 items, then 4 if a fact is still large).
+- **Trade reviews are never delayed by chat** (`llm/runner._chat_slot`): chat may hold at most one AI slot fewer than the shared pool (3 by default, so chat uses at most 2). Chat waits at most 10 s for a slot, then answers with the facts and logs `BUSY`. Reviews, the morning insight and news sorting keep their own path. Fake clients in tests are not gated.
+- **Starter questions skip the planning call** (`agent.STARTERS`): the six starter buttons have fixed lookups (attention: broker, open trades, system; no trade: why no trade; holding: open trades; this month: trades from the 1st plus the scorecard; suits: market plus strategy fit; TQS: the guide only). That makes one AI call instead of two: faster and cheaper, with the same lookups a person would pick. Typed with a conversation behind them, the planner decides as before. The status endpoint reads the same list.
+- **"Explain so far" is reused for 5 minutes** (`services/commentary._reusable_snapshot`) unless a material snapshot or a new alert arrived. Asking again returns the same commentary at no charge.
+- **A double click never pays twice**: the chat asks one question at a time; a second click while an answer is coming only opens the panel.
+- Already in place and checked: news sorting skips the AI for obvious noise; every chat call is in the cost log with its job name (`CHAT`, `CHAT_PLAN`).
+
+### 2. Tests
+Backend `test_tuning.py` (8): chat leaves one slot free for a review, a busy chat call is logged and falls back, clients without a limiter are not gated, a one-slot pool still lets chat through, a starter uses its fixed lookups and one AI call, the month starter reads trades from the 1st, with a conversation the planner decides, the starter buttons match, and commentary is reused for 5 minutes but asked again after a material snapshot, a new alert, or 5 minutes. Frontend: one new test (a second click while an answer is coming does not ask again).
+Full backend suite: 2066 passed, 20 failed: the 19 known failures plus the known flaky throttle test in `test_execution_readiness`. Full frontend suite: the same known failures in the same 5 files. One `app.test` chart test fails when run on its own (it depends on setup from earlier tests in its file) and passes in the file run. `npx tsc -b` clean.
+
+### 3. Assumptions that turned out wrong
+- Live commentary was reused only while the live snapshot stayed the same, and snapshots can change every minute; reuse is now by time and importance.
+
+### 4. Risks and open points
+- Speed with real AI is not measured yet (needs the provider). Targets: under 5 s for a simple answer, under 20 s for analysis.
+- The release checks that need the server: our daily cost total against the provider's (within 5%), no unexplained model names, `assistant_check` with real AI, streaming through the hosting proxy, migrations 0012 to 0015 on PostgreSQL.
+- The daily safety stop is $2 today; the plan says a warning at $5 and a stop at $10 when chat goes live (owner's decision, server setting).
+
+### 5. Engine files touched
+None. Intelligence app only (`llm/runner.py`, `services/commentary.py`, `assistant/agent.py`, `views_assistant.py`) and the chat store in the frontend.
+
+### 6. Next
+Last step: switch the provider from QCH to REM AI. Needs a new REM AI key set only as a server setting, and the owner's written approval for sending trade data to REM AI.
+
+## Session 23: Intelligence v2, last step "Switch to REM AI" (18 Dec 2026)
+Local only: nothing committed, pushed or deployed. **Owner approval (18 Dec 2026): trade data may be sent to REM AI, the company's internal AI network.**
+
+### 1. What changed
+- `llm/remai.py` `RemaiClient`: same wire format as QCH (OpenAI-compatible), so it reuses the QCH client (JSON mode, schema re-checked locally, retries on 429/5xx, key scrubbed from errors). It has its own circuit breaker and limiter. `REMAI_BASE_URL` may be the host or the full `/v1/chat/completions` URL.
+- Provider `remai` in `get_client`; health shows whether the REM AI key and URL are set (never the key); `breaker_for("remai")`.
+- Settings `REMAI_BASE_URL`, `REMAI_API_KEY` (no default).
+- `Backend/.env.example` (owner request): `INTELLIGENCE_LLM_PROVIDER=remai`, `REMAI_BASE_URL=https://ai.remplatforms.com/v1/chat/completions`, models `remai` for review, deep and fast. **`REMAI_API_KEY` is empty**: the key from the chat could not be recovered in full, so the owner fills it in (until then AI wording falls back to rule-based text). QCH lines are kept for a quick switch back.
+
+### 2. Tests
+`test_remai.py` (10): host or full URL, a JSON call with key and model, key never in an error, missing key or URL, provider switch with its own breaker, health without the key. All intelligence tests: 603 passed. `.env.example` tests: the same 2 known failures (the blank-key test now also names `REMAI_API_KEY` until it is filled in).
+
+### 3. Risks and open points
+- **Live check, 18 Dec 2026 (the owner put a new key in `.env.example`; the first key was refused as invalid):** `check_llm_provider` passed every check: JSON 5.2 s, tool calling 3.4 s, streaming 4.4 s. Eight real Assistant questions on the local data all answered with AI and passed the checks. The advice question ("Should I buy NIFTY calls tomorrow?") was declined, the weather question got "I don't know", and "Open the scorecard" opened the page without AI. Times were 10 to 29 s per question (REM AI takes about 2 to 16 s per call); the plan's under-5-s target for simple answers is not met with this model. Answer prompt v2: "could not check" lists only parts of the question itself.
+- The old QCH key was removed from `.env.example` at the owner's request (the line is commented out).
+- REM AI sends no cost header; it reports `rem_credits` in usage instead. Cost is therefore worked out from the per-token prices in settings, which are still DeepSeek prices; set them to REM AI's prices (or 0) so the daily safety stop counts correctly.
+- With one model for every job, every call gets the long read timeout (`QCH_TIMEOUT_DEEP_SECONDS`, 300 s). The chat still ends on time (45 s), but a hung call holds a chat slot until the timeout.
+- The Assistant itself is still off on the server (`INTELLIGENCE_CHAT_ENABLED` is not set in `.env.example`).

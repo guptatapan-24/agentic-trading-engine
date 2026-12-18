@@ -18,6 +18,9 @@ TABLES = [
     ("run_config_snapshots", m.RunConfigSnapshot), ("prompt_templates", m.PromptTemplate),
     ("operator_events", m.OperatorEvent), ("report_artifacts", m.ReportArtifact), ("session_records", m.SessionRecord),
     ("context_items", m.ContextItem), ("episode_context", m.EpisodeContext), ("daily_briefs", m.DailyBrief), ("context_sources", m.ContextSource), ("change_points", m.ChangePointState),
+    ("knowledge_cards", m.KnowledgeCard), ("market_days", m.MarketDay), ("agent_runs", m.AgentRun),
+    ("study_setups", m.StudySetup), ("study_trades", m.StudyTrade), ("forecasts", m.Forecast), ("strategy_ideas", m.StrategyIdea), ("ml_models", m.MlModel),
+    ("morning_insights", m.MorningInsight), ("operator_rules", m.OperatorRule), ("answer_reports", m.AnswerReport),
 ]
 
 

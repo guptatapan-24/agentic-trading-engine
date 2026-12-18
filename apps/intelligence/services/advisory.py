@@ -164,12 +164,16 @@ def build_advisory(strategy_key, parameters, *, instance=None, instrument_symbol
         lines.append(f"Track record, {row['scope']} ({row['currency']}): n = {row['n']}, {row['wins']} winning"
                      + ("" if row["mean_return_bps"] is None else f", mean {row['mean_return_bps']:.0f} bps")
                      + ("" if row["ci_low_bps"] is None else f" (interval {row['ci_low_bps']:.0f} to {row['ci_high_bps']:.0f})") + ".")
+    from apps.intelligence.services.teach import house_rules
+
+    rules = house_rules(strategy_key, getattr(instance, "pk", None))
+    lines += [f"House rule: {rule}" for rule in rules]
     if not lines:
         lines.append("No history yet for this strategy: nothing to compare against. Early trades are noise, not evidence.")
     payload = {
         "trigger": trigger, "strategy_key": strategy_key, "parameters": parameters, "severity": severity, "summary": " ".join(lines)[:2000],
         "lines": lines, "lessons": lessons, "stats": stat_rows, "open_suggestion_ids": open_ids,
-        "calibration_warnings": calibration, "comparisons": comparisons,
+        "calibration_warnings": calibration, "comparisons": comparisons, "house_rules": rules,
         "requires_ack": bool(severity == PreTradeAdvisory.Severity.HIGH and getattr(settings, "INTELLIGENCE_ADVISORY_REQUIRE_ACK", False)),
         "note": "Advice only. It never blocks creating, changing or activating a strategy.",
     }

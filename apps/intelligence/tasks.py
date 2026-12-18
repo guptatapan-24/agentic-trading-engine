@@ -439,3 +439,109 @@ def weekly_reviews():
     except Exception:
         logger.exception("intelligence: weekly review sweep failed")
         return {"error": True}
+
+
+# ------------------------------------------------------------------------------------------------
+# Intelligence v2: knowledge base
+# ------------------------------------------------------------------------------------------------
+@shared_task(name="apps.intelligence.tasks.knowledge_keeper")
+def knowledge_keeper():
+    """Runs often, works once a night (after the option data is loaded) and once right after it is first switched on."""
+    if not conf.knowledge_enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .knowledge import keeper
+
+        return keeper.run_if_due()
+    except Exception:
+        logger.exception("intelligence: knowledge keeper failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.refresh_strategy_cards")
+def refresh_strategy_cards():
+    """Bring the strategy cards up to date soon after a trade finishes or settings change."""
+    if not conf.knowledge_enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .knowledge import builder
+        from .models import IntelCursor
+
+        cursor, created = IntelCursor.objects.get_or_create(name="knowledge-strategies")
+        started = timezone.now()
+        if not created and not builder.strategies_changed_since(cursor.updated_at):
+            return {"skipped": "unchanged"}
+        result = builder.refresh_shelf("STRATEGY", started)
+        IntelCursor.objects.filter(pk=cursor.pk).update(updated_at=started)
+        return {"written": result["written"], "archived": result["archived"]}
+    except Exception:
+        logger.exception("intelligence: refresh_strategy_cards failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.study_replays")
+def study_replays(force=False):
+    """A few minutes of replays, only while the market is closed; trains the learning engine once a week when they are complete."""
+    if not conf.predictions_enabled():
+        return {"skipped": "disabled"}
+    try:
+        from datetime import timedelta
+
+        from .prediction import learning, studies
+        from .prediction.forecasts import is_trading_day
+        from .services.market_day import IST
+
+        local = timezone.now().astimezone(IST)
+        if not force and is_trading_day(local.date()) and not 2 <= local.hour < 7:
+            return {"skipped": "only at night and on days without trading"}
+        result = studies.run_slice()
+        if result["status"] == "READY":
+            newest = learning.latest("WIN_CHANCE")
+            due = newest is None or (local.weekday() >= 5 and timezone.now() - newest.created_at > timedelta(days=5))
+            if due:
+                result["training"] = learning.train()
+        return result
+    except Exception:
+        logger.exception("intelligence: study_replays failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.morning_forecasts")
+def morning_forecasts():
+    """Score what has become known, then save this morning's forecasts and ideas. Repeats until 09:15 IST; saved ones stay."""
+    if not conf.predictions_enabled():
+        return {"skipped": "disabled"}
+    out = {}
+    try:
+        from .models import Forecast
+        from .prediction import forecasts, ideas
+        from .services.market_day import IST
+
+        local = timezone.now().astimezone(IST)
+        if not (7, 30) <= (local.hour, local.minute) < (9, 15):
+            return {"skipped": "only in the morning"}
+        if Forecast.objects.filter(made_on=local.date(), target="MARKET").exists():
+            return {"skipped": "done"}
+        for name, step in (("scores", forecasts.score_due), ("idea_scores", ideas.score_due), ("ideas", ideas.make_daily), ("forecasts", forecasts.make_daily)):
+            try:
+                out[name] = step()
+            except Exception:
+                logger.exception("intelligence: morning step %s failed", name)
+                out[name] = {"error": True}
+        return out
+    except Exception:
+        logger.exception("intelligence: morning_forecasts failed")
+        return {"error": True}
+
+
+@shared_task(name="apps.intelligence.tasks.morning_insight")
+def morning_insight():
+    if not conf.morning_enabled():
+        return {"skipped": "disabled"}
+    try:
+        from .services import morning
+
+        return morning.run_if_due()
+    except Exception:
+        logger.exception("intelligence: morning insight failed")
+        return {"error": True}

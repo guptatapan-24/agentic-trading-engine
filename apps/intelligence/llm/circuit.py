@@ -41,8 +41,9 @@ class CircuitBreaker:
 
 
 qch_breaker = CircuitBreaker()
+remai_breaker = CircuitBreaker()
 
 
 def breaker_for(provider):
     """The breaker of the configured provider (health and metrics report this one)."""
-    return qch_breaker
+    return remai_breaker if provider == "remai" else qch_breaker

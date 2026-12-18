@@ -870,3 +870,254 @@ class ChangePointState(models.Model):
         db_table = "intel_change_point"
         constraints = [models.UniqueConstraint(fields=["strategy_key", "currency", "metric"], name="intel_changepoint_uniq")]
 
+# ---- Intelligence v2 (ASSISTANT_PLAN.md) ------------------------------------------------------------------------------
+class KnowledgeCard(models.Model):
+    """One card of the knowledge base. Cards are derived: the sources (guides, trades, lessons) stay the truth, so a card
+    can always be rebuilt. The Knowledge Keeper may archive a card, never delete one."""
+
+    class Shelf(models.TextChoices):
+        SYSTEM = "SYSTEM"
+        PAGE = "PAGE"
+        STRATEGY = "STRATEGY"
+        MARKET = "MARKET"
+        LESSON = "LESSON"
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE"
+        ARCHIVED = "ARCHIVED"
+
+    key = models.CharField(max_length=96, unique=True)
+    shelf = models.CharField(max_length=10, choices=Shelf.choices)
+    title = models.CharField(max_length=160)
+    aliases = models.JSONField(default=list)
+    summary = models.TextField()
+    body = models.TextField(blank=True)
+    link = models.CharField(max_length=200, blank=True)  # page inside the terminal
+    source = models.CharField(max_length=120)
+    as_of = models.DateTimeField()                        # when the facts on the card were true
+    size_tokens = models.PositiveIntegerField(default=0)
+    content_hash = models.CharField(max_length=64)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.ACTIVE)
+    archived_reason = models.CharField(max_length=300, blank=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    keep = models.BooleanField(default=False)             # an admin undid the archiving: the Keeper leaves it alone
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_knowledge_card"
+        indexes = [models.Index(fields=["status", "shelf"], name="intel_card_status_shelf_idx")]
+
+
+class MarketDay(models.Model):
+    """What kind of market one trading day was, from that day's close and earlier days only. Never controls trading."""
+
+    underlying = models.CharField(max_length=16)
+    day = models.DateField()
+    market_type = models.CharField(max_length=16)  # UPTREND DOWNTREND RANGE QUIET_RANGE HIGH_VOLATILITY UNCLEAR
+    confidence = models.FloatField(default=0)
+    open = models.FloatField()
+    high = models.FloatField()
+    low = models.FloatField()
+    close = models.FloatField()
+    change_pct = models.FloatField(null=True, blank=True)
+    numbers = models.JSONField(default=dict)       # every figure behind the label; a missing key was not measurable
+    events = models.JSONField(default=list)        # high-impact events of that day known to us
+    method_version = models.CharField(max_length=8)
+    built_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_market_day"
+        constraints = [models.UniqueConstraint(fields=["underlying", "day"], name="intel_market_day_uniq")]
+
+
+class AgentRun(models.Model):
+    """One run of the Knowledge Keeper: what it did and what it noticed. Shown on the monitoring page."""
+
+    agent = models.CharField(max_length=24)
+    run_date = models.DateField()
+    status = models.CharField(max_length=10)   # RUNNING | DONE | PARTIAL
+    steps = models.JSONField(default=dict)
+    actions = models.JSONField(default=list)   # [{action, key, reason}]
+    findings = models.JSONField(default=list)  # items that overlap or disagree: for a person to look at
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "intel_agent_run"
+        indexes = [models.Index(fields=["agent", "-started_at"], name="intel_agent_run_time_idx")]
+
+
+class StudySetup(models.Model):
+    """One strategy type with one set of settings, replayed every night over our whole option history with the engine's own
+    decision code. Nothing is traded and no strategy is created. `version` covers the settings and the decision code, so a
+    change starts a fresh study; the old one stays in use until the new one has caught up."""
+
+    symbol = models.CharField(max_length=16)
+    strategy_key = models.CharField(max_length=64)
+    risk_profile = models.CharField(max_length=16)
+    timeframe = models.CharField(max_length=8)
+    version = models.CharField(max_length=64)
+    parameters = models.JSONField(default=dict)
+    active = models.BooleanField(default=False)            # caught up with the history: the one to read
+    first_session = models.DateField(null=True, blank=True)
+    last_session = models.DateField(null=True, blank=True)
+    checkpoint = models.JSONField(default=dict)            # the last moment without a position: where the next night resumes
+    sessions = models.PositiveIntegerField(default=0)
+    funnel = models.JSONField(default=dict)                # why it did not enter, counted per bar
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_study_setup"
+        constraints = [models.UniqueConstraint(fields=["symbol", "strategy_key", "risk_profile", "timeframe", "version"],
+                                               name="intel_study_setup_uniq")]
+
+
+class StudyTrade(models.Model):
+    """One trade of a nightly replay. Never mixed with real trades: every screen labels it "replay"."""
+
+    setup = models.ForeignKey(StudySetup, on_delete=models.CASCADE, related_name="trades")
+    structure = models.CharField(max_length=64)
+    opened_at = models.DateTimeField()
+    closed_at = models.DateTimeField()
+    opened_day = models.DateField()      # IST
+    closed_day = models.DateField(db_index=True)
+    expiry = models.DateField()
+    units = models.PositiveIntegerField()  # lots x lot size: results are compared per unit, because the lot size changed
+    gross_pnl = models.DecimalField(max_digits=20, decimal_places=2)
+    charges = models.DecimalField(max_digits=20, decimal_places=2)
+    net_pnl = models.DecimalField(max_digits=20, decimal_places=2)
+    max_loss = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    exit_reason = models.CharField(max_length=64)
+    entry = models.JSONField(default=dict)  # the few numbers known at entry
+
+    class Meta:
+        db_table = "intel_study_trade"
+        constraints = [models.UniqueConstraint(fields=["setup", "opened_at"], name="intel_study_trade_uniq")]
+
+
+class Forecast(models.Model):
+    """One saved forecast and, once its days have passed, what really happened. Never edited after it was made."""
+
+    key = models.CharField(max_length=160, unique=True)
+    target = models.CharField(max_length=10)               # INSTANCE (a real strategy) | SETUP (a replayed strategy type) | MARKET
+    method = models.CharField(max_length=12)               # SIMILAR | LONG_RUN | ML
+    strategy_key = models.CharField(max_length=64, blank=True)
+    instance_id = models.BigIntegerField(null=True, blank=True)   # soft reference (R12)
+    instance_name = models.CharField(max_length=160, blank=True)
+    risk_profile = models.CharField(max_length=16, blank=True)
+    timeframe = models.CharField(max_length=8, blank=True)
+    currency = models.CharField(max_length=8, default="INR")
+    made_on = models.DateField()                           # made before this day's open
+    horizon = models.PositiveSmallIntegerField()           # trading sessions, the first one is made_on
+    status = models.CharField(max_length=12)               # RANGE | NOT_ENOUGH
+    low = models.FloatField(null=True, blank=True)
+    middle = models.FloatField(null=True, blank=True)
+    high = models.FloatField(null=True, blank=True)
+    chance_positive = models.FloatField(null=True, blank=True)
+    confidence = models.CharField(max_length=8, blank=True)
+    details = models.JSONField(default=dict)
+    actual = models.FloatField(null=True, blank=True)
+    in_range = models.BooleanField(null=True, blank=True)
+    scored_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_forecast"
+        indexes = [models.Index(fields=["made_on", "target"], name="intel_forecast_day_idx"),
+                   models.Index(fields=["scored_at", "method"], name="intel_forecast_scored_idx")]
+
+
+class StrategyIdea(models.Model):
+    """A suggestion of the day, with its evidence. A person decides; nothing starts by itself."""
+
+    key = models.CharField(max_length=160, unique=True)
+    day = models.DateField()
+    kind = models.CharField(max_length=12)                 # CREATE | REVIEW | DECAY | SETTING
+    strategy_key = models.CharField(max_length=64)
+    instance_id = models.BigIntegerField(null=True, blank=True)
+    title = models.CharField(max_length=160)
+    why = models.TextField()
+    risk = models.TextField()
+    evidence = models.JSONField(default=dict)
+    link = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=12, default="NEW")  # NEW | FOLLOWED | DISMISSED
+    decided_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_strategy_idea"
+        indexes = [models.Index(fields=["-day"], name="intel_idea_day_idx")]
+
+
+class MlModel(models.Model):
+    """One weekly training of the learning engine with its exam on weeks it had not seen. Plain numbers, never a pickle."""
+
+    kind = models.CharField(max_length=24)                 # WIN_CHANCE | VOLATILITY | SIMILARITY (exam of the simple method)
+    version = models.CharField(max_length=40, unique=True)
+    trained_to = models.DateField()
+    examples = models.PositiveIntegerField(default=0)
+    weeks = models.PositiveIntegerField(default=0)
+    exam = models.JSONField(default=dict)
+    passed = models.BooleanField(default=False)
+    parameters = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_ml_model"
+        indexes = [models.Index(fields=["kind", "-created_at"], name="intel_ml_kind_idx")]
+
+
+class MorningInsight(models.Model):
+    """One prepared morning per trading day: facts and figures by code, up to four sentences worded by AI."""
+
+    day = models.DateField(unique=True)
+    content = models.JSONField(default=dict)
+    text = models.JSONField(default=dict)
+    ai_sentences = models.PositiveSmallIntegerField(default=0)
+    built_at = models.DateTimeField()
+    refreshed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "intel_morning_insight"
+
+
+class OperatorRule(models.Model):
+    """Something a person taught the Assistant: a house rule, an idea to test, or a background fact. Saved only after the
+    person pressed Confirm, with their name. Our opinion is never treated as proof: an idea stays an idea until data shows it."""
+
+    KINDS = ("HOUSE_RULE", "IDEA", "FACT")
+
+    kind = models.CharField(max_length=12)
+    text = models.CharField(max_length=500)
+    strategy_key = models.CharField(max_length=64, blank=True)
+    instance_id = models.BigIntegerField(null=True, blank=True)  # soft reference (R12)
+    author = models.CharField(max_length=150, default="UNKNOWN")
+    status = models.CharField(max_length=10, default="ACTIVE")  # ACTIVE | RETIRED
+    retired_reason = models.CharField(max_length=300, blank=True)
+    retired_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "intel_operator_rule"
+        indexes = [models.Index(fields=["status", "kind"], name="intel_rule_status_idx")]
+
+
+class AnswerReport(models.Model):
+    """One Assistant answer that someone marked "This is wrong". Only this answer is kept, because the person asked for it,
+    so the cause can be found and fixed. Nothing else of the conversation is stored."""
+
+    question = models.CharField(max_length=1000)
+    answer = models.JSONField(default=dict)
+    note = models.CharField(max_length=1000, blank=True)
+    page = models.CharField(max_length=200, blank=True)
+    author = models.CharField(max_length=150, default="UNKNOWN")
+    status = models.CharField(max_length=14, default="OPEN")  # OPEN | FIXED | NOT_A_PROBLEM
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "intel_answer_report"
+        indexes = [models.Index(fields=["status", "-created_at"], name="intel_report_status_idx")]

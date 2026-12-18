@@ -1,9 +1,32 @@
 from django.urls import path
 
-from . import views, views_insights, views_learning, views_live, views_reviews, views_sessions
+from . import views, views_admin, views_assistant, views_insights, views_knowledge, views_learning, views_live, views_morning, views_predictions, views_reviews, views_sessions, views_teach
 
 urlpatterns = [
     path("health/", views.health),
+    path("admin/status/", views_admin.status),
+    path("admin/sign-in/", views_admin.sign_in),
+    path("admin/sign-out/", views_admin.sign_out),
+    path("admin/monitor/", views_admin.monitor),
+    path("admin/knowledge/<int:card_id>/restore/", views_admin.restore_card),
+    path("knowledge/", views_knowledge.search),
+    path("knowledge/trades/", views_knowledge.trades),
+    path("predictions/forecast/", views_predictions.forecast),
+    path("predictions/market/", views_predictions.market),
+    path("predictions/scenarios/<int:episode_id>/", views_predictions.scenarios),
+    path("predictions/fit/", views_predictions.fit),
+    path("predictions/ideas/", views_predictions.ideas),
+    path("predictions/ideas/<int:idea_id>/decide/", views_predictions.decide_idea),
+    path("predictions/learning/", views_predictions.learning),
+    path("morning/", views_morning.morning),
+    path("insights/", views_morning.insights),
+    path("assistant/", views_assistant.status),
+    path("assistant/chat/", views_assistant.chat),
+    path("assistant/teach/", views_teach.teach),
+    path("assistant/teach/preview/", views_teach.teach_preview),
+    path("assistant/teach/<int:rule_id>/", views_teach.teach_change),
+    path("assistant/report/", views_teach.report),
+    path("assistant/heads-up/", views_teach.heads_up),
     path("episodes/", views.episodes),
     path("episodes/<int:episode_id>/", views.episodes),
     path("episodes/<int:episode_id>/review/", views_reviews.episode_review),

@@ -5,10 +5,15 @@ from .base import (  # noqa: F401
 
 
 def get_client():
-    """Return the configured client. 'qch' needs QCH_API_KEY and QCH_BASE_URL; 'fake' is for tests only."""
+    """Return the configured client. 'remai' needs REMAI_API_KEY and REMAI_BASE_URL, 'qch' needs QCH_API_KEY and
+    QCH_BASE_URL; 'fake' is for tests only."""
     from apps.intelligence import conf
 
     name = conf.provider()
+    if name == "remai":
+        from .remai import RemaiClient
+
+        return RemaiClient()
     if name == "qch":
         from .qch import QchClient
 

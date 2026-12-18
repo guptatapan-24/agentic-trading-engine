@@ -68,6 +68,34 @@ def _template_reply(snapshot, story, reason, model=None, run_id=None):
             "model": model, "explain": explain_module.template_explain(story), "source": "TEMPLATE", "fallback_reason": reason}
 
 
+REUSE_MINUTES = 5
+
+
+def _reusable_snapshot(episode, snapshot, model):
+    """The snapshot of the last good commentary on this trade, when it is under 5 minutes old and nothing important
+    happened since (no material snapshot, no new alert). Asking again then returns the same commentary at no charge
+    (ASSISTANT_PLAN 9); otherwise the latest snapshot."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    last = (LlmRunLog.objects.filter(scope="LIVE_COMMENTARY", episode_id=episode.pk, status=LlmRunLog.Status.OK, model=model,
+                                     idempotency_key__endswith=f":{model}:v{PROMPT_VERSION}",
+                                     created_at__gte=timezone.now() - timedelta(minutes=REUSE_MINUTES))
+            .order_by("-created_at").only("idempotency_key", "created_at").first())
+    if last is None:
+        return snapshot
+    parts = last.idempotency_key.split(":")
+    if len(parts) < 3 or not parts[2].isdigit() or int(parts[2]) == snapshot.pk:
+        return snapshot
+    earlier = EpisodeLiveSnapshot.objects.filter(pk=int(parts[2]), episode=episode).first()
+    if earlier is None:
+        return snapshot
+    changed = (EpisodeLiveSnapshot.objects.filter(episode=episode, observed_at__gt=earlier.observed_at, material=True).exists()
+               or LiveAlert.objects.filter(episode=episode, first_seen__gt=last.created_at).exists())
+    return snapshot if changed else earlier
+
+
 def comment_on(episode, client=None):
     """Return {"commentary", "watch_items", "label", "snapshot_id", "run_id", "model", "explain", "source"}.
 
@@ -83,6 +111,7 @@ def comment_on(episode, client=None):
     model = conf.model_for("fast")
     if not model:
         return _template_reply(snapshot, story, "no model is configured")
+    snapshot = _reusable_snapshot(episode, snapshot, model)
     alerts = list(LiveAlert.objects.filter(episode=episode).order_by("-last_seen")[:5])
     facts = _facts(episode, snapshot, alerts, story)
     try:

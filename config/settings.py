@@ -725,6 +725,10 @@ INTELLIGENCE_LLM_PROVIDER = os.getenv("INTELLIGENCE_LLM_PROVIDER", "fake").strip
 QCH_BASE_URL = os.getenv("QCH_BASE_URL", "").strip().rstrip("/")
 QCH_API_KEY = os.getenv("QCH_API_KEY", "")
 QCH_CONNECT_TIMEOUT_SECONDS = float(os.getenv("QCH_CONNECT_TIMEOUT_SECONDS", "5"))
+# REM AI, the company's own AI network (OpenAI-compatible). Provider "remai". The key is a secret: never a default here.
+# The QCH_* timeout, thinking and headroom settings apply to it as well (same wire format).
+REMAI_BASE_URL = os.getenv("REMAI_BASE_URL", "").strip().rstrip("/")
+REMAI_API_KEY = os.getenv("REMAI_API_KEY", "")
 # "disabled" switches the model's thinking off (cheaper, faster, less careful); empty keeps the provider default.
 QCH_THINKING = os.getenv("QCH_THINKING", "").strip().lower()
 # Thinking tokens are billed inside max_tokens, so the output cap gets this headroom when thinking is on.
@@ -808,6 +812,37 @@ MARKETAUX_BASE_URL = os.getenv("MARKETAUX_BASE_URL", "https://api.marketaux.com/
 MARKETAUX_DAILY_CALL_CAP = int(os.getenv("MARKETAUX_DAILY_CALL_CAP", "60"))
 # Items older than this are deleted unless a frozen trade links to them.
 INTELLIGENCE_CONTEXT_RETENTION_DAYS = int(os.getenv("INTELLIGENCE_CONTEXT_RETENTION_DAYS", "120"))
+# Intelligence v2: knowledge base, market type and the nightly Knowledge Keeper. Off until you decide.
+INTELLIGENCE_KNOWLEDGE_ENABLED = os.getenv("INTELLIGENCE_KNOWLEDGE_ENABLED", "false").lower() == "true"
+if INTELLIGENCE_ENABLED and INTELLIGENCE_KNOWLEDGE_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        # Every 30 minutes; the task itself runs the Keeper once a night, after the option data has been loaded.
+        "intelligence-knowledge-keeper": {"task": "apps.intelligence.tasks.knowledge_keeper", "schedule": 1800.0},
+        "intelligence-knowledge-strategies": {"task": "apps.intelligence.tasks.refresh_strategy_cards", "schedule": 900.0},
+    })
+# Intelligence v2: nightly replays, forecasts, ideas and the learning engine (needs the knowledge base). Off until you decide.
+INTELLIGENCE_PREDICTIONS_ENABLED = os.getenv("INTELLIGENCE_PREDICTIONS_ENABLED", "false").lower() == "true"
+if INTELLIGENCE_ENABLED and INTELLIGENCE_KNOWLEDGE_ENABLED and INTELLIGENCE_PREDICTIONS_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        # On the backtest worker: lowest CPU priority and no trading work. The task itself runs at night and on days without
+        # trading only, in pieces of a few minutes, so that a backtest someone starts is not kept waiting for long.
+        "intelligence-study-replays": {"task": "apps.intelligence.tasks.study_replays", "schedule": 600.0,
+                                       "options": {"queue": "backtest", "expires": 540}},
+        "intelligence-morning-forecasts": {"task": "apps.intelligence.tasks.morning_forecasts", "schedule": 600.0},
+    })
+# Morning insight (v2): 08:30 IST, refreshed once after 09:05. One AI request a day, only with INTELLIGENCE_REVIEWS_ENABLED.
+INTELLIGENCE_MORNING_ENABLED = os.getenv("INTELLIGENCE_MORNING_ENABLED", "false").lower() == "true"
+if INTELLIGENCE_ENABLED and INTELLIGENCE_KNOWLEDGE_ENABLED and INTELLIGENCE_PREDICTIONS_ENABLED and INTELLIGENCE_MORNING_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({"intelligence-morning-insight": {"task": "apps.intelligence.tasks.morning_insight", "schedule": 300.0}})
+# The Assistant (v2 chatbot): read-only lookups, checked answers, chats are never stored. Off until you decide.
+INTELLIGENCE_CHAT_ENABLED = os.getenv("INTELLIGENCE_CHAT_ENABLED", "false").lower() == "true"
+# A question gets an answer within this many seconds: the full one, or what was found so far with "Try again".
+INTELLIGENCE_CHAT_MAX_TURN_SECONDS = int(os.getenv("INTELLIGENCE_CHAT_MAX_TURN_SECONDS", "45"))
+INTELLIGENCE_CHAT_PER_MINUTE = int(os.getenv("INTELLIGENCE_CHAT_PER_MINUTE", "10"))
+# "Sign in as admin" inside the Intelligence pages: monitoring only, separate from the terminal login. The local default
+# password exists in DEBUG only; a hosted server must set its own (the view also refuses the default there).
+INTELLIGENCE_ADMIN_USERNAME = os.getenv("INTELLIGENCE_ADMIN_USERNAME", "admin").strip()
+INTELLIGENCE_ADMIN_PASSWORD = os.getenv("INTELLIGENCE_ADMIN_PASSWORD", "admin123" if DEBUG else "")
 
 
 # ---------------------------------------------------------------------------
