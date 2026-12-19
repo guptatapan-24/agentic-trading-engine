@@ -172,6 +172,17 @@ def to_context(band) -> band_engine.BandContext:
     )
 
 
+def stored_band(instrument, session_date: date, k: float, band_id: Optional[str]):
+    """The stored band row with this id, or None. The entry gate reads it for the walls and the stale flag."""
+    if not band_id:
+        return None
+    from apps.strategies.models import SessionBand
+
+    return SessionBand.objects.filter(
+        instrument=instrument, session_date=session_date, k=k, band_id=band_id,
+    ).order_by("-computed_at", "-pk").first()
+
+
 def live_band(instance, session_date: date, features, *, spot=None, chain_rows=None):
     """The stored band for a live strategy on this bar; also records the walls when a chain was read.
 

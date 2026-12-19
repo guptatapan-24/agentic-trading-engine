@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
-from apps.strategies.option_analytics import gate_runtime
+from apps.strategies.option_analytics import band_engine, band_gate, gate_runtime
 from apps.strategies.option_analytics import rps as rps_engine
 from apps.strategies.option_analytics import session_band
 from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -73,6 +73,8 @@ class ReplayStrategy:
 
         self.band = None              # the session's band, built once in begin_session
         self.band_store = session_band.MemoryBandStore()
+        # The band gate's cool-down for the whole run, as live keeps it in the strategy's state.
+        self.cooldown_book = band_engine.CooldownBook()
         self.chain: ReplayChain | None = None
         self.features = None
         self.chain_features = None
@@ -165,6 +167,11 @@ class ReplayStrategy:
             return {"status": "NO_CHAIN", "reason": "No option candles were usable at this minute"}
         chains = {"main": main_chain, "near": main_chain, "far": far_chain}
         spot = main_chain["spot"]
+        gate_kwargs = {}
+        if band_gate.gate_active(parameters):
+            # Live records the session's walls on its first chain read; the replay does the same, once per session.
+            session_band.fill_walls(self.band, main_chain["rows"], float(spot), observed_at=at)
+            gate_kwargs = {"band": self.band, "cooldown": self.cooldown_book}
         observation = rps_engine.build_observation(
             features=self.features, session_date=event_date, spot=float(spot), chain_rows=main_chain["rows"],
             parameters=parameters, chain_features=self.chain_features, band=self.band,
@@ -197,7 +204,7 @@ class ReplayStrategy:
         )
         candidates, evidence = rank_candidates(
             stand_in, legs_by_candidate, spot=spot, observation=observation, chains=chain_rows,
-            observed_at=at, expiration=near_expiry,
+            observed_at=at, expiration=near_expiry, **gate_kwargs,
         )
         if not candidates:
             return {"status": "NO_ELIGIBLE_STRUCTURE", "reason": evidence.get("reason") or "No structure passed the gates",

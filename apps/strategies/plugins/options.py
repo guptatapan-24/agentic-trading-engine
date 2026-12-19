@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from apps.instruments.models import Instrument
 
+from ..option_analytics.band_gate import STATE_KEY as BAND_COOLDOWN
 from ..option_templates import (
     AUTO_OPTION_STRATEGY_KEY,
     COMMON_DEFAULTS,
@@ -105,7 +106,12 @@ class OptionStrategyPlugin(StrategyPlugin):
                 )
             entered = prior_state.get("entered_expiries", [])
             failures = prior_state.get("leg_missing_exits")
-            prior_state = {"entered_expiries": entered, **({"leg_missing_exits": failures} if failures else {})}
+            # The band cool-down is a record of the session's stops: the reset after an exit must not wipe it.
+            cooldown = prior_state.get(BAND_COOLDOWN)
+            prior_state = {
+                "entered_expiries": entered, **({"leg_missing_exits": failures} if failures else {}),
+                **({BAND_COOLDOWN: cooldown} if cooldown else {}),
+            }
 
         if context.active_orders and prior_state.get("legs"):
             return StrategyDecision(
@@ -119,6 +125,7 @@ class OptionStrategyPlugin(StrategyPlugin):
         if status != "READY":
             next_data = {
                 **prior_state, **(option_context.get("state_data") or {}),
+                **self._band_cooldown(option_context),
                 "last_entry_check": entry_check,
             }
             return StrategyDecision(
@@ -193,12 +200,19 @@ class OptionStrategyPlugin(StrategyPlugin):
             "entered_expiries": sorted(entered_expiries | selected_expiries),
             "exit_requested": False,
             "last_entry_check": entry_check,
+            **self._band_cooldown(option_context),
         }
         return StrategyDecision(
             "ENTER_OPTIONS", None, "MULTI_LEG", option_context["reason"],
             "ENTRY_PENDING", confidence=D(option_context.get("entry_score", 0)) / Decimal(100),
             state_data=next_data, targets=tuple(legs),
         )
+
+    @staticmethod
+    def _band_cooldown(option_context):
+        """The updated band cool-down from the entry context, as a state fragment (empty when the gate is off)."""
+        cooldown = option_context.get(BAND_COOLDOWN)
+        return {BAND_COOLDOWN: cooldown} if cooldown else {}
 
     def _evaluate_exit(self, context, held, state_data, option_context):
         expiries = [

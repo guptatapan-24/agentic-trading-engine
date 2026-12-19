@@ -41,6 +41,7 @@ from apps.market_streams.subscriptions import acquire_consumer_lease
 
 from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
+from .option_analytics import band_gate
 from .option_analytics import gate_runtime
 from .option_analytics import session_band
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -808,16 +809,27 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     chain_rows = {near_expiry: main_chain["rows"]}
     if far_expiry != near_expiry:
         chain_rows[far_expiry] = chains["far"]["rows"]
+    # The band entry gate: only read when one of its switches is on. The cool-down book is kept in the strategy's state.
+    gate_kwargs, cooldown = {}, None
+    if band_gate.gate_active(parameters):
+        cooldown = band_gate.cooldown_from_state(instance.state_data)
+        gate_kwargs = {
+            "band": session_band.stored_band(instance.instrument, event_date, session_band.band_k(parameters),
+                                             observation.get("band_id")),
+            "cooldown": cooldown,
+        }
     candidates, selection_evidence = rank_candidates(
         instance, legs_by_candidate, spot=spot, observation=observation, chains=chain_rows,
-        observed_at=main_chain["observed_at"], expiration=near_expiry,
+        observed_at=main_chain["observed_at"], expiration=near_expiry, **gate_kwargs,
     )
+    gate_state = {} if cooldown is None else {band_gate.STATE_KEY: band_gate.cooldown_to_state(cooldown)}
     if not candidates:
         return {
             "status": "NO_ELIGIBLE_STRUCTURE", "reason": selection_evidence["reason"],
             **measured,
             "selection_evidence": selection_evidence,
             "state_data": {"selection_evidence": selection_evidence, "rps_observation": observation},
+            **gate_state,
         }
 
     ibkr = getattr(client, "definitions", None) or option_chain(
@@ -852,8 +864,9 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             **measured,
             "selection_evidence": selection_evidence,
             "candidate_rankings": selection_evidence["rankings"],
+            **gate_state,
         }
-    return _lock_selection(
+    context = _lock_selection(
         instance, version, market_bar_id=market_bar_id, market_bar_version=market_bar_version,
         provider=provider, observed_at=main_chain["observed_at"], observation=observation,
         score=score, threshold=threshold, spot=spot, selected_key=selected_key, selected=selected,
@@ -864,6 +877,8 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             "APPROVED_ROUTING", "HARD_GATES", "TQS_14_FACTOR", "RISK_ADJUSTED_RETURN",
         ],
     )
+    context.update(gate_state)
+    return context
 
 
 def _lock_selection(instance, version, *, market_bar_id, market_bar_version, provider, observed_at,
