@@ -5,6 +5,7 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import {DataGrid, type GridColDef} from '@mui/x-data-grid'
 import type {UseQueryResult} from '@tanstack/react-query'
 import type {DecimalValue, StrategyLedgerDecision, StrategyLedgerHold, StrategyLedgerRow, StrategyLedgerSelector} from '../../api/types'
+import {PRIOR_CLOSE_SOURCE_LABELS, bandGateReasonText, bandGateReasons, bandPositionText, exitSummary, isAuditFigures} from './bandView'
 import {DataTable, DetailDrawer, EmptyState, ErrorState, Skeleton, StatusBadge, TerminalPanel, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
 import {TerminalMuiProvider, terminalGridSx} from '../../components/ui/muiTheme'
 
@@ -49,6 +50,9 @@ export function ScoreCell({value, threshold, passed, entry = false, now}: {value
   </span>
 }
 
+/** A price level with both decimals, so 25,590 and 25,590.00 are not confused with a rounded figure. */
+const fixed2 = (value: number) => new Intl.NumberFormat(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}).format(value)
+
 function pct(value: number | null | undefined, digits = 0) {
   return value === null || value === undefined ? '—' : `${(value * 100).toFixed(digits)}%`
 }
@@ -86,6 +90,20 @@ function bandPosition(row: StrategyLedgerRow) {
   if (spot > resistance) return 'above band'
   if (spot < support) return 'below band'
   return 'inside band'
+}
+
+/** Today's band, where the spot sits in it, the band the trade was opened in (hold and exit rows), and whether the
+ * band is stale. The band ids are on hover. Rows from before the band record show the old inside/outside flag. */
+function BandCell({row}: {row: StrategyLedgerRow}) {
+  const position = bandPositionText(row)
+  const legacy = bandPosition(row)
+  const source = row.prior_close_source ? PRIOR_CLOSE_SOURCE_LABELS[row.prior_close_source] || row.prior_close_source : null
+  return <span className="ledger-score">
+    <span className="mono" title={row.band_id ? `Band ${row.band_id}` : undefined}>{formatNumber(row.atr_support, 0)} – {formatNumber(row.atr_resistance, 0)}</span>
+    {position ? <small>{position}</small> : legacy && <small>spot {legacy}</small>}
+    {row.entry_band && <small className="mono" title={`Entry band ${row.entry_band.band_id}`}>entry band {formatNumber(row.entry_band.support, 0)} – {formatNumber(row.entry_band.resistance, 0)}</small>}
+    {(row.band_stale || source) && <small>{row.band_stale && <span className="ledger-warn" title="The daily input of this band is not the previous trading day's">stale </span>}{source && `centre: ${source}`}</small>}
+  </span>
 }
 
 function orderSummary(row: StrategyLedgerRow) {
@@ -138,17 +156,15 @@ const columns: GridColDef<StrategyLedgerRow>[] = [
     renderCell: ({row}) => <span className="mono">{formatNumber(row.spot ?? row.bar_close, 2)}</span>,
   },
   {
-    field: 'atr_band', headerName: 'ATR band', width: 132, sortable: false,
+    field: 'atr_band', headerName: 'ATR band', width: 232, sortable: false,
     valueGetter: (_value, row) => (numeric(row.atr_support) === null ? '' : `${row.atr_support} – ${row.atr_resistance}`),
-    renderCell: ({row}) => numeric(row.atr_support) === null ? <span className="ledger-muted">—</span> : <span className="ledger-score">
-      <span className="mono">{formatNumber(row.atr_support, 0)} – {formatNumber(row.atr_resistance, 0)}</span>
-      {bandPosition(row) && <small>spot {bandPosition(row)}</small>}
-    </span>,
+    renderCell: ({row}) => numeric(row.atr_support) === null ? <span className="ledger-muted">—</span> : <BandCell row={row} />,
   },
   {
     field: 'reason', headerName: 'Why', flex: 1, minWidth: 300, sortable: false,
     renderCell: ({row}) => <div className="ledger-reason">
       <span>{row.reason}</span>
+      {exitSummary(row) && <small className="ledger-exit">{exitSummary(row)}</small>}
       {row.reason_details.slice(0, 2).map((detail) => <small key={detail}>{detail}</small>)}
       {row.reason_details.length > 2 && <small className="ledger-more">+{row.reason_details.length - 2} more — open row for all</small>}
     </div>,
@@ -216,6 +232,7 @@ function LedgerRowDrawer({row, onClose}: {row: StrategyLedgerRow | null; onClose
     <section className="ledger-drawer-reason">
       <DecisionChip decision={row.decision} />
       <p>{row.reason}</p>
+      {row.exit_reason_codes && row.exit_reason_codes.length > 0 && <p className="ledger-codes">Exit reason: {row.exit_reason_codes.map((code) => <code key={code}>{code}</code>)}</p>}
       {row.reason_details.length > 0 && <ul>{row.reason_details.map((detail) => <li key={detail}>{detail}</li>)}</ul>}
     </section>
     <dl className="detail-list columns">
@@ -225,10 +242,14 @@ function LedgerRowDrawer({row, onClose}: {row: StrategyLedgerRow | null; onClose
       <div><dt>IV rank / percentile</dt><dd className="mono">{formatNumber(row.iv_rank, 2)} / {formatNumber(row.iv_percentile, 2)}</dd></div>
       <div><dt>Spot</dt><dd className="mono">{formatNumber(row.spot ?? row.bar_close, 2)}</dd></div>
       <div><dt>ATR band</dt><dd className="mono">{formatNumber(row.atr_support, 2)} – {formatNumber(row.atr_resistance, 2)}</dd></div>
+      {bandPositionText(row) && <div><dt>Position in band</dt><dd className="mono">{bandPositionText(row)}</dd></div>}
+      {row.band_id && <div><dt>Band</dt><dd className="mono">{row.band_id}{row.band_stale && <small className="ledger-warn"> stale</small>}{row.prior_close_source && <small> centre: {PRIOR_CLOSE_SOURCE_LABELS[row.prior_close_source] || row.prior_close_source}</small>}</dd></div>}
+      {row.entry_band && <div><dt>Entry band</dt><dd className="mono">{formatNumber(row.entry_band.support, 2)} – {formatNumber(row.entry_band.resistance, 2)}<small> {row.entry_band.band_id}</small></dd></div>}
       <div><dt>OI walls</dt><dd className="mono">{formatNumber(row.oi_support, 2)} – {formatNumber(row.oi_resistance, 2)}</dd></div>
       <div><dt>Gate status</dt><dd><StatusBadge status={row.status || 'UNKNOWN'} /></dd></div>
     </dl>
     {row.hold && <LiveExitCheck hold={row.hold} exited={row.decision === 'EXITED'} entryRps={row.rps} />}
+    {row.decision === 'EXITED' && row.exit_audit && <ExitAudit audit={row.exit_audit} />}
     {row.selector && <SelectorMeasures selector={row.selector} />}
     {row.candidates.length > 0 && <>
       <h4 className="ledger-drawer-heading">Candidate structures</h4>
@@ -242,7 +263,7 @@ function LedgerRowDrawer({row, onClose}: {row: StrategyLedgerRow | null; onClose
           {id: 'tqs', header: 'TQS', align: 'right', cell: (item) => formatNumber(item.tqs, 2)},
           {id: 'pop', header: 'POP', align: 'right', cell: (item) => item.pop == null ? '—' : formatPercent(item.pop)},
           {id: 'ev', header: 'Expected P&L', align: 'right', cell: (item) => formatNumber(item.expected_pnl, 2)},
-          {id: 'reason', header: 'Reason', cell: (item) => <small>{item.rejection_reason || '—'}</small>},
+          {id: 'reason', header: 'Reason', cell: (item) => <CandidateReason reason={item.rejection_reason} bandId={row.band_id} />},
         ]}
       />
     </>}
@@ -282,7 +303,14 @@ export function LiveExitCheck({hold, exited, entryRps}: {hold: StrategyLedgerHol
         <div><dt>Hard stop at cost to close</dt><dd className="mono">{formatNumber(hold.stop_cost_to_close ?? null, 2)}</dd></div>
         <div><dt>Profit if closed now</dt><dd className="mono">₹{formatNumber(hold.locked_profit_after_close_rs ?? null, 2)}</dd></div>
         <div><dt>Entry credit / max loss (pts)</dt><dd className="mono">{formatNumber(hold.entry_credit ?? null, 2)} / {formatNumber(hold.max_loss ?? null, 2)}</dd></div>
+        {hold.locked_profit_exec_rs != null && <div><dt>Profit if closed at bid/ask, after charges</dt><dd className="mono">₹{formatNumber(hold.locked_profit_exec_rs, 2)}</dd></div>}
         <div><dt>Trading days to expiry</dt><dd className="mono">{formatNumber(hold.trading_days_to_expiry ?? null, 2)}</dd></div>
+        {(hold.lower_trigger != null || hold.upper_trigger != null) && <div><dt>Band-break triggers</dt><dd className="mono">
+          {hold.lower_trigger != null && `below ${fixed2(hold.lower_trigger)}`}{hold.lower_trigger != null && hold.upper_trigger != null && ' · '}{hold.upper_trigger != null && `above ${fixed2(hold.upper_trigger)}`}
+          {hold.bar_close != null && <small> bar close {fixed2(hold.bar_close)}</small>}
+          {hold.band_check_ran != null && <small> 15-minute close checked: {hold.band_check_ran ? 'yes' : 'no (not a 15-minute close)'}</small>}
+        </dd></div>}
+        {hold.marks_valid != null && <div><dt>Marks valid</dt><dd>{hold.marks_valid ? 'yes' : <span className="ledger-fail">no: P&amp;L-based exits wait</span>}</dd></div>}
       </> : <>
         <div><dt>P&amp;L now / peak</dt><dd className="mono">{formatNumber(hold.current_pnl ?? null, 2)} / {formatNumber(hold.peak_pnl ?? null, 2)}</dd></div>
         <div><dt>Captured / given back</dt><dd className="mono">{pct(hold.profit_capture_pct)} / {pct(hold.profit_giveback_pct)}</dd></div>
@@ -296,6 +324,37 @@ export function LiveExitCheck({hold, exited, entryRps}: {hold: StrategyLedgerHol
     </dl>
     {hold.quote_error && <p className="field-help">Quotes: {hold.quote_error}</p>}
   </section>
+}
+
+const points = (value: number) => `${value.toFixed(2)} pts`
+const signedPoints = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(2)} pts`
+
+/** The exit's mark against its fills (recorded by the backend; a figure it could not compute is not shown). */
+export function ExitAudit({audit}: {audit: NonNullable<StrategyLedgerRow['exit_audit']>}) {
+  if (!isAuditFigures(audit)) return <section aria-label="Exit audit">
+    <h4 className="ledger-drawer-heading">Exit audit</h4>
+    <p className="field-help">Exit audit unavailable: {audit.unavailable}</p>
+  </section>
+  return <section aria-label="Exit audit">
+    <h4 className="ledger-drawer-heading">Exit audit</h4>
+    <dl className="detail-list columns">
+      <div><dt>Mark loss (mid)</dt><dd className="mono">{points(audit.mark_loss)}</dd></div>
+      <div><dt>Fill loss</dt><dd className="mono">{points(audit.fill_loss)}</dd></div>
+      <div><dt>Fill vs mark</dt><dd className="mono">{signedPoints(audit.fill_vs_mark)}</dd></div>
+      <div><dt>Booked after exit charges</dt><dd className="mono">₹{formatNumber(audit.booked_rs, 2)}</dd></div>
+      <div><dt>Exit fills</dt><dd className="mono">debit {audit.fill_debit.toFixed(2)} against {audit.cost_to_close_mid.toFixed(2)} at mid<small> credit {audit.entry_credit.toFixed(2)} · {audit.units} units · charges ₹{formatNumber(audit.fees_rs, 2)}</small></dd></div>
+    </dl>
+  </section>
+}
+
+/** A candidate's refusal. The band entry gate's reasons are listed one by one in words; anything else is the engine's own text. */
+function CandidateReason({reason, bandId}: {reason?: string | null; bandId?: string | null}) {
+  const band = bandGateReasons(reason)
+  if (!band) return <small>{reason || '—'}</small>
+  return <div className="ledger-band-gate">
+    <small><strong>Band gate</strong>{bandId && <span className="mono" title="The band the gate used"> {bandId}</span>}</small>
+    <ul>{band.map((item) => <li key={item}><small>{bandGateReasonText(item)}</small></li>)}</ul>
+  </div>
 }
 
 /** The two-sided selector's own measures: it weighs IV against realised volatility and breach odds, not IV score / TQS. */
