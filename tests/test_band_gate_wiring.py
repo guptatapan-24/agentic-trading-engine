@@ -369,11 +369,6 @@ def test_missing_or_damaged_state_gives_an_empty_book():
         assert book.stops == {} and book.last_eval == {}
 
 
-def _plugin_context(**state):
-    from tests.test_exit_gate_wiring import _holding_condor
-    return _holding_condor
-
-
 # --------------------------------------------------------------------------------------- ranking wiring
 def _ranking_setup():
     from tests.test_ibkr_option_execution import _chain_rows, _daily_history, _fixed_now, _observation
@@ -486,39 +481,50 @@ def test_the_credit_in_the_gate_is_the_credit_of_the_legs():
 
 
 # --------------------------------------------------------------------------- live path and plugin state
+# The live-entry fixture's condor is refused by the entry signal, so these gate the credit spreads it does pick.
+SPREADS = {"band_gate_families": ["CREDIT_SPREAD"], "band_gate_cooldown": True}
+
+
 @pytest.mark.django_db
 def test_the_live_entry_returns_the_updated_cooldown_only_when_the_gate_is_on(monkeypatch, settings):
+    from apps.strategies.models import OptionSelectionSnapshot
     from apps.strategies.option_execution import prepare_option_context
     from tests.test_option_strategy_execution import _approved_entry
 
     _, instance, version, now = _approved_entry(monkeypatch, settings)
     bar = {"bar_id": "gate-off", "version": 1, "window_end": now.isoformat()}
     off = prepare_option_context(instance, version, bar, {})
-    assert "band_cooldown" not in off
+    assert off["selected_strategy"] == "PUT_CREDIT_SPREAD" and "band_cooldown" not in off
 
-    from apps.strategies.models import OptionSelectionSnapshot
     OptionSelectionSnapshot.objects.all().delete()
-    instance.parameters = {**instance.parameters, "band_gate_cooldown": True}
+    instance.parameters = {**instance.parameters, **SPREADS}
     on = prepare_option_context(instance, version, {**bar, "bar_id": "gate-on"}, {})
-    assert "band_cooldown" in on and set(on["band_cooldown"]) == {"stops", "last_eval"}
-    assert on["band_cooldown"]["last_eval"]
+    assert on["selected_strategy"] == "PUT_CREDIT_SPREAD"
+    assert set(on["band_cooldown"]) == {"stops", "last_eval"} and on["band_cooldown"]["stops"] == {}
+    stored = on["band_cooldown"]["last_eval"]["CREDIT_SPREAD"]
+    assert stored["band_id"] == on["band_id"] and stored["at"].endswith("+05:30")
 
 
 @pytest.mark.django_db
-def test_the_live_entry_loads_the_stored_cooldown_and_blocks_after_a_stop(monkeypatch, settings):
+def test_the_live_entry_loads_the_stored_cooldown_and_refuses_after_a_stop(monkeypatch, settings):
+    from apps.strategies.models import OptionSelectionSnapshot
     from apps.strategies.option_execution import prepare_option_context
     from tests.test_option_strategy_execution import _approved_entry
 
     _, instance, version, now = _approved_entry(monkeypatch, settings)
-    stop = now.astimezone(IST) - timedelta(minutes=5)
-    instance.parameters = {**instance.parameters, "band_gate_cooldown": True}
-    instance.state_data = {"band_cooldown": {"stops": {"IRON_CONDOR": stop.isoformat()}, "last_eval": {}}}
-    # The fixture's auto selector picks a condor; with a stop recorded today the condor is out, whatever else it picks.
-    context = prepare_option_context(instance, version, {"bar_id": "after-stop", "version": 1, "window_end": now.isoformat()}, {})
-    assert context.get("selected_strategy") != "IRON_CONDOR"
-    if context["status"] != "READY":
-        assert "COOLDOWN_AFTER_STOP" in context["reason"]
-    assert context["band_cooldown"]["stops"] == {"IRON_CONDOR": stop.isoformat()}
+    instance.parameters = {**instance.parameters, **SPREADS}
+    free = prepare_option_context(instance, version, {"bar_id": "no-stop", "version": 1, "window_end": now.isoformat()}, {})
+    assert free["selected_strategy"] == "PUT_CREDIT_SPREAD"
+
+    OptionSelectionSnapshot.objects.all().delete()
+    stop = (now.astimezone(IST) - timedelta(minutes=5)).isoformat()
+    instance.state_data = {"band_cooldown": {"stops": {"CREDIT_SPREAD": stop}, "last_eval": {}}}
+    refused = prepare_option_context(instance, version, {"bar_id": "after-stop", "version": 1, "window_end": now.isoformat()}, {})
+    assert refused["status"] == "NO_ELIGIBLE_STRUCTURE"
+    assert "COOLDOWN_AFTER_STOP" in refused["reason"] and "band entry gate" in refused["reason"]
+    assert refused["band_cooldown"]["stops"] == {"CREDIT_SPREAD": stop}
+    assert all(item["band_gate"]["band_id"] == refused["band_id"] for item in refused["selection_evidence"]["rankings"]
+               if item.get("band_gate"))
 
 
 def _flat_instance(parameters=None):
@@ -563,8 +569,7 @@ def test_the_cooldown_survives_the_post_exit_reset():
 @pytest.mark.django_db
 def test_the_cooldown_in_the_entry_context_is_written_on_both_paths():
     from apps.strategies.framework import evaluate_instance
-    from tests.test_session_band import _option
-    from tests.test_strategy_reporting import EXPIRY
+    from tests.test_strategy_reporting import EXPIRY, _option
 
     instance, underlying = _flat_instance()
     updated = {"stops": {}, "last_eval": {"IRON_CONDOR": {"band_id": "b", "at": "2026-09-01T10:05:00+05:30"}}}
