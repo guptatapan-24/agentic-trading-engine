@@ -647,6 +647,23 @@ export interface StrategyVersion {
   retired_at: string | null
 }
 
+export interface StrategyExecutionWorkflow {
+  trace_id: string
+  status: string
+  active: boolean
+  terminal: boolean
+  current_stage: string
+  poll_after_ms: number
+  observed_at: string
+}
+
+export interface StrategyPositionTag {
+  kind: 'MULTI_LEG'
+  structure: string
+  label: string
+  legs: number
+}
+
 export interface StrategyInstance {
   id: number
   name: string
@@ -699,15 +716,9 @@ export interface StrategyInstance {
     created_at: string
     completed_at: string | null
   } | null
-  execution_workflow?: {
-    trace_id: string
-    status: string
-    active: boolean
-    terminal: boolean
-    current_stage: string
-    poll_after_ms: number
-    observed_at: string
-  }
+  execution_workflow?: StrategyExecutionWorkflow
+  /** Option strategies only: the structure being entered, held or exited. `state` stays LONG while it is held. */
+  position_tag?: StrategyPositionTag | null
   block_reason: string
   effective_from: string | null
   effective_to: string | null
@@ -813,6 +824,14 @@ export interface StrategyTradeMarker {
   type: 'ENTRY' | 'EXIT'
   status: 'FILLED' | 'PENDING'
   label: string
+  /** ATR band plan, Phase 8. Entry: the selected structure. Exit: the first exit reason code. Null when the deciding
+   * ledger row is outside the ledger window. The key is absent on a backend older than Phase 8. */
+  reason_code?: string | null
+  reason_codes?: string[]
+  /** The band of the deciding row; an exit also names the band its trade was opened in. */
+  band_id?: string | null
+  entry_band_id?: string | null
+  ledger_row_id?: string | null
 }
 
 /** The frozen ATR boundary in force for a bar. */
@@ -820,6 +839,9 @@ export interface StrategyAtrBand {
   time: string
   support: DecimalValue
   resistance: DecimalValue
+  /** Phase 2: the stored band this bar used, and whether its daily input was not the previous trading day's. */
+  band_id?: string | null
+  stale?: boolean
 }
 
 export interface StrategyChartData {
@@ -895,7 +917,41 @@ export interface StrategyLedgerRow {
   hold?: StrategyLedgerHold | null
   /** Two-sided selector rows: its own measures (it has no IV score or TQS). */
   selector?: StrategyLedgerSelector | null
+  /** ATR band plan, Phases 2 to 8. All null on a row from before the band record, and absent on an older backend. */
+  band_id?: string | null
+  band_stale?: boolean | null
+  prior_close_source?: 'DAILY_BAR' | 'OFFICIAL_CLOSE' | null
+  /** 0 at support, 1 at resistance; outside 0 to 1 when the spot is outside the band. */
+  position_in_band?: number | null
+  to_support?: number | null
+  to_resistance?: number | null
+  /** Hold and exit rows: the band the trade was opened in, beside today's band. */
+  entry_band?: StrategyLedgerEntryBand | null
+  /** Exit rows only: the mark against the fills, or why that is not known. */
+  exit_audit?: StrategyExitAudit | null
+  exit_reason_codes?: string[] | null
 }
+
+export interface StrategyLedgerEntryBand {
+  band_id: string
+  support: number
+  resistance: number
+}
+
+export type StrategyExitAudit =
+  | {
+    mark_loss: number
+    fill_loss: number
+    fill_vs_mark: number
+    booked_rs: number
+    units: number
+    fees_rs: number
+    fill_debit: number
+    cost_to_close_mid: number
+    entry_credit: number
+    unavailable?: undefined
+  }
+  | {unavailable: string}
 
 export interface StrategyLedgerHold {
   source: 'EXIT_GATE' | 'SOFT_EXIT' | null
@@ -910,6 +966,8 @@ export interface StrategyLedgerHold {
   peak_capture?: number | null
   pnl_points_mid?: number | null
   locked_profit_after_close_rs?: number | null
+  /** Phase 7: the same figure at bid/ask, after the broker's charges. Absent when the gate had no fresh quotes. */
+  locked_profit_exec_rs?: number | null
   cost_to_close_mid?: number | null
   cost_to_close_exec?: number | null
   entry_credit?: number | null
@@ -928,6 +986,15 @@ export interface StrategyLedgerHold {
   expected_pnl_if_hold?: number | null
   current_iv?: number | null
   dte?: number | null
+  /** Band-break exit figures. Present only when the strategy has `band_exit_enabled` on, and only on a backend that
+   * passes them into the ledger. */
+  lower_trigger?: number | null
+  upper_trigger?: number | null
+  /** 1 when this bar was a 15-minute close and the band check ran, 0 when it was not. */
+  band_check_ran?: number | null
+  bar_close?: number | null
+  /** 1 or 0; present only with `band_marks_validation` on. */
+  marks_valid?: number | null
   live?: {
     rps?: number | null
     rps_note?: string | null
@@ -987,6 +1054,9 @@ export interface StrategyPnl {
   open_position: boolean
   marks_complete: boolean
   marks_fresh: boolean
+  /** Phase 6: within the structure's possible P&L. `null`: the open legs are not the recorded credit structure, so it
+   * cannot be checked. Absent on a backend older than Phase 6. */
+  marks_valid?: boolean | null
   fill_count: number
   legs: StrategyPnlLeg[]
   series: StrategyPnlPoint[]

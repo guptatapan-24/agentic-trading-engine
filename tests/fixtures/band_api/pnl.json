@@ -1,0 +1,17 @@
+{
+ "as_of": "2026-12-19T12:01:36.145Z",
+ "commissions": "16.00000000",
+ "currency": "INR",
+ "fill_count": 8,
+ "gross_realized_pnl": "-2155.00000000",
+ "legs": [],
+ "marks_complete": true,
+ "marks_fresh": true,
+ "marks_valid": null,
+ "open_position": true,
+ "realized_pnl": "-2171.00000000",
+ "running_pnl": "-140091.00000000",
+ "scope": "STRATEGY_ATTRIBUTED_FILLS",
+ "series": [],
+ "unrealized_pnl": "-137920.00000000"
+}

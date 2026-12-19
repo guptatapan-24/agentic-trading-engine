@@ -10,6 +10,7 @@ import {EXECUTION_MODES} from '../../executionMode'
 import {useSelection} from '../../stores/useSelection'
 import {BooksCleanupDialog} from './BooksCleanupDialog'
 import {canEnable, canFlatten, canPause, refreshAfterStrategyDeletion} from './strategyActions'
+import {StateBadge} from './StrategyBadges'
 
 export function StrategiesPage() {
   const {selectedPortfolioId} = useSelection()
@@ -52,7 +53,7 @@ export function StrategiesPage() {
     {id: 'instrument', header: 'Instrument', cell: (item: StrategyInstance) => <div className="primary-cell mono"><strong>{item.symbol}</strong><span>{item.exchange} · {item.timeframe}</span></div>},
     {id: 'mode', header: 'Mode', cell: (item: StrategyInstance) => <StatusBadge status={item.execution_mode} />},
     {id: 'enabled', header: 'Enabled', cell: (item: StrategyInstance) => <StatusBadge status={item.enabled ? 'ENABLED' : 'DISABLED'} />},
-    {id: 'state', header: 'State', cell: (item: StrategyInstance) => <StatusBadge status={item.state} />},
+    {id: 'state', header: 'State', cell: (item: StrategyInstance) => <StateBadge strategy={item} />},
     {id: 'warmup', header: 'Warm-up', cell: (item: StrategyInstance) => !item.enabled && item.state === 'DISABLED' ? <StatusBadge status="DISABLED" /> : <div className="compact-progress"><span>{Math.min(item.warmup_progress, item.warmup_required)} / {item.warmup_required}</span><div><i style={{width: `${item.warmup_required ? Math.min(100, item.warmup_progress / item.warmup_required * 100) : 100}%`}} /></div></div>},
     {id: 'target', header: 'Target', align: 'right' as const, className: 'mono', cell: (item: StrategyInstance) => formatNumber(item.current_target)},
     {id: 'signal', header: 'Signal', cell: (item: StrategyInstance) => <span className="mono">{item.latest_signal || '—'}</span>},

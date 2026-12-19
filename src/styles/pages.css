@@ -231,6 +231,10 @@
 .ledger-time { white-space: nowrap; }
 /* Decision ledger: entry scores on holding rows are a record, not a new decision. */
 .ledger-entry { color: var(--text-muted); font-weight: 600; }
+.ledger-reason .ledger-exit { color: var(--text); font-variant-numeric: tabular-nums; }
+.ledger-codes code { margin-left: .35rem; padding: .05rem .35rem; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: .76rem; }
+.ledger-band-gate { display: flex; flex-direction: column; gap: .15rem; white-space: normal; }
+.ledger-band-gate ul { margin: 0; padding-left: 1rem; color: var(--text-soft); }
 .ledger-now { color: var(--text-secondary, inherit); }
 .charges-breakdown summary { cursor: pointer; list-style: none; text-decoration: underline dotted; }
 .charges-breakdown dl { display: grid; gap: .15rem; margin: .35rem 0 0; font-size: .66rem; }
