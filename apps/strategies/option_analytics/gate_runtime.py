@@ -34,9 +34,11 @@ they are and the new ones live in ``BandExitReason``.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import asdict, replace
 from datetime import date, time
+from decimal import Decimal
 from enum import Enum
 
 from . import band_engine
@@ -45,6 +47,8 @@ from .finflock_options import (
     MarketSnapshot, NseCalendar, Position, PositionState, Right, Side, Structure,
 )
 
+
+log = logging.getLogger(__name__)
 
 AUTO_KEY = "RPS_OPTIONS_AUTO_SELECTOR"
 INTRADAY_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h"}
@@ -267,6 +271,45 @@ def check_marks(gate: ExitGate, position, snapshot):
     )
 
 
+_exec_fee_model = None
+
+
+def _fee_model():
+    """The broker's own charges, dated (STT changed on 1 Apr 2026). Built once; it is the Options Lab's calculator."""
+    global _exec_fee_model
+    if _exec_fee_model is None:
+        from apps.backtest.replay.charges import DatedCharges
+
+        _exec_fee_model = DatedCharges()
+    return _exec_fee_model
+
+
+def exec_locked_profit_rs(position, snapshot, metrics):
+    """What closing now would book in rupees, on the price basis the exit really trades at (phase 7).
+
+    The vendored `locked_profit_after_close_rs` values the close at mid and takes off a flat Rs 36 and half a point per
+    leg. This one buys the shorts at the ask and sells the longs at the bid, and takes off the charges the broker would
+    levy on each of those four orders (brokerage, STT on the sold legs, exchange fee, GST, stamp; the day's rates).
+    Entry charges are already paid and are not counted, as in the vendored figure. Reporting only: nothing decides on
+    it. `None` when the gate had no fresh quotes (no `cost_to_close_exec`) or the charges cannot be computed.
+    """
+    if (metrics or {}).get("cost_to_close_exec") is None:
+        return None
+    try:
+        model, day, fees, cost = _fee_model(), snapshot.ts.astimezone(IST).date(), Decimal(0), 0.0
+        for leg in position.legs:
+            quote = snapshot.quotes[leg.symbol]
+            buy_back = leg.sign < 0
+            price = quote.ask if buy_back else quote.bid
+            cost += price if buy_back else -price
+            fees += model.option_fill(day, "BUY" if buy_back else "SELL", Decimal(str(price)),
+                                      Decimal(position.units))["total"]
+        return round((position.entry_credit - cost) * position.units - float(fees), 2)
+    except Exception:   # a reporting figure must never touch an exit
+        log.warning("locked_profit_exec_rs unavailable", exc_info=True)
+        return None
+
+
 def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_band, bar_close, bar_end, parameters):
     """The analyst's gate, plus the band-break exit and the `BAND` profile's profit target.
 
@@ -286,6 +329,9 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
     Returns (decision, saved) like `evaluate_exit`. `entry_band` is the band the trade was opened in (frozen at entry).
     """
     decision, state = evaluate_exit(gate, position, snapshot, saved)
+    locked_exec = exec_locked_profit_rs(position, snapshot, decision.metrics)
+    if locked_exec is not None:
+        decision = replace(decision, metrics={**decision.metrics, "locked_profit_exec_rs": locked_exec})
     if decision.reason in _KEPT_AS_DECIDED:
         return decision, state
     parameters = parameters or {}

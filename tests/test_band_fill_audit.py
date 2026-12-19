@@ -59,8 +59,9 @@ def test_the_gate_reports_what_closing_now_would_book_at_the_bid_and_ask():
     m = decision.metrics
     assert "locked_profit_exec_rs" in m
     fees = _real_exit_fees(snap, ist(17, 10, 5))
-    expected = (m["entry_credit"] - m["cost_to_close_exec"]) * 65 - fees
-    assert m["locked_profit_exec_rs"] == pytest.approx(expected, abs=0.02)
+    cost_exec = sum(snap.quotes[leg.symbol].ask if leg.sign < 0 else -snap.quotes[leg.symbol].bid
+                    for leg in position().legs)
+    assert m["locked_profit_exec_rs"] == pytest.approx((position().entry_credit - cost_exec) * 65 - fees, abs=0.01)
 
 
 def test_the_fill_basis_is_worse_than_the_mid_basis_by_the_half_spreads_and_real_fees():
@@ -103,7 +104,7 @@ def test_a_charges_failure_leaves_the_decision_and_omits_the_metric(monkeypatch)
 # ------------------------------------------------------------------------------------------------ exit audit
 def _order(symbol, side, price, *, quantity="65", status="FILLED", commission="0", allocated=None):
     return {"id": f"o-{symbol}", "symbol": symbol, "side": side, "quantity": quantity, "filled_quantity": quantity,
-            "average_fill_price": str(price), "status": status, "allocated_quantity": allocated or quantity,
+            "average_fill_price": str(price), "status": status, "attributed_quantity": allocated or quantity,
             "commission": commission}
 
 

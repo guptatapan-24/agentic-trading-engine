@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import OptionSelectionSnapshot, SessionBand
+from .option_analytics import band_engine
 from .option_analytics.session_band import band_k
 
 LEDGER_LIMIT = 500
@@ -175,7 +176,7 @@ def _snapshot_evidence(snapshot):
 
 
 GATE_HOLD_KEYS = ("capture", "peak_capture", "pnl_points_mid", "locked_profit_after_close_rs", "cost_to_close_mid",
-                  "cost_to_close_exec", "entry_credit", "max_loss", "trading_days_to_expiry")
+                  "cost_to_close_exec", "locked_profit_exec_rs", "entry_credit", "max_loss", "trading_days_to_expiry")
 SOFT_HOLD_KEYS = ("current_pnl", "peak_pnl", "max_profit", "profit_capture_pct", "profit_giveback_pct",
                   "iv_change_pct", "volume_change_pct", "probability_of_profit", "probability_of_loss",
                   "expected_pnl_if_hold", "current_iv", "dte")
@@ -250,6 +251,8 @@ def _hold_line(hold):
             parts.append(f"close cost {_text(hold['cost_to_close_mid'])}" + (f" · stop at {_text(stop)}" if stop else ""))
         if hold.get("locked_profit_after_close_rs") is not None:
             parts.append(f"₹{_text(hold['locked_profit_after_close_rs'])} if closed now")
+        if hold.get("locked_profit_exec_rs") is not None:
+            parts.append(f"₹{_text(hold['locked_profit_exec_rs'])} if closed at bid/ask, after charges")
         if hold.get("trading_days_to_expiry") is not None:
             parts.append(f"{_text(hold['trading_days_to_expiry'], 2)} trading days left")
         return f"Exit check {hold.get('action') or ''}: " + " · ".join(parts)
@@ -362,6 +365,7 @@ def _run_row(run, parameters, snapshots, bands=None):
         # RPS / IV score / TQS on a holding or exit row are the entry values the structure is locked to.
         "values_basis": "ENTRY" if decision in {"HOLDING", "EXITED"} and snapshot is not None else "BAR",
         "hold": _hold_view(option) if decision in {"HOLDING", "EXITED"} else None,
+        "exit_audit": None,   # filled in once the orders are attached (`_exit_audit`)
         "selector": _selector_view(selection),
     }
     row["rps_passed"] = _passed(row["rps"], row["rps_threshold"])
@@ -422,6 +426,52 @@ def _run_row(run, parameters, snapshots, bands=None):
     return row
 
 
+def _exit_audit(row):
+    """Mark against fill for an exit (ATR band plan, phase 7). Reporting only, from what is recorded.
+
+    `mark_loss` is what the exit gate saw (cost to close at mid less the credit); `fill_loss` is what the exit fills
+    cost (their net debit less the credit); `fill_vs_mark` is the difference per point (negative: the fills were
+    better than the mark). `booked_rs` is the exit's result in rupees after the exit's own charges (entry charges are not
+    in it). When a figure is not recorded the answer says which, and nothing is estimated.
+    """
+    if row.get("decision") != "EXITED":
+        return None
+    hold = row.get("hold")
+    if not hold:
+        return {"unavailable": "no exit check was recorded on this row"}
+    if hold.get("unavailable"):
+        return {"unavailable": f"exit check unavailable: {hold['unavailable']}"}
+    mid, credit = _float(hold.get("cost_to_close_mid")), _float(hold.get("entry_credit"))
+    if mid is None or credit is None:
+        return {"unavailable": "no cost to close at mid (or entry credit) was recorded at this exit"}
+    orders = row.get("orders") or []
+    if not orders:
+        return {"unavailable": "no exit orders attached to this row"}
+    if any(order.get("status") != "FILLED" for order in orders):
+        return {"unavailable": "an exit order is not filled yet"}
+    sides = [order.get("side") for order in orders]
+    if sides.count("BUY") != sides.count("SELL"):
+        return {"unavailable": f"exit legs do not pair up ({sides.count('BUY')} buys, {sides.count('SELL')} sells): "
+                               "not every leg's order is attached"}
+    if len({order.get("symbol") for order in orders}) != len(orders):
+        return {"unavailable": "a leg has more than one exit order"}
+    quantities = {_float(order.get("attributed_quantity")) for order in orders}
+    if len(quantities) != 1 or None in quantities or not next(iter(quantities)):
+        return {"unavailable": "attributed quantities differ between the exit legs"}
+    units = int(next(iter(quantities)))
+    debit = sum((1 if order["side"] == "BUY" else -1) * Decimal(str(order["average_fill_price"])) for order in orders)
+    fees = sum((Decimal(str(order.get("commission") or 0)) for order in orders), Decimal(0))
+    audit = band_engine.exit_audit(mid, float(debit), credit, units, float(fees))
+    return {**audit, "units": units, "fees_rs": round(float(fees), 2), "fill_debit": round(float(debit), 2),
+            "cost_to_close_mid": mid, "entry_credit": credit}
+
+
+def _exit_audit_line(audit):
+    return (f"Exit fills: debit {audit['fill_debit']:.2f} against {audit['cost_to_close_mid']:.2f} at mid "
+            f"({audit['fill_vs_mark']:+.2f}); loss {audit['fill_loss']:.2f} points on the fills, "
+            f"{audit['mark_loss']:.2f} on the mark; booked ₹{audit['booked_rs']:.2f} after ₹{audit['fees_rs']:.2f} charges")
+
+
 def _job_row(job):
     details = job.error_details or {}
     waiting_quotes = job.status == "WAITING_FOR_INPUT" and details.get("input_kind") == "OPTION_QUOTES"
@@ -443,6 +493,7 @@ def _job_row(job):
         "atr_support": None, "atr_resistance": None, "oi_support": None, "oi_resistance": None,
         "band_id": None, "band_stale": None, "position_in_band": None, "to_support": None, "to_resistance": None,
         "entry_band": None,
+        "exit_audit": None,
         "selected_strategy": None,
         "candidates": [],
         "orders": [],
@@ -455,6 +506,20 @@ def _job_row(job):
     }
 
 
+def _attributed_fill(attribution, intent, order):
+    """(quantity, commission) of the order's fills that belong to this strategy, split as `apply_execution` splits."""
+    from apps.oms.services import attribution_base_quantity
+
+    shares = intent.attributions.all()
+    gross = sum((abs(Decimal(item.allocated_quantity)) for item in shares), Decimal(0)) or Decimal(1)
+    share = abs(Decimal(attribution.allocated_quantity)) / gross
+    base = attribution_base_quantity(shares, order)
+    fills = list(order.fills.all())
+    quantity = sum((abs(Decimal(attribution.allocated_quantity)) * Decimal(fill.quantity) / base for fill in fills),
+                   Decimal(0)) if base else Decimal(0)
+    return quantity, sum((Decimal(fill.commission) * share for fill in fills), Decimal(0))
+
+
 def _attach_orders(rows, instance):
     """Attach the orders a trade decision produced: every strategy order created
     after that decision and before the next one."""
@@ -465,7 +530,9 @@ def _attach_orders(rows, instance):
     if not trades:
         return
     attributions = list(OrderIntentAttribution.objects.filter(strategy_instance=instance)
-        .select_related("order_intent__order", "order_intent__instrument").order_by("order_intent__created_at"))
+        .select_related("order_intent__order", "order_intent__instrument")
+        .prefetch_related("order_intent__order__fills", "order_intent__attributions")
+        .order_by("order_intent__created_at"))
     for index, row in enumerate(trades):
         start = row["evaluated_at"] or row["time"]
         end = trades[index + 1]["evaluated_at"] if index + 1 < len(trades) else None
@@ -474,10 +541,13 @@ def _attach_orders(rows, instance):
             order = getattr(intent, "order", None)
             if order is None or intent.created_at < start or (end and intent.created_at >= end):
                 continue
+            attributed, commission = _attributed_fill(attribution, intent, order)
             row["orders"].append({
                 "id": order.internal_id, "symbol": intent.instrument.symbol, "side": intent.side,
                 "quantity": str(order.quantity), "filled_quantity": str(order.filled_quantity),
                 "average_fill_price": str(order.average_fill_price), "status": order.status,
+                # This strategy's share of what filled, and of the charges (as `attributed_fills` splits them).
+                "attributed_quantity": str(attributed), "commission": str(commission),
             })
     # An entry that sent nothing before the strategy had to select again (it was queued behind another strategy's
     # orders) is not a second trade.
@@ -513,6 +583,10 @@ def strategy_ledger(instance, limit=LEDGER_LIMIT):
     ).order_by("-event_time")[:limit]
     rows.extend(_job_row(job) for job in jobs if oldest is None or job.event_time >= oldest)
     _attach_orders(rows, instance)
+    for row in rows:
+        audit = row["exit_audit"] = _exit_audit(row)
+        if audit and not audit.get("unavailable"):
+            row["reason_details"] = [*row["reason_details"], _exit_audit_line(audit)]
     rows.sort(key=lambda row: (row["time"] or timezone.now(), row["id"]), reverse=True)
     return rows[:limit]
 
