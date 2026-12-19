@@ -183,6 +183,32 @@ def stored_band(instrument, session_date: date, k: float, band_id: Optional[str]
     ).order_by("-computed_at", "-pk").first()
 
 
+def entry_band_context(instrument, band_id: Optional[str], k: float) -> Optional[band_engine.BandContext]:
+    """The band a trade was opened in, read by id, for the exit. None when the id is empty or unreadable.
+
+    The stored row is the source (it has the walls and the exact numbers). If it is gone, the id itself holds what the
+    exit needs: `YYYYMMDD:prior_close:atr14` (two decimals), so an open trade never loses its band. Never raises: a band
+    that cannot be read means no band exit, never a failed exit.
+    """
+    if not band_id:
+        return None
+    try:
+        session = datetime.strptime(str(band_id).split(":")[0], "%Y%m%d").date()
+    except ValueError:
+        return None
+    try:
+        row = stored_band(instrument, session, k, band_id)
+        if row is not None:
+            return to_context(row)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        logger.warning("Entry band %s could not be read from the store", band_id, exc_info=True)
+    try:
+        _, close, atr = str(band_id).split(":")
+        return band_engine.BandContext(session, float(close), float(atr), k)
+    except ValueError:
+        return None
+
+
 def live_band(instance, session_date: date, features, *, spot=None, chain_rows=None):
     """The stored band for a live strategy on this bar; also records the walls when a chain was read.
 
