@@ -162,6 +162,25 @@ def _annotated_activation_operation(item):
     }
 
 
+def _position_tag(item):
+    """What an option structure is, for the screen's header, derived from the stored selection. None otherwise.
+
+    The instance `state` stays "LONG" while a structure is held: it is the state the engine evaluates by, and `MULTI_LEG`
+    is not one. Present while the strategy's state holds a selection (entry working, held, exit working); an exit that
+    completes resets that record, and the tag goes with it. Option strategies only: a stray key on a stock strategy
+    is ignored."""
+    from .option_templates import AUTO_OPTION_STRATEGY_KEY, OPTION_TEMPLATES
+
+    if item.definition.key not in {*OPTION_TEMPLATES, AUTO_OPTION_STRATEGY_KEY}:
+        return None
+    data = item.state_data or {}
+    structure, legs = data.get("selected_strategy"), data.get("legs")
+    if not structure or not legs:
+        return None
+    name = OPTION_TEMPLATES.get(structure, {}).get("name") or str(structure).replace("_", " ").title()
+    return {"kind": "MULTI_LEG", "structure": structure, "label": name, "legs": len(legs)}
+
+
 def _annotated_workflow_summary(item):
     action_status=item._activation_action_status
     order_status=item._latest_order_status
@@ -360,6 +379,7 @@ def _instance(item, detail=False):
         "attributed_quantity":attributed or 0,
         "active_order":active_order,
         "last_fill":last_fill,"cooldown":item.state_data.get("cooldown_until"),
+        "position_tag":_position_tag(item),
         "streaming":strategy_stream_status(item),"created_at":item.created_at,"updated_at":item.updated_at}
     if detail:
         row["activation_operation"]=_annotated_activation_operation(item)

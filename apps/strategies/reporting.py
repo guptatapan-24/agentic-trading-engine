@@ -281,11 +281,11 @@ def _band_view(row, bands, band_id, entry_band_id):
 
     A row without a band id (older rows, or a bar that never reached the observation) keeps the numbers it already had.
     """
-    row.update({"band_id": None, "band_stale": None, "position_in_band": None, "to_support": None,
-                "to_resistance": None, "entry_band": None})
+    row.update({"band_id": None, "band_stale": None, "prior_close_source": None, "position_in_band": None,
+                "to_support": None, "to_resistance": None, "entry_band": None})
     band = bands.get(band_id) if band_id else None
     if band is not None:
-        row["band_id"], row["band_stale"] = band.band_id, band.stale
+        row["band_id"], row["band_stale"], row["prior_close_source"] = band.band_id, band.stale, band.prior_close_source
         row["atr_support"], row["atr_resistance"] = round(band.support, 6), round(band.resistance, 6)
         spot, width = _float(row.get("spot")), band.resistance - band.support
         if spot is not None and width > 0:
@@ -508,7 +508,8 @@ def _job_row(job):
         "rps_threshold": None, "iv_score_threshold": None, "tqs_threshold": None,
         "rps_passed": None, "iv_passed": None, "tqs_passed": None,
         "atr_support": None, "atr_resistance": None, "oi_support": None, "oi_resistance": None,
-        "band_id": None, "band_stale": None, "position_in_band": None, "to_support": None, "to_resistance": None,
+        "band_id": None, "band_stale": None, "prior_close_source": None, "position_in_band": None,
+        "to_support": None, "to_resistance": None,
         "entry_band": None,
         "exit_audit": None,
         "exit_reason_codes": None,
