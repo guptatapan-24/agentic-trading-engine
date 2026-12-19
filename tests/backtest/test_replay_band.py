@@ -59,7 +59,8 @@ def test_entry_and_exit_record_the_band_they_were_decided_in(monkeypatch):
     _stub(monkeypatch, seen)
     strategy, _ = replay(_config(PARAMETERS), BandReader(), [D1, D2, D3])
     trade = strategy.trades[0]
-    bands = {session: band.band_id for session, band in seen}
+    bands = {row.session_date: row.band_id for row in strategy.band_store.rows}
+    assert set(bands) == {D1, D2, D3}
     assert trade["entry_band_id"] == bands[D1]      # decided on D1's close, filled on D2
     assert trade["exit_band_id"] == bands[D2]       # the expiry rule fired on D2's close
 

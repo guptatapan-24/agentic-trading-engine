@@ -107,8 +107,9 @@ def test_a_band_not_built_from_the_previous_trading_day_is_stale():
 def test_no_usable_history_gives_no_band():
     import pandas as pd
 
-    assert _glue().current_band(_instrument(), SESSION, features=pd.DataFrame(), k=0.75, now=NOW) is None
-    assert _glue().current_band(_instrument(), date(2020, 1, 1), features=_features(), k=0.75, now=NOW) is None
+    instrument = _instrument()
+    assert _glue().current_band(instrument, SESSION, features=pd.DataFrame(), k=0.75, now=NOW) is None
+    assert _glue().current_band(instrument, date(2020, 1, 1), features=_features(), k=0.75, now=NOW) is None
     assert SessionBand.objects.count() == 0
 
 
@@ -415,8 +416,8 @@ def test_rows_without_a_band_id_keep_the_old_numbers(client):
     )
     row = client.get(f"/api/v1/strategy-instances/{instance.pk}/ledger/").json()["data"][0]
     assert row["decision"] == "HOLDING" and row["band_id"] is None
-    snapshot = OptionSelectionSnapshot.objects.get(strategy_instance=instance)
-    assert (row["atr_support"], row["atr_resistance"]) == (str(snapshot.atr_support), str(snapshot.atr_resistance))
+    # The entry observation's numbers, as before.
+    assert (row["atr_support"], row["atr_resistance"]) == (21700, 22300)
 
 
 # -------------------------------------------------------------------------------- chart (Phase 0.2)
