@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import partial
 from datetime import date, datetime, time
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -33,10 +34,38 @@ REFRESH_FROM = time(9, 0)    # the morning job builds the band from here ...
 CHECK_FROM = time(9, 16)     # ... and the first minute after the market is open it checks it
 CHECK_UNTIL = time(9, 45)    # a late worker may still check, but not all day
 
+DAILY_BAR, OFFICIAL_CLOSE = "DAILY_BAR", "OFFICIAL_CLOSE"
+BENCHMARK_SYMBOL = "NIFTY50"                 # the symbol `sc_benchmark_closes` holds the NIFTY 50 closes under
+NIFTY_SYMBOLS = {"NIFTY", "NIFTY50"}         # the instrument symbols that are the NIFTY 50 index (spaces ignored)
+
 
 def band_k(parameters: dict[str, Any] | None) -> float:
     """The ATR multiplier a strategy runs with (the same reading as `rps.build_observation`)."""
     return float((parameters or {}).get("rps_atr_multiplier", rps_engine.ATR_MULTIPLIER) or rps_engine.ATR_MULTIPLIER)
+
+
+def band_anchor(parameters: dict[str, Any] | None) -> str:
+    """Where the band's centre comes from: the daily bar (today's behaviour) or NSE's official close."""
+    value = str((parameters or {}).get("band_anchor") or DAILY_BAR).upper()
+    return value if value in {DAILY_BAR, OFFICIAL_CLOSE} else DAILY_BAR
+
+
+def is_nifty_50(instrument) -> bool:
+    return str(getattr(instrument, "symbol", "") or "").replace(" ", "").upper() in NIFTY_SYMBOLS
+
+
+def official_close_from_benchmark(session_date: date, prior_day: date):
+    """(close, source text) of the NIFTY 50 for `prior_day` from `sc_benchmark_closes`, or None when there is no row.
+
+    The table is the scorecard's: it is filled from a broker session's daily bars and topped up from NSE's own daily index
+    file, and each row says which in `source`. The source text goes into the offset alert so the owner can see it.
+    """
+    from apps.scorecard.models import ScBenchmarkClose
+
+    row = ScBenchmarkClose.objects.filter(symbol=BENCHMARK_SYMBOL, date=prior_day).first()
+    if row is None or not row.close or row.close <= 0:
+        return None
+    return float(row.close), str(row.source or "")
 
 
 # ------------------------------------------------------------------------------------------------ stores
@@ -67,8 +96,9 @@ class MemoryBandStore:
     def __init__(self):
         self.rows: list[BandRecord] = []
 
-    def latest(self, instrument, session_date, k):
-        matching = [row for row in self.rows if row.session_date == session_date and row.k == k]
+    def latest(self, instrument, session_date, k, source=None):
+        matching = [row for row in self.rows if row.session_date == session_date and row.k == k
+                    and (source is None or row.prior_close_source == source)]
         return max(matching, key=lambda row: row.computed_at) if matching else None
 
     def create(self, instrument, **fields):
@@ -78,12 +108,13 @@ class MemoryBandStore:
 
 
 class DjangoBandStore:
-    def latest(self, instrument, session_date, k):
+    def latest(self, instrument, session_date, k, source=None):
         from apps.strategies.models import SessionBand
 
-        return SessionBand.objects.filter(
-            instrument=instrument, session_date=session_date, k=k,
-        ).order_by("-computed_at", "-pk").first()
+        rows = SessionBand.objects.filter(instrument=instrument, session_date=session_date, k=k)
+        if source is not None:
+            rows = rows.filter(prior_close_source=source)
+        return rows.order_by("-computed_at", "-pk").first()
 
     def create(self, instrument, **fields):
         from apps.strategies.models import SessionBand
@@ -130,16 +161,89 @@ def _band_fields(features, session_date: date, k: float):
     }
 
 
-def current_band(instrument, session_date: date, *, features, k: float, now: datetime, store=None):
-    """The band for (instrument, session, k): the stored one if its id still matches, else a new one. None if no band."""
+def _anchor_to_official(fields, session_date: date, k: float, lookup):
+    """The band fields centred on the previous trading day's official close, plus the alerts to raise.
+
+    ATR14 stays from the daily features. When the official close is missing (or cannot be read) the daily bar's band is
+    kept and the alert says so. The offset against the daily bar's close is only measured when both are the same day.
+    """
+    from .gate_runtime import nse_calendar
+
+    prior_day = nse_calendar().previous_trading_day(session_date)
+    error = None
+    try:
+        found = lookup(session_date, prior_day)
+    except Exception as exc:  # noqa: BLE001 -- a table that cannot be read is a missing close, never a failed band
+        found, error = None, f"{type(exc).__name__}: {exc}"
+    close = None if not found else found[0]
+    if close is None or not np.isfinite(float(close)) or float(close) <= 0:
+        return fields, [("OFFICIAL_CLOSE_MISSING", {
+            "expected_date": prior_day.isoformat(), "daily_bar_close": fields["prior_close"], "error": error,
+        })]
+    close, source = float(close), str(found[1] or "")
+    alerts = []
+    max_offset = band_engine.DEFAULT_CONFIG.max_anchor_offset_pts
+    if fields["prior_session_date"] == prior_day:
+        offset = abs(close - fields["prior_close"])
+        if offset > max_offset:
+            alerts.append(("ANCHOR_OFFSET", {
+                "official_close": close, "official_close_source": source, "daily_bar_close": fields["prior_close"],
+                "offset_pts": offset, "max_offset_pts": max_offset, "prior_session_date": prior_day.isoformat(),
+            }))
+    atr = fields["atr14"]
+    anchored = {
+        **fields, "prior_close": close, "prior_close_source": OFFICIAL_CLOSE,
+        "support": close - k * atr, "resistance": close + k * atr,
+        "band_id": band_engine.BandContext(session_date, close, atr, k).band_id,
+    }
+    return anchored, alerts
+
+
+def _audit_anchor_alert(instrument, kind: str, data: dict) -> None:
+    """One `BAND_ANCHOR` audit event per kind, instrument and session (an offset alert also per band). Never raises."""
+    from apps.audit.models import AuditEvent
+
+    suffix = data.get("band_id") if kind == "ANCHOR_OFFSET" else ""
+    try:
+        AuditEvent.objects.get_or_create(
+            idempotency_key=f"band-anchor:{kind}:{getattr(instrument, 'pk', None)}:{data['session_date']}:{suffix}",
+            defaults={
+                "event_type": "BAND_ANCHOR", "actor": "system:band-anchor", "aggregate_type": "Instrument",
+                "aggregate_id": str(getattr(instrument, "pk", "")),
+                "data": {"reason": kind, "instrument": str(instrument), **data},
+            },
+        )
+    except Exception:  # noqa: BLE001 -- an alert is advisory, like BAND_STALE
+        logger.warning("BAND_ANCHOR alert %s could not be written", kind, exc_info=True)
+
+
+def current_band(instrument, session_date: date, *, features, k: float, now: datetime, store=None,
+                 anchor: str = DAILY_BAR, official_close=None, on_alert=None):
+    """The band for (instrument, session, k): the stored one if its id still matches, else a new one. None if no band.
+
+    `anchor` "OFFICIAL_CLOSE" centres the band on the previous trading day's official close (NIFTY 50 only; `official_close`
+    is the lookup `(session_date, prior_day) -> (close, source) | None`, by default the scorecard's benchmark table).
+    Any other instrument, and the default "DAILY_BAR", keep the daily bar's close. Alerts go to `on_alert(kind, data)`,
+    which on the database store defaults to an audit event; they are raised when a band is stored, not on every read.
+    """
     fields = _band_fields(features, session_date, k)
     if fields is None:
         return None
+    alerts = []
+    if anchor == OFFICIAL_CLOSE and (official_close is not None or is_nifty_50(instrument)):
+        fields, alerts = _anchor_to_official(fields, session_date, k, official_close or official_close_from_benchmark)
     store = store if store is not None else DjangoBandStore()
-    latest = store.latest(instrument, session_date, k)
+    # Bands are kept apart by where their centre came from, so two strategies with different anchors on one instrument
+    # each find their own latest band and never make the other one roll.
+    latest = store.latest(instrument, session_date, k, source=fields["prior_close_source"])
     if latest is not None and latest.band_id == fields["band_id"]:
         return latest
-    return store.create(instrument, computed_at=now, **fields)
+    band = store.create(instrument, computed_at=now, **fields)
+    emit = on_alert or (partial(_audit_anchor_alert, instrument) if isinstance(store, DjangoBandStore) else None)
+    for kind, data in alerts:
+        if emit is not None:
+            emit(kind, {**data, "session_date": session_date.isoformat(), "band_id": band.band_id})
+    return band
 
 
 def fill_walls(band, chain_rows, spot: float, *, observed_at: datetime | None = None,
@@ -222,7 +326,7 @@ def live_band(instance, session_date: date, features, *, spot=None, chain_rows=N
         with transaction.atomic():
             now = timezone.now()
             band = current_band(instance.instrument, session_date, features=features,
-                                k=band_k(instance.parameters), now=now)
+                                k=band_k(instance.parameters), now=now, anchor=band_anchor(instance.parameters))
             if band is not None and chain_rows and spot is not None:
                 fill_walls(band, chain_rows, float(spot), observed_at=now,
                            top_k=int((instance.parameters or {}).get("rps_oi_top_k", rps_engine.OI_TOP_K)
@@ -258,21 +362,29 @@ def refresh_session_bands(now: datetime, *, load_features=None) -> int:
     session_date = now.astimezone(IST).date()
     built, seen = 0, set()
     for instance in _option_instances():
-        k = band_k(instance.parameters)
-        key = (instance.instrument_id, k)
+        k, anchor = band_k(instance.parameters), band_anchor(instance.parameters)
+        key = (instance.instrument_id, k, anchor)
         if key in seen:
             continue
         seen.add(key)
-        if DjangoBandStore().latest(instance.instrument, session_date, k) is not None:
+        existing = DjangoBandStore().latest(instance.instrument, session_date, k, source=anchor)
+        if existing is not None:
             continue
         try:
             features = load_features(instance, now)
         except Exception:  # noqa: BLE001 -- the 09:16 check reports a band that could not be built
             logger.warning("Daily features unavailable for %s", instance.instrument, exc_info=True)
             continue
-        if current_band(instance.instrument, session_date, features=features, k=k, now=now) is not None:
-            built += 1
+        before = _stored_count(instance.instrument, session_date, k)
+        if current_band(instance.instrument, session_date, features=features, k=k, now=now, anchor=anchor) is not None:
+            built += int(_stored_count(instance.instrument, session_date, k) > before)
     return built
+
+
+def _stored_count(instrument, session_date: date, k: float) -> int:
+    from apps.strategies.models import SessionBand
+
+    return SessionBand.objects.filter(instrument=instrument, session_date=session_date, k=k).count()
 
 
 def check_session_bands(now: datetime) -> int:

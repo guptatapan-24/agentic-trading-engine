@@ -72,6 +72,9 @@ class ReplayStrategy:
         self.keep_decisions = False
 
         self.band = None              # the session's band, built once in begin_session
+        # `band_anchor` OFFICIAL_CLOSE reads the previous day's official close; tests and other callers can swap the
+        # lookup `(session, prior_day) -> (close, source) | None`. The default reads the scorecard's benchmark table.
+        self.official_close = None
         self.band_store = session_band.MemoryBandStore()
         # The band gate's cool-down for the whole run, as live keeps it in the strategy's state.
         self.cooldown_book = band_engine.CooldownBook()
@@ -90,6 +93,9 @@ class ReplayStrategy:
         self.band = session_band.current_band(
             None, self.session, features=features, k=session_band.band_k(self.parameters),
             now=datetime.combine(self.session, time(9, 0), tzinfo=IST), store=self.band_store,
+            anchor=session_band.band_anchor(self.parameters),
+            official_close=self.official_close or session_band.official_close_from_benchmark,
+            on_alert=lambda kind, data: self._warn(f"BAND_ANCHOR_{kind}"),
         )
         # A daily decision is taken on the close and its orders fill at the next session's open.
         opens = datetime.combine(self.session, self.daily_fill_after, tzinfo=IST)
