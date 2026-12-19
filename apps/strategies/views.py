@@ -779,7 +779,7 @@ def chart(request, instance_id):
         "indicators":[{"time":value.event_time,"name":value.indicator,"value":value.value} for value in indicators if value.value is not None],
         "markers":sorted(markers,key=lambda x:x["time"]),
         "trade_markers":chart_trade_markers(item,ledger),
-        "atr_bands":atr_bands(ledger,bars),
+        "atr_bands":atr_bands(ledger,bars,item),
         "source":"POSTGRES_MARKET_AND_EXECUTION_FACTS",
     })
 

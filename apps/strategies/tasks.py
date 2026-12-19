@@ -1,6 +1,7 @@
 import socket
 
 from celery import shared_task
+from django.utils import timezone
 
 from apps.execution.readiness import record_worker_heartbeat
 
@@ -9,6 +10,7 @@ from .evaluation_jobs import (
     recover_stuck_strategy_evaluation_jobs,
 )
 from .framework import StrategyActivationError, activate_instance
+from .option_analytics import session_band
 
 
 def _run_with_heartbeat(callback):
@@ -62,3 +64,9 @@ def activate_strategy_instance(instance_id, action_id=None, construction_run_id=
             "block_reason":str(exc),
             "retryable":exc.retryable,
         }
+
+
+@shared_task
+def session_band_freshness():
+    """Once a minute: build today's ATR bands at 09:00 IST and check them at 09:16 IST (see `session_band`)."""
+    return session_band.run_freshness(timezone.now())

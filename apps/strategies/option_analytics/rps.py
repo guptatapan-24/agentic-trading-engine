@@ -15,6 +15,8 @@ from typing import Any, Iterable
 
 from apps.core.lazy_imports import lazy_module
 
+from .band_engine import BandContext
+
 # Deferred: config/urls.py imports strategies.views, which imports this module,
 # so every process that touches the URLconf paid for pandas at import time --
 # 81MB, in workers that never score an RPS candidate. The annotations below are
@@ -248,7 +250,7 @@ def _chain_value(chain_features, name, fallback=None):
 def build_observation(
     *, features: pd.DataFrame, session_date, spot: float, chain_rows,
     parameters: dict[str, Any] | None = None,
-    chain_features: dict[str, Any] | None = None,
+    chain_features: dict[str, Any] | None = None, band: Any = None,
 ) -> dict[str, Any] | None:
     """One causal RPS observation for `session_date`.
 
@@ -258,6 +260,10 @@ def build_observation(
     and it is why the OI wall -- which this runtime can only read from the
     current chain -- scores the `oi_structure` factor and never moves the ATR
     boundary.
+
+    `band`, when given, is the session's stored band (`session_band.current_band`): support, resistance and the daily
+    ATR are read from it instead of being recomputed. It is built by the same arithmetic from the same history, so the
+    observation is identical either way; `band_id` names the band in both cases.
     """
     parameters = parameters or {}
     atr_multiplier = float(parameters.get("rps_atr_multiplier", ATR_MULTIPLIER) or ATR_MULTIPLIER)
@@ -272,8 +278,12 @@ def build_observation(
     reference = _number(feature["close"])
     if not all(np.isfinite([atr_daily, reference])) or atr_daily <= 0:
         return None
-    support = reference - atr_multiplier * atr_daily
-    resistance = reference + atr_multiplier * atr_daily
+    if band is None:
+        support = reference - atr_multiplier * atr_daily
+        resistance = reference + atr_multiplier * atr_daily
+        band_id = BandContext(session_date, reference, atr_daily).band_id
+    else:
+        support, resistance, atr_daily, band_id = float(band.support), float(band.resistance), float(band.atr14), band.band_id
     oi_support = weighted_oi_wall(chain_rows, "P", spot, top_k=oi_top_k)
     oi_resistance = weighted_oi_wall(chain_rows, "C", spot, top_k=oi_top_k)
     if oi_support is not None and oi_resistance is not None and oi_support >= oi_resistance:
@@ -324,6 +334,7 @@ def build_observation(
         "observation_id": f"{MODEL_VERSION}:{session_date.isoformat()}",
         "decision_session": session_date.isoformat(),
         "feature_cutoff": history.index[-1].isoformat(),
+        "band_id": band_id,
         "spot": _json_number(spot),
         "support": _json_number(support), "resistance": _json_number(resistance),
         "atr_support": _json_number(support), "atr_resistance": _json_number(resistance),

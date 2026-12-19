@@ -360,6 +360,9 @@ CELERY_BEAT_SCHEDULE = {
     "warmup-timeouts": {"task": "apps.market_streams.tasks.check_warmup_timeouts", "schedule": 30.0},
     "strategy-evaluation": {"task": "apps.strategies.tasks.execute_strategy_evaluation_jobs", "schedule": STRATEGY_EVALUATION_INTERVAL_SECONDS},
     "recover-strategy-evaluation": {"task": "apps.strategies.tasks.recover_strategy_evaluation_jobs", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
+    # Builds each option strategy's ATR band at 09:00 IST and alerts at 09:16 IST if it is missing or stale; the task
+    # itself does nothing outside those minutes or on a non-trading day.
+    "session-band-freshness": {"task": "apps.strategies.tasks.session_band_freshness", "schedule": 60.0},
     "instrument-registry": {"task": "apps.instruments.tasks.publish_instrument_registry_snapshot", "schedule": 60.0},
     "recover-rebalances": {"task": "apps.rebalancing.tasks.recover_incomplete_rebalances", "schedule": 60.0},
     "coordinate-portfolio-targets": {"task": "apps.rebalancing.tasks.coordinate_portfolio_targets", "schedule": TARGET_COORDINATION_INTERVAL_SECONDS},
@@ -594,6 +597,7 @@ STRATEGY_EVALUATION_TASK_ROUTES = {
     "apps.strategies.tasks.activate_strategy_instance": {"queue": "strategy_evaluation"},
     "apps.strategies.tasks.execute_strategy_evaluation_jobs": {"queue": "strategy_evaluation"},
     "apps.strategies.tasks.recover_strategy_evaluation_jobs": {"queue": "strategy_evaluation"},
+    "apps.strategies.tasks.session_band_freshness": {"queue": "strategy_evaluation"},
 }
 REBALANCING_TASK_ROUTES = {
     "apps.rebalancing.tasks.coordinate_portfolio_targets": {"queue": "target_coordination"},

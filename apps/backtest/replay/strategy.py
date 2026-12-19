@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 from apps.strategies.option_analytics import gate_runtime
 from apps.strategies.option_analytics import rps as rps_engine
+from apps.strategies.option_analytics import session_band
 from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
 from apps.strategies.option_analytics.finflock_options import ExitGate
 from apps.strategies.option_analytics.runtime import rank_candidates
@@ -70,6 +71,8 @@ class ReplayStrategy:
         self.decisions: list[dict] = []   # every bar's outcome, kept only for the nightly replay
         self.keep_decisions = False
 
+        self.band = None              # the session's band, built once in begin_session
+        self.band_store = session_band.MemoryBandStore()
         self.chain: ReplayChain | None = None
         self.features = None
         self.chain_features = None
@@ -81,6 +84,11 @@ class ReplayStrategy:
         self.features = features
         self.chain_features = chain_features
         self.session = chain.data.session
+        # One band per session, by the function live uses, held in memory (the replay never reads the database).
+        self.band = session_band.current_band(
+            None, self.session, features=features, k=session_band.band_k(self.parameters),
+            now=datetime.combine(self.session, time(9, 0), tzinfo=IST), store=self.band_store,
+        )
         # A daily decision is taken on the close and its orders fill at the next session's open.
         opens = datetime.combine(self.session, self.daily_fill_after, tzinfo=IST)
         if self.pending_entry is not None:
@@ -159,13 +167,13 @@ class ReplayStrategy:
         spot = main_chain["spot"]
         observation = rps_engine.build_observation(
             features=self.features, session_date=event_date, spot=float(spot), chain_rows=main_chain["rows"],
-            parameters=parameters, chain_features=self.chain_features,
+            parameters=parameters, chain_features=self.chain_features, band=self.band,
         ) if self.features is not None and len(self.features) else None
         if observation is None or observation["rps_base"] is None:
             return {"status": "MISSING_BOUNDARY", "reason": "RPS is unavailable from causal daily inputs"}
         score = D(observation["rps_base"])
         threshold = D(parameters["rps_threshold"])
-        measured = {"entry_score": str(score), "entry_threshold": str(threshold)}
+        measured = {"entry_score": str(score), "entry_threshold": str(threshold), "band_id": observation.get("band_id")}
         if score < threshold:
             return {"status": "ENTRY_GATE_CLOSED", "reason": f"RPS {score.quantize(Decimal('0.01'))} below {threshold}",
                     **measured}
@@ -222,6 +230,7 @@ class ReplayStrategy:
             "expiry": min(leg["expiration"] for leg in legs),
             "baseline": entry_baseline(selected, observation=observation, spot=float(spot)),
             "atr14": observation.get("atr14_daily"),
+            "band_id": observation.get("band_id"),
             "evidence": _json({
                 "spot": spot, "rps": {k: observation.get(k) for k in (
                     "rps_base", "component_scores", "atr_support", "atr_resistance", "oi_support", "oi_resistance",
@@ -341,7 +350,7 @@ class ReplayStrategy:
                              "volume": candle.cumulative_volume}
         observation = rps_engine.build_observation(
             features=self.features, session_date=at.date(), spot=float(spot), chain_rows=[],
-            parameters=self.parameters, chain_features=self.chain_features,
+            parameters=self.parameters, chain_features=self.chain_features, band=self.band,
         ) if self.features is not None and len(self.features) else None
         decision = controller.evaluate(
             positions=[{"instrument_id": index, "right": leg["right"], "strike": leg["strike"], "multiplier": "1",
@@ -360,7 +369,7 @@ class ReplayStrategy:
     def _start_exit(self, at, reason_code, reason_text, *, abandoned=frozenset(), codes=None, evidence=None):
         position = self.position
         position["exit"] = {"reason": reason_text, "code": reason_code, "codes": codes or [], "decided_at": at,
-                            "evidence": _json(evidence or {})}
+                            "evidence": _json(evidence or {}), "band_id": self.band.band_id if self.band else None}
         for leg in position["legs"]:
             if leg["open"] and leg["key"] in abandoned:
                 leg["abandoned"] = True   # left to expire worthless, settled at expiry
@@ -414,6 +423,8 @@ class ReplayStrategy:
             "closed_at": closed_at.isoformat(),
             "exit_reason": exit["code"],
             "exit_detail": exit["reason"],
+            "entry_band_id": position.get("band_id"),
+            "exit_band_id": exit.get("band_id"),
             "exit": {"code": exit["code"], "detail": exit["reason"], "codes": exit.get("codes") or [],
                      "decided_at": exit["decided_at"].isoformat() if exit.get("decided_at") else None,
                      **(exit.get("evidence") or {})},

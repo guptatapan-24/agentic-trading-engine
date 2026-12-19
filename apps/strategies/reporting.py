@@ -14,9 +14,12 @@ from decimal import Decimal, InvalidOperation
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .models import OptionSelectionSnapshot
+from .models import OptionSelectionSnapshot, SessionBand
+from .option_analytics.session_band import band_k
 
 LEDGER_LIMIT = 500
+# Option-context statuses of a bar that is managing an open structure.
+HOLD_STATUSES = {"HOLDING", "SOFT_EXIT", "LOCKED_POSITION", "EXIT_GATE_EXIT"}
 ENTRY_SIGNALS = {"ENTER_OPTIONS"}
 EXIT_SIGNALS = {"EXIT_OPTIONS"}
 DEFAULT_IV_SCORE_THRESHOLD = "60"
@@ -258,7 +261,40 @@ def _hold_line(hold):
     return "Soft-exit check: " + " · ".join(parts)
 
 
-def _run_row(run, parameters, snapshots):
+def _band_ids(run):
+    """Every band id a run's stored context names: today's band, the entry band, the observation's."""
+    context = run.context_snapshot or {}
+    option = (context.get("bar") or {}).get("option_context") or {}
+    gate, live = option.get("exit_gate") or {}, option.get("live_view") or {}
+    return {value for value in (
+        option.get("band_id"), (option.get("rps_observation") or {}).get("band_id"), gate.get("band_id"),
+        gate.get("entry_band_id"), live.get("band_id"), live.get("entry_band_id"),
+        (context.get("strategy_state_data") or {}).get("entry_band_id"),
+    ) if value}
+
+
+def _band_view(row, bands, band_id, entry_band_id):
+    """Put the stored band on a ledger row: today's numbers, where the spot sits in it, and the entry band beside it.
+
+    A row without a band id (older rows, or a bar that never reached the observation) keeps the numbers it already had.
+    """
+    row.update({"band_id": None, "band_stale": None, "position_in_band": None, "to_support": None,
+                "to_resistance": None, "entry_band": None})
+    band = bands.get(band_id) if band_id else None
+    if band is not None:
+        row["band_id"], row["band_stale"] = band.band_id, band.stale
+        row["atr_support"], row["atr_resistance"] = round(band.support, 6), round(band.resistance, 6)
+        spot, width = _float(row.get("spot")), band.resistance - band.support
+        if spot is not None and width > 0:
+            row["position_in_band"] = round((spot - band.support) / width, 4)
+            row["to_support"], row["to_resistance"] = round(spot - band.support, 2), round(band.resistance - spot, 2)
+    entry = bands.get(entry_band_id) if entry_band_id else None
+    if entry is not None:
+        row["entry_band"] = {"band_id": entry.band_id, "support": round(entry.support, 6),
+                             "resistance": round(entry.resistance, 6)}
+
+
+def _run_row(run, parameters, snapshots, bands=None):
     context = run.context_snapshot or {}
     bar = context.get("bar") or {}
     option = bar.get("option_context") or {}
@@ -331,6 +367,16 @@ def _run_row(run, parameters, snapshots):
     row["rps_passed"] = _passed(row["rps"], row["rps_threshold"])
     row["iv_passed"] = _passed(row["iv_score"], row["iv_score_threshold"])
     row["tqs_passed"] = _passed(row["tqs"], row["tqs_threshold"])
+    managing = option.get("status") in HOLD_STATUSES
+    gate, live = option.get("exit_gate") or {}, option.get("live_view") or {}
+    # A bar managing an open trade reports today's band (and the entry band beside it); any other bar reports the band
+    # it was measured against. A row that names no band keeps the entry values it always had.
+    today = option.get("band_id") or measured.get("band_id") or live.get("band_id") or gate.get("band_id")
+    if today is None and snapshot is not None and not managing:
+        today = snapshot.band_id
+    entry = (option.get("entry_band_id") or gate.get("entry_band_id") or live.get("entry_band_id")
+             or prior_state.get("entry_band_id") or (snapshot.band_id if snapshot else None)) if managing else None
+    _band_view(row, bands or {}, today, entry)
 
     if run.status == "ERROR":
         reason, details = run.error or "Strategy evaluation failed", []
@@ -395,6 +441,8 @@ def _job_row(job):
         "rps_threshold": None, "iv_score_threshold": None, "tqs_threshold": None,
         "rps_passed": None, "iv_passed": None, "tqs_passed": None,
         "atr_support": None, "atr_resistance": None, "oi_support": None, "oi_resistance": None,
+        "band_id": None, "band_stale": None, "position_in_band": None, "to_support": None, "to_resistance": None,
+        "entry_band": None,
         "selected_strategy": None,
         "candidates": [],
         "orders": [],
@@ -452,7 +500,13 @@ def strategy_ledger(instance, limit=LEDGER_LIMIT):
                 snapshot_ids.add(int(value))
     snapshots = {item.pk: item for item in OptionSelectionSnapshot.objects.filter(pk__in=snapshot_ids)}
     parameters = instance.parameters or {}
-    rows = [_run_row(run, parameters, snapshots) for run in runs]
+    # One query for every band the page names (none when no row names one).
+    band_ids = {value for run in runs for value in _band_ids(run)} | {
+        item.band_id for item in snapshots.values() if item.band_id}
+    bands = {item.band_id: item for item in SessionBand.objects.filter(
+        instrument=instance.instrument, k=band_k(parameters), band_id__in=band_ids,
+    )} if band_ids else {}
+    rows = [_run_row(run, parameters, snapshots, bands) for run in runs]
     oldest = rows[-1]["time"] if len(rows) >= limit else None
     jobs = instance.evaluation_jobs.filter(
         strategy_run__isnull=True, status__in=["WAITING_FOR_INPUT", "RETRY", "FAILED"],
@@ -463,23 +517,38 @@ def strategy_ledger(instance, limit=LEDGER_LIMIT):
     return rows[:limit]
 
 
-def atr_bands(ledger, bars):
-    """The ATR boundary for every chart bar.
+def atr_bands(ledger, bars, instance=None):
+    """The ATR band for every chart bar.
 
-    The boundary is frozen from completed prior data, so it is one value per
-    session: every bar of a date takes the band measured on that date.
+    With `instance`, each bar takes the stored band that was current at its `window_end`: the latest one computed at or
+    before the bar, so a band rebuilt during the session shows as a step. A bar before the session's first band takes
+    that first band. Dates with no stored band (sessions from before bands were stored) keep the old rule: the band
+    of the first ledger row of the date.
     """
+    stored = {}
+    if instance is not None and bars:
+        days = {bar.window_end.date() for bar in bars}
+        for band in SessionBand.objects.filter(
+            instrument=instance.instrument, k=band_k(instance.parameters), session_date__in=days,
+        ).order_by("computed_at", "pk"):
+            stored.setdefault(band.session_date, []).append(band)
     by_date = {}
     for row in sorted(ledger, key=lambda item: item["time"]):
         support, resistance = _decimal(row["atr_support"]), _decimal(row["atr_resistance"])
         if support is None or resistance is None or row["time"] is None:
             continue
         by_date.setdefault(row["time"].date(), (support, resistance))
-    return [
-        {"time": bar.window_end, "support": str(by_date[bar.window_end.date()][0]),
-         "resistance": str(by_date[bar.window_end.date()][1])}
-        for bar in bars if bar.window_end.date() in by_date
-    ]
+    points = []
+    for bar in bars:
+        day = bar.window_end.date()
+        if day in stored:
+            current = [band for band in stored[day] if band.computed_at <= bar.window_end]
+            band = current[-1] if current else stored[day][0]
+            points.append({"time": bar.window_end, "support": str(_decimal(band.support)),
+                           "resistance": str(_decimal(band.resistance)), "band_id": band.band_id, "stale": band.stale})
+        elif day in by_date:
+            points.append({"time": bar.window_end, "support": str(by_date[day][0]), "resistance": str(by_date[day][1])})
+    return points
 
 
 def attributed_fills(instance):
