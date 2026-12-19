@@ -38,9 +38,10 @@ def _row(strike, right, *, iv="0.20", oi=5000, volume=500, price="40"):
     }
 
 
-def _rows(*, low=24500, high=26500, atm_iv=("0.150", "0.142"), **changes):
+def _rows(*, low=24500, high=26500, atm_iv=("0.150", "0.142"), changes=None):
     """Both rights on a 50 grid. The ATM strike (25,500) carries the IVs whose mean is 14.6%; every other strike 20%.
     `changes` maps (strike, right) to row overrides, `None` removes the row."""
+    changes = changes or {}
     rows = []
     for strike in range(low, high + 1, 50):
         for right, atm in (("C", atm_iv[0]), ("P", atm_iv[1])):
@@ -87,20 +88,20 @@ def test_the_atm_iv_is_the_mean_of_the_call_and_the_put():
 
 
 def test_a_missing_target_strike_moves_the_short_outward_and_keeps_the_wing():
-    rows = _rows(**{(25050, "P"): {"oi": 0}, (26000, "C"): {"price": None, "bid": None, "ask": None}})
+    rows = _rows(changes={(25050, "P"): {"oi": 0}, (26000, "C"): {"price": None, "bid": None, "ask": None}})
     assert _strikes(_legs(rows)) == [24950, 25000, 26050, 26100]
 
 
 def test_a_missing_strike_never_moves_a_short_inward():
     # 25,100 and 25,950 are eligible and nearer the money, but the band does not allow them.
-    rows = _rows(**{(25050, "P"): None, (25000, "P"): None, (26000, "C"): None, (26050, "C"): None})
+    rows = _rows(changes={(25050, "P"): None, (25000, "P"): None, (26000, "C"): None, (26050, "C"): None})
     strikes = _strikes(_legs(rows))
     assert strikes == [24900, 24950, 26100, 26150]
     assert strikes[1] < 25050 and strikes[2] > 26000
 
 
 def test_a_missing_wing_strike_moves_the_long_outward_too():
-    rows = _rows(**{(25000, "P"): None, (26050, "C"): None})
+    rows = _rows(changes={(25000, "P"): None, (26050, "C"): None})
     assert _strikes(_legs(rows)) == [24950, 25050, 26000, 26100]
 
 
@@ -155,9 +156,11 @@ def _market(expected_move=462.0):
 
 
 def _condor(**changes):
-    values = dict(strategy="IRON_CONDOR", expected_pnl=500.0, pop=0.6, max_loss=2500.0, margin=2500.0, net_credit=1300.0,
+    values = dict(strategy="IRON_CONDOR", expected_pnl=500.0, pop=0.6, max_loss=1500.0, margin=1500.0, net_credit=1300.0,
                   wing_width=50.0, round_trip_cost=40.0, max_profit=1300.0, liquidity_score=0.8)
-    return StrategyCandidate(**{**values, **changes})
+    candidate = StrategyCandidate(**{**values, **changes})
+    candidate.net_expected_pnl = 460.0         # `apply_gates` sets it; these tests score a candidate directly
+    return candidate
 
 
 ON_A3 = SelectionConfig.from_parameters({"rps_selection_a3_uses_shorts": True})
@@ -228,6 +231,7 @@ def test_the_new_parameters_are_in_the_presets_and_the_schema_at_their_off_defau
 
 
 # ------------------------------------------------------------------------------------------------------- wiring
+@pytest.mark.django_db
 def test_with_the_switch_off_the_live_entry_calls_the_strike_selector_as_before(monkeypatch, settings):
     from apps.strategies.option_execution import prepare_option_context
     from tests.test_option_strategy_execution import _approved_entry
@@ -241,6 +245,7 @@ def test_with_the_switch_off_the_live_entry_calls_the_strike_selector_as_before(
     assert calls and all(set(kwargs) == {"spot"} for kwargs in calls)
 
 
+@pytest.mark.django_db
 def test_with_the_switch_on_the_live_entry_gives_the_selector_the_session_band_and_the_decision_time(monkeypatch, settings):
     from apps.strategies.option_execution import prepare_option_context
     from tests.test_option_strategy_execution import _approved_entry
