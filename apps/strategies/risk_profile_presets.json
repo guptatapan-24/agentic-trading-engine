@@ -64,6 +64,10 @@
     "band_wall_slack": 0.25,
     "band_gate_shorts_outside": false,
     "band_max_graded_fails": 1,
+    "band_exit_enabled": false,
+    "band_exit_buffer_atr": 0.10,
+    "band_profit_target_capture": 0.70,
+    "rps_breach_measure": "SETTLEMENT",
     "dhan_security_id": null,
     "dhan_segment": null
   },

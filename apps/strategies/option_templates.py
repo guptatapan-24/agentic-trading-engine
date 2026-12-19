@@ -188,6 +188,12 @@ COMMON_DEFAULTS = {
     "band_wall_slack": 0.25,
     "band_gate_shorts_outside": False,
     "band_max_graded_fails": 1,
+    # Band exit (ATR band plan, phase 4). The switch is off and the SETTLEMENT measure is today's: nothing changes until
+    # one is turned on. exit_profile "BAND" is a new choice; the default profile is unchanged.
+    "band_exit_enabled": False,
+    "band_exit_buffer_atr": 0.10,
+    "band_profit_target_capture": 0.70,
+    "rps_breach_measure": "SETTLEMENT",
 }
 
 
@@ -243,7 +249,7 @@ def option_parameter_schema():
             "dynamic_exit_soft_remaining_profit": {"type": "number", "minimum": 0, "maximum": 100, "default": 0.30},
             "dynamic_exit_require_volume_and_iv": {"type": "boolean", "default": True},
             "exit_gate_enabled": {"type": "boolean", "title": "Exit gate (analyst 16 Nov 2026)", "default": True},
-            "exit_profile": {"type": "string", "enum": ['DEFAULT', 'FAVOURABLE', 'MAX_EV'], "title": "Exit profile (DEFAULT: max-EV for the auto selector, favourable otherwise)", "default": "DEFAULT"},
+            "exit_profile": {"type": "string", "enum": ['DEFAULT', 'FAVOURABLE', 'MAX_EV', 'BAND'], "title": "Exit profile (DEFAULT: max-EV for the auto selector, favourable otherwise; BAND: stop, band break and profit target)", "default": "DEFAULT"},
             "exit_stop_loss_fraction": {"type": "number", "minimum": 0.1, "maximum": 1.0, "title": "Hard stop: fraction of max loss", "default": 0.5},
             "exit_profit_lock_capture": {"type": "number", "minimum": 0.5, "maximum": 1.0, "title": "Profit lock: capture (favourable)", "default": 0.9},
             "exit_expiry_eve_lock_capture": {"type": "number", "minimum": 0.5, "maximum": 1.0, "title": "Expiry-eve lock: capture (favourable)", "default": 0.8},
@@ -267,6 +273,10 @@ def option_parameter_schema():
             "band_wall_slack": {"type": "number", "minimum": 0, "title": "Band gate: wall slack (share of the band half-width)", "default": 0.25},
             "band_gate_shorts_outside": {"type": "boolean", "title": "Band gate: shorts at or beyond the band edges (graded)", "default": False},
             "band_max_graded_fails": {"type": "integer", "minimum": 0, "title": "Band gate: graded fails allowed", "default": 1},
+            "band_exit_enabled": {"type": "boolean", "title": "Band exit: leave on a 15-minute close beyond the entry band", "default": False},
+            "band_exit_buffer_atr": {"type": "number", "minimum": 0, "title": "Band exit: buffer beyond the band edge (x ATR14)", "default": 0.10},
+            "band_profit_target_capture": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "title": "BAND profile: profit target (share of the credit captured)", "default": 0.70},
+            "rps_breach_measure": {"type": "string", "enum": ["SETTLEMENT", "TOUCH"], "title": "Breach probability measure (TOUCH is about twice SETTLEMENT)", "default": "SETTLEMENT"},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },
