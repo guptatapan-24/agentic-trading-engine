@@ -9,6 +9,28 @@ Wire-up points (see bottom of file, `INTEGRATION`):
 
 All thresholds come from BandEngineConfig. Override per profile from risk_profile_presets.json
 or from env vars FINFLOCK_BAND_<FIELD_NAME_UPPER> (e.g. FINFLOCK_BAND_PROFIT_TARGET_CAPTURE=0.7).
+
+Vendored from the reference module band_engine.py 1.0.0 supplied with the report
+"Spot inside the ATR band" (docs/band_engine/). Treat it like finflock_options.py: change it
+only for the reasons below, and add a line here for every change.
+
+Local changes (versus 1.0.0):
+  a. entry_gate: `allowed = not hard`. Graded fails no longer block on their own; they count only
+     through TOO_MANY_GRADED_FAILS (more than max_graded_fails).
+  b. A late band (BAND_LATE) is graded, so with (a) it no longer blocks the day by itself.
+  c. BandEngineConfig has one switch per check: check_hard_scores, check_cooldown, check_position,
+     check_walls, check_shorts_outside (all True, which is the 1.0.0 behaviour). A switch that is
+     False adds none of that check's reasons. The stale-band check has no switch and always runs.
+  d. BandEngineConfig.validate() raises ValueError instead of using assert (assert is removed
+     under python -O).
+
+Notes for the glue (not code changes):
+  * Do not use from_env() or the FINFLOCK_BAND_* variables in the engine; the glue builds
+    BandEngineConfig from strategy parameters.
+  * pop_floor and tqs_threshold are only defaults. The glue must always pass the profile's
+    rps_tqs_threshold as tqs_threshold, and the family floor from SelectionConfig.pop_floors as
+    pop_floor, for the structure being gated.
+  * Callers must pass IST datetimes. This module compares .date() and .time() directly.
 """
 from __future__ import annotations
 
@@ -42,6 +64,12 @@ class BandEngineConfig:
     max_graded_fails: int = 1
     reentry_gap_min: int = 15
     cooldown_whole_session: bool = True
+    # one switch per check (False = that check adds no reasons)
+    check_hard_scores: bool = True              # EV, POP floor, TQS threshold
+    check_cooldown: bool = True                 # cool-down after a stop, band-roll recheck
+    check_position: bool = True                 # p_min <= position in band <= p_max
+    check_walls: bool = True                    # OI walls near the band edges
+    check_shorts_outside: bool = True           # graded: shorts at or beyond the band edges
     # exits — evaluated in this order: data guard, expiry time, band break, hard stop, PROFIT TARGET
     profit_target_capture: float = 0.70         # close when 70% of max profit (entry credit) is captured
     hard_stop_frac: float = 0.50                # loss >= 50% of max loss (backstop)
@@ -81,9 +109,12 @@ class BandEngineConfig:
         return cfg
 
     def validate(self):
-        assert 0 < self.profit_target_capture <= 1, "profit_target_capture must be in (0, 1]"
-        assert 0 < self.hard_stop_frac <= 1
-        assert 0 <= self.p_min < self.p_max <= 1
+        if not 0 < self.profit_target_capture <= 1:
+            raise ValueError("profit_target_capture must be in (0, 1]")
+        if not 0 < self.hard_stop_frac <= 1:
+            raise ValueError("hard_stop_frac must be in (0, 1]")
+        if not 0 <= self.p_min < self.p_max <= 1:
+            raise ValueError("p_min and p_max must satisfy 0 <= p_min < p_max <= 1")
 
 
 DEFAULT_CONFIG = BandEngineConfig()
@@ -251,32 +282,35 @@ def entry_gate(store: BandStore, now: datetime, spot: float, cand: Candidate, co
     hard, graded = [], []
     if msg == "BAND_LATE":
         graded.append("BAND_LATE")
-    if cooldown.blocked(cand.family, now, cfg):
-        hard.append("COOLDOWN_AFTER_STOP")
-    if not cooldown.band_roll_ok(cand.family, band.band_id, now, cfg):
-        hard.append("BAND_ROLLED_RECHECK")
+    if cfg.check_cooldown:
+        if cooldown.blocked(cand.family, now, cfg):
+            hard.append("COOLDOWN_AFTER_STOP")
+        if not cooldown.band_roll_ok(cand.family, band.band_id, now, cfg):
+            hard.append("BAND_ROLLED_RECHECK")
     p = band.position(spot)
-    if not cfg.p_min <= p <= cfg.p_max:
+    if cfg.check_position and not cfg.p_min <= p <= cfg.p_max:
         hard.append(f"OFF_CENTRE {band.describe(spot)}")
-    slack = cfg.wall_slack * band.half
-    if band.put_wall is None or band.put_wall < band.sup - slack:
-        hard.append("NO_PUT_WALL_AT_SUPPORT")
-    if band.call_wall is None or band.call_wall > band.res + slack:
-        hard.append("NO_CALL_WALL_AT_RESISTANCE")
-    if cand.ev_net_rs <= cfg.ev_floor_rs:
-        hard.append(f"EV_NOT_POSITIVE {cand.ev_net_rs:.2f}")
-    if cand.pop < cfg.pop_floor:
-        hard.append(f"POP_BELOW_FLOOR {cand.pop:.2f}")
-    if cand.tqs < cfg.tqs_threshold:
-        hard.append(f"TQS_BELOW_THRESHOLD {cand.tqs:.2f}")
-    if cand.short_put > band.sup or cand.short_call < band.res:
+    if cfg.check_walls:
+        slack = cfg.wall_slack * band.half
+        if band.put_wall is None or band.put_wall < band.sup - slack:
+            hard.append("NO_PUT_WALL_AT_SUPPORT")
+        if band.call_wall is None or band.call_wall > band.res + slack:
+            hard.append("NO_CALL_WALL_AT_RESISTANCE")
+    if cfg.check_hard_scores:
+        if cand.ev_net_rs <= cfg.ev_floor_rs:
+            hard.append(f"EV_NOT_POSITIVE {cand.ev_net_rs:.2f}")
+        if cand.pop < cfg.pop_floor:
+            hard.append(f"POP_BELOW_FLOOR {cand.pop:.2f}")
+        if cand.tqs < cfg.tqs_threshold:
+            hard.append(f"TQS_BELOW_THRESHOLD {cand.tqs:.2f}")
+    if cfg.check_shorts_outside and (cand.short_put > band.sup or cand.short_call < band.res):
         graded.append("SHORTS_INSIDE_BAND")
     w = max(cand.short_put - cand.long_put, cand.long_call - cand.short_call)
     if w > 0 and cand.credit > 0.5 * w and cand.pop < (w - cand.credit) / w + 0.10:
         graded.append("NEAR_ATM_LOW_POP")
     if len(graded) > cfg.max_graded_fails:
         hard.append("TOO_MANY_GRADED_FAILS")
-    return GateResult(not hard and not graded, hard, graded, band.band_id, p)
+    return GateResult(not hard, hard, graded, band.band_id, p)
 
 
 # --------------------------------------------------------------------------------------------
