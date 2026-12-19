@@ -580,6 +580,8 @@ def attributed_fills(instance):
                 "quantity": quantity, "price": Decimal(fill.price), "multiplier": multiplier,
                 "commission": Decimal(fill.commission) * share, "currency": fill.currency,
                 "order_id": order.internal_id, "side": intent.side,
+                # One rebalance run is one entry or one exit decision, however many stages and orders it takes.
+                "rebalance_id": intent.rebalance_id, "asset_class": intent.instrument.asset_class,
             })
     # Exact offsets between strategies settle internally with no broker order (rebalancing.services).
     from apps.allocation.models import StrategyInternalCross
@@ -685,24 +687,73 @@ def trade_points(events):
     return points
 
 
-def strategy_pnl(instance):
+def _marks_valid(instance, books, unrealized):
+    """Whether the open structure's unrealised P&L is possible: between minus its maximum loss (less the fees paid to open
+    it, and a rupee) and plus its full credit. True when nothing is open. None when the open legs are not the credit
+    structure the strategy recorded (half built or half closed, a stock, or no record), so there is nothing to compare."""
+    from datetime import date, datetime, time
+
+    from .option_analytics import gate_runtime
+
+    open_books = {instrument_id: book for instrument_id, book in books.items() if book["quantity"]}
+    if not open_books:
+        return True
+    state = instance.state_data or {}
+    legs = list(state.get("legs") or [])
+    if not legs or not state.get("expiration") or set(open_books) != {int(leg["instrument_id"]) for leg in legs}:
+        return None
+    try:
+        expiry = date.fromisoformat(str(state["expiration"])[:10])
+        position = gate_runtime.build_position(
+            state_legs=legs,
+            held={instrument_id: (float(book["quantity"]), float(book["average"])) for instrument_id, book in open_books.items()},
+            expiry=expiry, opened_at=datetime.combine(expiry, time.min), structure_key=state.get("selected_strategy"),
+            position_id=instance.pk,
+        )
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        return None
+    if position is None:
+        return None
+    fees = sum((book["open_commission"] for book in open_books.values()), Decimal(0))
+    lower = -Decimal(str(position.max_loss)) * position.units - fees - 1
+    upper = Decimal(str(position.entry_credit)) * position.units + 1
+    return bool(lower <= unrealized <= upper)
+
+
+def strategy_pnl(instance, complete_structures_only=True):
     """Running P&L of this strategy alone: realized plus open mark-to-market on
-    the quantity attributed to it, net of its share of commissions."""
+    the quantity attributed to it, net of its share of commissions.
+
+    The series has one point per fill, except that the fills of one rebalance run on option contracts (one entry or one
+    exit of a structure, staged: hedges first, shorts later; on an exit, shorts first) give one point, after the run's last
+    fill. A point between the first and last fill marks the legs not yet traded at their last fill price, which can be a
+    day old, and drew a spike (15 and 17 Dec 2026). Every point kept is the point it was. `complete_structures_only=False`
+    gives the old series, one point per fill. The totals and every other field are the same either way."""
     events = attributed_fills(instance)
+    last_of_run = {}
+    if complete_structures_only:
+        for index, event in enumerate(events):
+            if event.get("rebalance_id") and event.get("asset_class") == "OPT":
+                last_of_run[event["rebalance_id"]] = index
     books = defaultdict(lambda: {"quantity": Decimal(0), "average": Decimal(0), "last_price": Decimal(0),
-                                 "multiplier": Decimal(1), "symbol": "", "realized": Decimal(0), "commission": Decimal(0)})
+                                 "multiplier": Decimal(1), "symbol": "", "realized": Decimal(0), "commission": Decimal(0),
+                                 "open_commission": Decimal(0)})
     realized = commission = Decimal(0)
     series = []
     currency = instance.instrument.currency
-    for event in events:
+    for index, event in enumerate(events):
         book = books[event["instrument_id"]]
         book["symbol"] = event["symbol"]
         gain = _apply(book, event)
         book["realized"] += gain
         book["commission"] += event["commission"]
+        # Fees paid to open what is still open: they start again when the leg goes flat.
+        book["open_commission"] = book["open_commission"] + event["commission"] if book["quantity"] else Decimal(0)
         realized += gain
         commission += event["commission"]
         currency = event["currency"] or currency
+        if last_of_run.get(event.get("rebalance_id"), index) != index:
+            continue    # inside an entry or exit that is still being filled
         unrealized = _unrealized(books)
         series.append({"time": event["time"], "realized": _money(realized - commission),
                        "unrealized": _money(unrealized), "total": _money(realized - commission + unrealized),
@@ -745,6 +796,7 @@ def strategy_pnl(instance):
         "open_position": bool(open_legs),
         "marks_complete": complete,
         "marks_fresh": all(leg["mark_fresh"] for leg in open_legs) if open_legs else True,
+        "marks_valid": _marks_valid(instance, books, unrealized),
         "fill_count": len(events),
         "legs": sorted(legs, key=lambda leg: (not leg["open"], leg["symbol"])),
         "series": series,

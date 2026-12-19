@@ -209,7 +209,8 @@ def test_the_running_pnl_has_no_point_between_the_first_and_last_fill_of_an_entr
     new = strategy_pnl(instance)["series"]
     assert len(old) == 9                       # eight fills and the current mark
     # The old series spikes between the first and last exit fill: the sold wings are still marked at their entry price.
-    assert any(abs(point["total"]) > 1000 or point["total"] != old[-1]["total"] for point in old[4:8])
+    final = D(old[-1]["total"])
+    assert max(abs(D(point["total"]) - final) for point in old[4:7]) > 1000     # the three points inside the exit
     assert [point["mark_basis"] for point in new] == ["LAST_FILL", "LAST_FILL", "CURRENT_MARK"]
     assert new[0]["time"] == entry_end + timedelta(minutes=1, seconds=5)
     assert new[1]["time"] == exit_start + timedelta(minutes=6, seconds=2)
