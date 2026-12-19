@@ -194,6 +194,9 @@ COMMON_DEFAULTS = {
     "band_exit_buffer_atr": 0.10,
     "band_profit_target_capture": 0.70,
     "rps_breach_measure": "SETTLEMENT",
+    # Mark validation (ATR band plan, phase 6). Off: P&L-based exits act on whatever marks the gate has. On: they wait
+    # (MARKS_INVALID) while the marks are out of range, stale or wide, unless the band is broken.
+    "band_marks_validation": False,
     # Band-anchored strikes and A3_BANDFIT on the shorts (ATR band plan, phase 5). Both off: the template's strikes and
     # today's A3 score. "BAND" only changes the iron condor.
     "band_strike_mode": "TEMPLATE",
@@ -282,6 +285,7 @@ def option_parameter_schema():
             "band_exit_buffer_atr": {"type": "number", "minimum": 0, "title": "Band exit: buffer beyond the band edge (x ATR14)", "default": 0.10},
             "band_profit_target_capture": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "title": "BAND profile: profit target (share of the credit captured)", "default": 0.70},
             "rps_breach_measure": {"type": "string", "enum": ["SETTLEMENT", "TOUCH"], "title": "Breach probability measure (TOUCH is about twice SETTLEMENT)", "default": "SETTLEMENT"},
+            "band_marks_validation": {"type": "boolean", "title": "Marks check: P&L-based exits wait while the marks are invalid (a band break still exits)", "default": False},
             "band_strike_mode": {"type": "string", "enum": ["TEMPLATE", "BAND"], "title": "Condor strikes: TEMPLATE (ATM offsets) or BAND (shorts at or beyond the horizon-scaled band)", "default": "TEMPLATE"},
             "band_wing_points": {"type": ["number", "null"], "exclusiveMinimum": 0, "title": "Band strikes: wing width in points (empty: the template's wing)", "default": None},
             "rps_selection_a3_uses_shorts": {"type": "boolean", "title": "A3_BANDFIT: measure the distance between the shorts, not the wing width", "default": False},

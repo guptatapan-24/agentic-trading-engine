@@ -68,6 +68,7 @@
     "band_exit_buffer_atr": 0.10,
     "band_profit_target_capture": 0.70,
     "rps_breach_measure": "SETTLEMENT",
+    "band_marks_validation": false,
     "band_strike_mode": "TEMPLATE",
     "band_wing_points": null,
     "rps_selection_a3_uses_shorts": false,
