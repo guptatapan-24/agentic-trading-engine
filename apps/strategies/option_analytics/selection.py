@@ -288,6 +288,9 @@ class StrategyCandidate:
     net_expected_pnl: Optional[float] = None
     risk_adjusted_return: Optional[float] = None
     selection_score: Optional[float] = None
+    # The band entry gate's verdict: None when no entry filter ran, [] when it let the candidate through, otherwise the
+    # reasons it was left out of `eligible`.
+    band_gate: Optional[List[str]] = None
 
 
 def _clip(value):
@@ -549,7 +552,9 @@ def calculate_selection_score(candidate, tqs_threshold):
 
 def select_strategy(market: MarketState, candidates: List[StrategyCandidate],
                     tqs_threshold: float = DEFAULT_TQS_THRESHOLD, min_net_pnl: float = DEFAULT_MIN_NET_PNL,
-                    config: SelectionConfig = DEFAULT_SELECTION_CONFIG):
+                    config: SelectionConfig = DEFAULT_SELECTION_CONFIG, entry_filter=None):
+    """`entry_filter`, when given, is called with every candidate that was scored and returns the reasons to leave it out
+    of `eligible` (an empty list lets it through). It runs after scoring because its checks read TQS, POP and net EV."""
     routed = route_strategies(market, config)
     for candidate in candidates:
         apply_gates(candidate, market, config)
@@ -576,6 +581,10 @@ def select_strategy(market: MarketState, candidates: List[StrategyCandidate],
         item for item in candidates
         if not item.gate_failures and (item.net_expected_pnl or 0) > min_net_pnl
     ]
+    if entry_filter is not None:
+        for item in eligible:
+            item.band_gate = list(entry_filter(item) or [])
+        eligible = [item for item in eligible if not item.band_gate]
     winner = max(eligible, key=_ranking_key) if eligible else None
     return {
         "decision": winner.decision_band if winner else "NO_TRADE",
