@@ -31,6 +31,10 @@ ENTRY_SIGNAL_VERSION = "range-iv-breach-terminal-v3"
 # probability of settling beyond the boundary at expiry, not of touching it
 # at some point before. See `breach_probabilities`.
 BREACH_PROBABILITY_METHOD = "DETERMINISTIC_GBM_TERMINAL_CONTRACT_IV"
+# `rps_breach_measure = "TOUCH"` (ATR band plan, phase 4) prices each side as a touch: twice the settlement probability,
+# capped at 1 (the reflection rule for a driftless path). The default measure changes no number.
+BREACH_MEASURES = ("SETTLEMENT", "TOUCH")
+TOUCH_BREACH_PROBABILITY_METHOD = "DETERMINISTIC_GBM_TOUCH_2X_SETTLEMENT_CONTRACT_IV"
 
 
 class IVCondition(str, Enum):
@@ -82,6 +86,8 @@ class EntrySignalConfig:
     # Retained for API compatibility only: the terminal distribution is the same
     # however finely the horizon is sliced.
     simulation_steps: int = 50
+    # SETTLEMENT (the approved definition) or TOUCH (twice the settlement figure on each side, capped at 1).
+    breach_measure: str = "SETTLEMENT"
 
     @property
     def component_weights(self) -> dict[str, float]:
@@ -134,6 +140,7 @@ class EntrySignalConfig:
             dividend_yield=float(parameters.get("rps_pop_dividend_yield", defaults.dividend_yield)),
             simulation_paths=int(parameters.get("rps_breach_simulation_paths", 10_000)),
             simulation_steps=int(parameters.get("rps_breach_simulation_steps", 50)),
+            breach_measure=_breach_measure(parameters.get("rps_breach_measure", defaults.breach_measure)),
         )
 
 
@@ -318,7 +325,7 @@ def breach_probabilities(
     short_put_strike: float | None = None, short_call_strike: float | None = None,
     long_put_strike: float | None = None, long_call_strike: float | None = None,
     loss_lower: float | None = None, loss_upper: float | None = None,
-    drift: float = 0.0, path_cache: dict | None = None,
+    drift: float = 0.0, path_cache: dict | None = None, measure: str = "SETTLEMENT",
 ) -> dict[str, Any]:
     """Deterministic GBM Monte Carlo probability that the underlying SETTLES
     beyond the upper/lower boundary AT `expiry`, seeded causally from
@@ -418,7 +425,23 @@ def breach_probabilities(
             both = high if high is not None else low
         return high, low, both
 
-    upper_probability, lower_probability, either_probability = _beyond(upper, lower)
+    touch = _breach_measure(measure) == "TOUCH"
+
+    def _touch(value):
+        """The reflection rule: a driftless path touches a boundary about twice as often as it settles beyond it."""
+        return value if value is None or not touch else min(1.0, 2.0 * value)
+
+    def _sides(upper_bound, lower_bound):
+        high, low, both = _beyond(upper_bound, lower_bound)
+        if not touch:
+            return high, low, both
+        high, low = _touch(high), _touch(low)
+        # The sides are summed, as the selector sums them; a single side is its own total.
+        both = min(1.0, (high or 0.0) + (low or 0.0)) if high is not None and low is not None else (
+            high if high is not None else low)
+        return high, low, both
+
+    upper_probability, lower_probability, either_probability = _sides(upper, lower)
     asymmetry = (
         abs(upper_probability - lower_probability)
         if upper_probability is not None and lower_probability is not None
@@ -429,7 +452,7 @@ def breach_probabilities(
         # Reported whatever the gate ran on, and per side even when the pair is
         # degenerate (a butterfly's coincident shorts) -- as a *range* those two
         # are unusable, but each one on its own is still a real ITM probability.
-        high, low, both = _beyond(short_upper, short_lower)
+        high, low, both = _sides(short_upper, short_lower)
         strike_breach = {
             "upper_breach_probability": _round(high),
             "lower_breach_probability": _round(low),
@@ -454,7 +477,7 @@ def breach_probabilities(
             ),
         },
     }
-    return {
+    result = {
         "breach_probability_method": BREACH_PROBABILITY_METHOD,
         "available": True,
         "breach_boundary_basis": basis,
@@ -467,6 +490,11 @@ def breach_probabilities(
         "moneyness": moneyness,
         "number_of_paths": paths,
     }
+    if touch:
+        # Named only when it differs, so a ledger from the default measure is byte for byte what it was.
+        result["breach_probability_method"] = TOUCH_BREACH_PROBABILITY_METHOD
+        result["breach_measure"] = "TOUCH"
+    return result
 
 
 class DecisionEntrySignal:
@@ -553,7 +581,7 @@ class DecisionEntrySignal:
             loss_lower=observation.get("breakeven_lower"),
             loss_upper=observation.get("breakeven_upper"),
             drift=self.config.risk_free_rate - self.config.dividend_yield,
-            path_cache=self._path_cache,
+            path_cache=self._path_cache, measure=self.config.breach_measure,
         )
         breach_available = breach["available"]
         upper_breach = breach["upper_breach_probability"]
@@ -665,6 +693,13 @@ class DecisionEntrySignal:
         }
         self._cache[cache_key] = result
         return result
+
+
+def _breach_measure(value) -> str:
+    measure = str(value or "SETTLEMENT").strip().upper()
+    if measure not in BREACH_MEASURES:
+        raise ValueError(f"rps_breach_measure must be one of {', '.join(BREACH_MEASURES)}, not {value!r}")
+    return measure
 
 
 def _finite_positive(value) -> float | None:

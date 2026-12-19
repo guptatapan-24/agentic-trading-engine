@@ -238,6 +238,7 @@ class ReplayStrategy:
             "baseline": entry_baseline(selected, observation=observation, spot=float(spot)),
             "atr14": observation.get("atr14_daily"),
             "band_id": observation.get("band_id"),
+            "entry_band": self.band,   # frozen: the band exit reads this one, never the day's band
             "evidence": _json({
                 "spot": spot, "rps": {k: observation.get(k) for k in (
                     "rps_base", "component_scores", "atr_support", "atr_resistance", "oi_support", "oi_resistance",
@@ -338,7 +339,13 @@ class ReplayStrategy:
             if quote is not None:
                 quotes[leg["key"]] = quote
         snapshot = gate_runtime.build_snapshot(bar_end=at, spot=spot, quotes=quotes, atr14=position.get("atr14"))
-        decision, saved = gate_runtime.evaluate_exit(gate, gate_position, snapshot, position["gate_state"])
+        entry_band = session_band.to_context(position["entry_band"]) if (
+            _boolean(parameters.get("band_exit_enabled", False)) and position.get("entry_band") is not None) else None
+        # The replay's spot at a bar end is that minute's close, which is the bar's close.
+        decision, saved = gate_runtime.evaluate_exit_with_band(
+            gate, gate_position, snapshot, position["gate_state"], entry_band=entry_band, bar_close=spot, bar_end=at,
+            parameters=parameters,
+        )
         position["gate_state"] = saved
         return gate_runtime.decision_payload(decision, profile=profile, stop_level=gate.stop_cost_to_close(gate_position))
 
@@ -377,6 +384,10 @@ class ReplayStrategy:
         position = self.position
         position["exit"] = {"reason": reason_text, "code": reason_code, "codes": codes or [], "decided_at": at,
                             "evidence": _json(evidence or {}), "band_id": self.band.band_id if self.band else None}
+        family = band_gate.stop_family(position["structure"]) if reason_code in band_gate.STOP_REASONS else None
+        if family:
+            # Live records the same, switch on or off: a stop or band break ends the family's session.
+            self.cooldown_book.record_stop(family, at.astimezone(IST))
         for leg in position["legs"]:
             if leg["open"] and leg["key"] in abandoned:
                 leg["abandoned"] = True   # left to expire worthless, settled at expiry

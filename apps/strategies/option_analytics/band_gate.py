@@ -29,6 +29,8 @@ SWITCHES = (
     "band_gate_hard_scores", "band_gate_cooldown", "band_gate_position", "band_gate_walls", "band_gate_shorts_outside",
 )
 DEFAULT_FAMILIES = ("IRON_CONDOR",)
+# The exits that count as a stop for the cool-down (5.4): the premium stop and the two band breaks.
+STOP_REASONS = frozenset({"HARD_STOP_LOSS", "BAND_BREAK_DOWN", "BAND_BREAK_UP"})
 POST_STOP_REASON = "POST_STOP_RPS_BELOW"
 BAND_STALE = "BAND_STALE"
 
@@ -124,6 +126,25 @@ def cooldown_from_state(state: dict[str, Any] | None) -> band_engine.CooldownBoo
         except (TypeError, ValueError, KeyError):
             logger.warning("Ignoring unreadable band cool-down evaluation for %s", family)
     return book
+
+
+def stop_family(strategy: str) -> Optional[str]:
+    """The cool-down family of a strategy key, or None for one the selector does not know."""
+    try:
+        return strategy_family(str(strategy))
+    except ValueError:
+        return None
+
+
+def record_stop(state: dict[str, Any] | None, family: str, at: datetime) -> dict[str, Any]:
+    """The cool-down record from `state` with a stop for `family` at `at` added, ready to store as `band_cooldown`.
+
+    This only records. It is kept whether or not the entry gate is switched on, so switching the gate on later does not
+    start from an empty book.
+    """
+    book = cooldown_from_state(state)
+    book.record_stop(family, _ist(at))
+    return cooldown_to_state(book)
 
 
 # ---------------------------------------------------------------------------------------------- the filter
@@ -225,6 +246,6 @@ def blocked_reason(evaluations: list[dict]) -> str:
 
 
 __all__ = [
-    "band_config", "blocked_reason", "cooldown_from_state", "cooldown_to_state", "credit_points", "gate_active",
-    "gate_families", "make_entry_filter",
+    "STOP_REASONS", "band_config", "blocked_reason", "cooldown_from_state", "cooldown_to_state", "credit_points",
+    "gate_active", "gate_families", "make_entry_filter", "record_stop", "stop_family",
 ]

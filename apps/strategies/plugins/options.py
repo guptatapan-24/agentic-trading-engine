@@ -1,9 +1,11 @@
 from datetime import date
 from decimal import Decimal
 
+from django.utils.dateparse import parse_datetime
+
 from apps.instruments.models import Instrument
 
-from ..option_analytics.band_gate import STATE_KEY as BAND_COOLDOWN
+from ..option_analytics.band_gate import STATE_KEY as BAND_COOLDOWN, STOP_REASONS, record_stop, stop_family
 from ..option_templates import (
     AUTO_OPTION_STRATEGY_KEY,
     COMMON_DEFAULTS,
@@ -214,6 +216,18 @@ class OptionStrategyPlugin(StrategyPlugin):
         cooldown = option_context.get(BAND_COOLDOWN)
         return {BAND_COOLDOWN: cooldown} if cooldown else {}
 
+    def _record_band_stop(self, state_data, gate, context):
+        """A stop or a band break goes into the band cool-down book, whether or not the entry gate is on (a record only).
+
+        Written into `state_data` in place; it survives the post-exit reset like the rest of the book.
+        """
+        if gate.get("reason") not in STOP_REASONS:
+            return
+        family = stop_family(state_data.get("selected_strategy") or self.key)
+        at = parse_datetime(str(context.bar.get("window_end") or ""))
+        if family and at is not None:
+            state_data[BAND_COOLDOWN] = record_stop(state_data, family, at)
+
     def _evaluate_exit(self, context, held, state_data, option_context):
         expiries = [
             item.instrument.option_contract.expiration
@@ -255,6 +269,7 @@ class OptionStrategyPlugin(StrategyPlugin):
                 count = earlier.get("count", 0) if earlier.get("date") == event_date.isoformat() else 0
                 state_data["leg_missing_exits"] = {"date": event_date.isoformat(), "count": count + 1}
             if gate.get("action") == "EXIT":
+                self._record_band_stop(state_data, gate, context)
                 return self._exit_decision(
                     state_data, held, gate.get("ledger_text") or gate.get("reason"), [gate.get("reason")],
                     {**(gate.get("metrics") or {}), "reference_orders": gate.get("orders") or [],

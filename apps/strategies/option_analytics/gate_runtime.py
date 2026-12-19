@@ -26,22 +26,28 @@ Engine adaptations (each one is listed in hard_exits.md, section 4):
    unfilled limit order.
 4. ATR(14) for the stale-quote emergency exit is the value frozen at entry, so
    the exit path never depends on the remote feature database.
+
+The band-break exit and the profit target of the ``BAND`` profile (ATR band plan, phase 4) are added by
+``evaluate_exit_with_band``, around the analyst's gate. The vendored gate is not edited; its reason codes stay as they are
+and the new ones live in ``BandExitReason``.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, replace
 from datetime import date, time
+from enum import Enum
 
 from .finflock_options import (
-    DEFAULT_HOLIDAYS_2026, IST, ExitGate, ExitPolicyConfig, Leg, LegQuote, MarketSnapshot, NseCalendar, Position,
-    PositionState, Right, Side, Structure,
+    DEFAULT_HOLIDAYS_2026, IST, ExitGate, ExitPolicyConfig, ExitReason, Leg, LegQuote, MarketSnapshot, NseCalendar,
+    Position, PositionState, Right, Side, Structure,
 )
 
 
 AUTO_KEY = "RPS_OPTIONS_AUTO_SELECTOR"
 INTRADAY_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h"}
-EXIT_PROFILES = ("FAVOURABLE", "MAX_EV")
+EXIT_PROFILES = ("FAVOURABLE", "MAX_EV", "BAND")
 STRUCTURE_BY_KEY = {
     "IRON_CONDOR": Structure.IRON_CONDOR,
     "PUT_CREDIT_SPREAD": Structure.PUT_CREDIT_SPREAD,
@@ -90,7 +96,10 @@ def exit_profile(parameters, definition_key) -> str:
 
 def exit_config(parameters, definition_key, *, lot_units, delayed_quotes=False, delayed_max_age=None):
     profile = exit_profile(parameters, definition_key)
-    base = ExitPolicyConfig.max_expected_value() if profile == "MAX_EV" else ExitPolicyConfig.favourable_early_exit()
+    # BAND: the stop and the expiry-day time exit of the max-EV config, no favourable exits. Its profit target and its
+    # band-break exit are added around the gate by `evaluate_exit_with_band`.
+    base = (ExitPolicyConfig.max_expected_value() if profile in {"MAX_EV", "BAND"}
+            else ExitPolicyConfig.favourable_early_exit())
     values = {
         "stop_loss_fraction_of_max_loss": float(parameters.get("exit_stop_loss_fraction", 0.50)),
         "giveback_drop": float(parameters.get("exit_giveback_drop", 0.35)),
@@ -181,6 +190,107 @@ def evaluate_exit(gate: ExitGate, position, snapshot, saved):
     before = state.to_dict()
     decision = gate.evaluate(position, snapshot, state)
     return decision, {"bar": bar_key, "before": before, "after": state.to_dict()}
+
+
+# ------------------------------------------------------------------------------------- band-break exit and target
+class BandExitReason(str, Enum):
+    """Reason codes added by the band wrapper. The vendored `ExitReason` is not extended.
+
+    `PROFIT_TARGET_<n>` carries the configured capture as a whole number, so any `n` is a valid code.
+    """
+
+    BAND_BREAK_DOWN = "BAND_BREAK_DOWN"
+    BAND_BREAK_UP = "BAND_BREAK_UP"
+    PROFIT_TARGET_70 = "PROFIT_TARGET_70"
+
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str) and re.fullmatch(r"PROFIT_TARGET_\d{1,3}", value):
+            member = str.__new__(cls, value)
+            member._name_, member._value_ = value, value
+            return cls._value2member_map_.setdefault(value, member)
+        return None
+
+
+# What the band wrapper leaves exactly as the gate decided: no trading session, the expiry-day time exit and the
+# stale-quote emergency exit (spot already far beyond a short strike).
+_KEPT_AS_DECIDED = frozenset({
+    ExitReason.OUTSIDE_SESSION, ExitReason.CLOSING_PRINT_IGNORED, ExitReason.EXPIRY_TIME_EXIT,
+    ExitReason.STALE_QUOTES_EMERGENCY_EXIT,
+})
+BAND_CHECK_MINUTES = (0, 15, 30, 45)
+
+
+def _number(parameters, key, default):
+    value = (parameters or {}).get(key)
+    return default if value in (None, "") else float(value)
+
+
+def is_15_minute_close(bar_end) -> bool:
+    """A bar whose IST end minute is 0, 15, 30 or 45 closes a 15-minute bar (so does every 15m, 30m and 1h bar)."""
+    return bar_end.astimezone(IST).minute in BAND_CHECK_MINUTES
+
+
+def band_triggers(position, entry_band, buffer_atr):
+    """(lower, upper) trigger prices, as `band_engine.ExitGate` has them: the band edge beyond the buffer, but never
+    farther out than the short strike. A side the structure did not sell (a credit spread has one) has no trigger."""
+    shorts = position.short_strikes()
+    buffer = buffer_atr * entry_band.atr14
+    lower = max(entry_band.sup - buffer, shorts[Right.PUT]) if Right.PUT in shorts else None
+    upper = min(entry_band.res + buffer, shorts[Right.CALL]) if Right.CALL in shorts else None
+    return lower, upper, buffer
+
+
+def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_band, bar_close, bar_end, parameters):
+    """The analyst's gate, plus the band-break exit and the `BAND` profile's profit target.
+
+    The gate always runs first (`evaluate_exit`), so its state moves exactly as it does today. Then, in the reference
+    order (data guard unless broken, time exit, band break, stop, target):
+
+    * a session hold, the expiry-day time exit and the stale-quote emergency exit are returned as the gate decided;
+    * with `band_exit_enabled` and a known entry band, a 15-minute close beyond a trigger exits protectively, whatever the
+      gate decided (a deferral on stale quotes, the hard stop, a favourable exit);
+    * with the `BAND` profile, a plain hold at or past `band_profit_target_capture` exits at the target.
+
+    With the switch off and a profile other than `BAND` the decision returned is the gate's own, untouched.
+    Returns (decision, saved) like `evaluate_exit`. `entry_band` is the band the trade was opened in (frozen at entry).
+    """
+    decision, state = evaluate_exit(gate, position, snapshot, saved)
+    if decision.reason in _KEPT_AS_DECIDED:
+        return decision, state
+    parameters = parameters or {}
+    if boolean(parameters.get("band_exit_enabled", False)) and entry_band is not None:
+        lower, upper, buffer = band_triggers(position, entry_band, _number(parameters, "band_exit_buffer_atr", 0.10))
+        close = None if bar_close in (None, "") else float(bar_close)
+        ran = close is not None and is_15_minute_close(bar_end)
+        metrics = {**decision.metrics, "entry_band_id": entry_band.band_id, "band_check_ran": 1.0 if ran else 0.0}
+        if close is not None:
+            metrics["bar_close"] = close
+        if lower is not None:
+            metrics["lower_trigger"] = round(lower, 2)
+        if upper is not None:
+            metrics["upper_trigger"] = round(upper, 2)
+        broke = None
+        if ran and lower is not None and close < lower:
+            broke = (BandExitReason.BAND_BREAK_DOWN,
+                     f"15-minute close {close:.2f} is below {lower:.2f} (entry band support {entry_band.sup:.2f} less a "
+                     f"{buffer:.2f} buffer, or the short put)")
+        elif ran and upper is not None and close > upper:
+            broke = (BandExitReason.BAND_BREAK_UP,
+                     f"15-minute close {close:.2f} is above {upper:.2f} (entry band resistance {entry_band.res:.2f} plus a "
+                     f"{buffer:.2f} buffer, or the short call)")
+        if broke:
+            return gate._exit(position, snapshot, broke[0], broke[1], protective=True, alert=True,
+                              allow_abandon=False, metrics=metrics), state
+        decision = replace(decision, metrics=metrics)
+    if str(parameters.get("exit_profile") or "").upper() == "BAND" and decision.reason == ExitReason.HOLD:
+        target = _number(parameters, "band_profit_target_capture", 0.70)
+        capture = decision.metrics.get("capture")
+        if capture is not None and capture >= target:
+            reason = BandExitReason(f"PROFIT_TARGET_{int(round(target * 100))}")
+            return gate._exit(position, snapshot, reason, f"captured {capture:.0%} of credit (>= {target:.0%})",
+                              protective=False, alert=False, allow_abandon=False, metrics=decision.metrics), state
+    return decision, state
 
 
 def decision_payload(decision, *, profile, stop_level):

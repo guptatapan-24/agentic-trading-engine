@@ -41,7 +41,7 @@ A band that cannot be found blocks with `BAND_STALE` when the gate is on. (With 
  "last_eval": {"IRON_CONDOR": {"band_id": "20261217:25652.20:313.39", "at": "2026-12-17T10:05:00+05:30"}}}
 ```
 
-The plugin writes it on both the no-action path and the entry path, and keeps it through the reset after an exit. A missing or unreadable record is read as empty. The key is absent while the gate is off. **Nothing records a stop yet**; that is Phase 4 (hard stop and band break). Until then `stops` is empty in live state, so `COOLDOWN_AFTER_STOP` and `POST_STOP_RPS_BELOW` cannot fire outside tests.
+The plugin writes it on both the no-action path and the entry path, and keeps it through the reset after an exit. A missing or unreadable record is read as empty. The key is absent until the gate is on or a stop is recorded. Since Phase 4 a hard stop or a band break writes the stop into it, whether or not the gate is on (`BAND_EXIT.md`), so switching the gate on later does not start from an empty book.
 
 `BAND_ROLLED_RECHECK` blocks one evaluation: the engine records the evaluation it was asked about, so the next bar on the same band passes. That is the reference module's behaviour and was left as received.
 
