@@ -166,7 +166,7 @@ def test_a_single_sided_spread_watches_only_the_side_it_sold():
 def test_no_entry_band_means_no_band_exit_and_the_gate_decision_is_unchanged():
     plain = gate().evaluate(position(), snapshot(ist(17, 10, 0), 38.0), gate_runtime.PositionState.from_dict(None))
     decision, _ = run(ist(17, 10, 0), cost=38.0, close=25791.15, band=None)
-    assert decision == plain
+    assert without_exec_profit(decision) == plain
 
 
 # ------------------------------------------------------------------------------------------ BAND profile
@@ -232,6 +232,12 @@ SCENARIOS = [
 ]
 
 
+def without_exec_profit(decision):
+    """The wrapper adds one reporting figure, `locked_profit_exec_rs` (phase 7); every other byte is the gate's own."""
+    metrics = {key: value for key, value in decision.metrics.items() if key != "locked_profit_exec_rs"}
+    return replace(decision, metrics=metrics)
+
+
 @pytest.mark.parametrize("profile", ["FAVOURABLE", "MAX_EV"])
 @pytest.mark.parametrize("when,cost,close", SCENARIOS)
 def test_with_the_switch_off_decisions_and_gate_state_equal_the_plain_gate(profile, when, cost, close):
@@ -242,7 +248,7 @@ def test_with_the_switch_off_decisions_and_gate_state_equal_the_plain_gate(profi
         gate(parameters), position(), snapshot(when, cost), None, entry_band=BAND, bar_close=close, bar_end=when,
         parameters=parameters,
     )]
-    assert wrapped == plain
+    assert [(without_exec_profit(decision), state) for decision, state in wrapped] == plain
 
 
 def test_the_gate_state_moves_the_same_with_the_switch_on():
