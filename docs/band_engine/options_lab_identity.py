@@ -20,7 +20,7 @@ ingestion can add rows), then:
 
     python -I docs/band_engine/options_lab_identity.py compare t0_zerodha_backend.json t0_<branch>.json
 
-The comparison ignores only the additive keys the band phases add (`band_id`, `entry_band_id`, `exit_band_id`) and prints
+The comparison ignores only the additive keys the band phases add (`band_id`, `entry_band_id`, `exit_band_id`, `locked_profit_exec_rs`) and prints
 the first differences. Exit code 0 means identical, 1 means different.
 """
 import argparse
@@ -29,7 +29,7 @@ import os
 import sys
 from decimal import Decimal
 
-ADDITIVE = {"band_id", "entry_band_id", "exit_band_id"}
+ADDITIVE = {"band_id", "entry_band_id", "exit_band_id", "locked_profit_exec_rs"}
 
 
 def _strip(value):
