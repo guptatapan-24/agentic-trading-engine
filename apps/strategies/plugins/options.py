@@ -184,6 +184,8 @@ class OptionStrategyPlugin(StrategyPlugin):
             "legs": state_legs,
             "entry_score": option_context.get("entry_score"),
             "selection_snapshot_id": option_context.get("selection_snapshot_id"),
+            # The band the entry was measured in. The exit reads it by id; it never moves while the trade is open.
+            "entry_band_id": option_context.get("band_id"),
             # The range, volume and IV the three soft exits are measured
             # against, fixed at entry and carried for the position's life.
             "exit_baseline": option_context.get("exit_baseline"),

@@ -42,6 +42,7 @@ from apps.market_streams.subscriptions import acquire_consumer_lease
 from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
 from .option_analytics import gate_runtime
+from .option_analytics import session_band
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
 from .option_analytics.finflock_options import ExitGate
 from .option_analytics.runtime import rank_candidates
@@ -223,6 +224,7 @@ def _context_from_snapshot(instance, snapshot):
         "legs": legs,
         "exit_baseline": state_data["exit_baseline"],
         "atr14": state_data["atr14"],
+        "band_id": snapshot.band_id,
         "state_data": state_data,
     }
 
@@ -317,10 +319,11 @@ def _observation_with_features(instance, event_date, *, spot, chain_rows, observ
     features = _feature_history(
         instance.instrument, observed_at, session_provider(getattr(instance.portfolio, "gateway_session", None)),
     )
+    band = session_band.live_band(instance, event_date, features, spot=spot, chain_rows=chain_rows)
     observation = rps_engine.build_observation(
         features=features, session_date=event_date, spot=float(spot),
         chain_rows=chain_rows, parameters=instance.parameters,
-        chain_features=_chain_features(instance.instrument, event_date),
+        chain_features=_chain_features(instance.instrument, event_date), band=band,
     )
     return observation, features
 
@@ -469,9 +472,12 @@ def _live_hold_view(instance, bar, legs, quotes, spot, observation=None):
             "rps_note": "open-interest factor not measured while holding",
             "atr_support": _float_or_none(observation.get("atr_support")),
             "atr_resistance": _float_or_none(observation.get("atr_resistance")),
+            "band_id": observation.get("band_id"),
         })
     except Exception as exc:  # noqa: BLE001 -- display only; the hold decision is already made
         view["rps_unavailable"] = str(exc)[:200]
+    # The band the trade was opened in; `band_id` above is today's, so a row can show both.
+    view["entry_band_id"] = (instance.state_data or {}).get("entry_band_id")
     try:
         shorts = [leg for leg in legs if str(leg.get("side") or "").upper() == "SELL"]
         now = [_float_or_none((quotes.get(str(leg.get("conid"))) or {}).get("iv")) for leg in shorts]
@@ -604,11 +610,13 @@ def _exit_gate_context(instance, bar, *, gateway=None):
         payload["quote_error"] = quote_error
     if decision.alert:
         _record_exit_alert(instance, bar_end, payload)
+    live_view = _live_hold_view(instance, bar, legs, quotes, spot)
+    payload["band_id"], payload["entry_band_id"] = live_view.get("band_id"), live_view.get("entry_band_id")
     return {
         "status": "EXIT_GATE_EXIT" if decision.is_exit else "HOLDING",
         "reason": decision.ledger_text(),
         "exit_gate": payload,
-        "live_view": _live_hold_view(instance, bar, legs, quotes, spot),
+        "live_view": live_view,
         "state_data": {"exit_gate_state": saved, "exit_evaluation": payload["metrics"]},
     }
 
@@ -763,7 +771,10 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     threshold = D(str(parameters["rps_threshold"]))
     # Carried on every refusal from here on, so the operator sees the score and
     # the floor it was measured against whichever later gate refused.
-    measured = {"entry_score": str(score), "entry_threshold": str(threshold), "rps_observation": observation}
+    measured = {
+        "entry_score": str(score), "entry_threshold": str(threshold), "rps_observation": observation,
+        "band_id": observation.get("band_id"),
+    }
     if score < threshold:
         return {
             "status": "ENTRY_GATE_CLOSED",
@@ -887,6 +898,7 @@ def _lock_selection(instance, version, *, market_bar_id, market_bar_version, pro
         atr_value=D(str(observation["atr14_daily"])),
         atr_support=D(str(observation["atr_support"])),
         atr_resistance=D(str(observation["atr_resistance"])),
+        band_id=observation.get("band_id"),
         oi_support=None if observation["oi_support"] is None else D(str(observation["oi_support"])),
         oi_resistance=None if observation["oi_resistance"] is None else D(str(observation["oi_resistance"])),
         spot=spot, entry_score=score, selected_strategy=selected_key,
