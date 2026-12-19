@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from math import exp, isfinite
 from typing import Any, Dict, List, Optional
 
+from .band_engine import a3_bandfit
+
 
 POP_FLOORS = {
     "IRON_BUTTERFLY": 0.10,
@@ -97,6 +99,8 @@ class SelectionConfig:
     decision_band_watch: float = DECISION_BAND_WATCH
     route_iv_rank_threshold: float = ROUTE_IV_RANK_THRESHOLD
     route_skew_gap: float = ROUTE_SKEW_GAP
+    # A3_BANDFIT on the distance between the shorts instead of the wing width (ATR band plan, phase 5). Off: today's score.
+    a3_uses_shorts: bool = False
 
     @classmethod
     def from_parameters(cls, parameters: dict[str, Any]) -> "SelectionConfig":
@@ -137,6 +141,7 @@ class SelectionConfig:
             decision_band_watch=float(parameters.get("rps_selection_decision_band_watch", defaults.decision_band_watch)),
             route_iv_rank_threshold=float(parameters.get("rps_selection_route_iv_rank_threshold", defaults.route_iv_rank_threshold)),
             route_skew_gap=_supplied_percent(parameters, "rps_selection_route_skew_gap", defaults.route_skew_gap),
+            a3_uses_shorts=_switch(parameters.get("rps_selection_a3_uses_shorts", defaults.a3_uses_shorts)),
         )
 
 
@@ -186,6 +191,11 @@ def _net_ev_floor(parameters: dict[str, Any], fallback: float) -> float:
         if supplied not in (None, ""):
             return float(supplied)
     return fallback
+
+
+def _switch(value) -> bool:
+    """A boolean parameter: the strings a form sends count the way they read."""
+    return value if isinstance(value, bool) else str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _fraction(value) -> float:
@@ -254,6 +264,10 @@ class StrategyCandidate:
     margin: float
     net_credit: float = 0.0
     wing_width: float = 0.0
+    # The strikes of the two short legs, when the structure has both (an iron condor). Only A3_BANDFIT reads them, and
+    # only with `SelectionConfig.a3_uses_shorts`.
+    short_put_strike: Optional[float] = None
+    short_call_strike: Optional[float] = None
     liquidity_score: float = 0.0
     round_trip_cost: float = 0.0
     max_profit: float = 0.0
@@ -428,10 +442,17 @@ def apply_gates(candidate, market, config: SelectionConfig = DEFAULT_SELECTION_C
     candidate.advisories = [name for name in GRADED_GATES if not candidate.gates[name]]
 
 
-def calculate_factors(candidate, market):
+def calculate_factors(candidate, market, config=None):
     c = candidate
     breach = strategy_breach_probability(c, market)
-    if c.wing_width > 0 and market.expected_move > 0:
+    if (
+        config is not None and config.a3_uses_shorts and market.expected_move > 0
+        and c.short_put_strike is not None and c.short_call_strike is not None
+    ):
+        # Half the distance between the shorts against the expected move. The wing width below is one strike on NIFTY
+        # and scores zero for every standard condor.
+        a3 = a3_bandfit(c.short_put_strike, c.short_call_strike, market.expected_move)
+    elif c.wing_width > 0 and market.expected_move > 0:
         width_ratio = (c.wing_width / 2.0) / market.expected_move
         a3 = band(width_ratio, 0.50, 0.80, 1.50, 3.50)
     else:
@@ -560,7 +581,7 @@ def select_strategy(market: MarketState, candidates: List[StrategyCandidate],
         apply_gates(candidate, market, config)
         if candidate.gate_failures:
             continue
-        candidate.factors = calculate_factors(candidate, market)
+        candidate.factors = calculate_factors(candidate, market, config)
         candidate.tqs = calculate_tqs(candidate.factors, config.weights)
         candidate.tqs_factor_coverage = factor_coverage(candidate.factors, config.weights)
         candidate.tqs_unmeasured_factors = unmeasured_factors(candidate.factors, config.weights)

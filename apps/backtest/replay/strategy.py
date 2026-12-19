@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
-from apps.strategies.option_analytics import band_engine, band_gate, gate_runtime
+from apps.strategies.option_analytics import band_engine, band_gate, band_strikes, gate_runtime
 from apps.strategies.option_analytics import rps as rps_engine
 from apps.strategies.option_analytics import session_band
 from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -187,8 +187,12 @@ class ReplayStrategy:
 
         keys = AUTO_CANDIDATES if self.key == AUTO_OPTION_STRATEGY_KEY else (self.key,)
         legs_by_candidate = {}
+        strike_kwargs = {}
+        if band_strikes.band_strikes_on(parameters):
+            # The same band the live entry reads: the session's, as the engine's object.
+            strike_kwargs = {"band": None if self.band is None else session_band.to_context(self.band), "decided_at": at}
         for key in keys:
-            legs = select_template_legs(key, chains, parameters, spot=spot)
+            legs = select_template_legs(key, chains, parameters, spot=spot, **strike_kwargs)
             if legs:
                 legs_by_candidate[key] = legs
         if not legs_by_candidate:

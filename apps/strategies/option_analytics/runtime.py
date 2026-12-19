@@ -113,8 +113,11 @@ def selection_candidate(profile):
     """The source's `_selection_candidate`."""
     strikes = sorted({float(strike) for strike in profile["strikes"]})
     name = profile["strategy_key"]
+    short_put_strike = short_call_strike = None
     if "CONDOR" in name and len(strikes) >= 4:
         wing_width = min(strikes[1] - strikes[0], strikes[-1] - strikes[-2])
+        # Long put, short put, short call, long call: the middle two are the shorts (A3_BANDFIT, ATR band plan phase 5).
+        short_put_strike, short_call_strike = strikes[1], strikes[-2]
     elif "BUTTERFLY" in name and len(strikes) >= 3:
         wing_width = min(strikes[1] - strikes[0], strikes[-1] - strikes[-2])
     else:
@@ -139,6 +142,8 @@ def selection_candidate(profile):
         margin=float(profile["max_loss"]),
         net_credit=max(0.0, float(profile.get("entry_cashflow") or 0)),
         wing_width=wing_width,
+        short_put_strike=short_put_strike,
+        short_call_strike=short_call_strike,
         liquidity_score=liquidity_score,
         round_trip_cost=round_trip_cost,
         max_profit=float(profile.get("max_profit") or 0),
