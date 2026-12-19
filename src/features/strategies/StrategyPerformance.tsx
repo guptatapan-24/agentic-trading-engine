@@ -46,6 +46,19 @@ const legColumns = (currency: string): GridColDef<StrategyPnlLeg>[] => [
   {field: 'realized_pnl', headerName: 'Realized (net)', width: 130, type: 'number', valueGetter: (value) => Number(value), renderCell: ({row}) => <Money value={row.realized_pnl} currency={currency} />},
 ]
 
+/** The open position's marks. "Valid" is fresh AND inside the structure's possible P&L (the backend's `marks_valid`):
+ * a fresh mark is not necessarily a valid one. A backend older than Phase 6 sends no `marks_valid`, and keeps "fresh". */
+export function marksBadge(pnl: StrategyPnl) {
+  if (!pnl.open_position) return null
+  const fresh = pnl.marks_complete && pnl.marks_fresh
+  const hint = 'Valid: every leg has a fresh mark and the open P&L is within what this structure can make or lose'
+  if (pnl.marks_valid === false) return <span title={hint}><StatusBadge status="MARKS INVALID" tone="critical" /></span>
+  if (!fresh) return <StatusBadge status={pnl.marks_complete ? 'MARKS NOT FRESH' : 'MARKED AT LAST FILL'} tone="warning" />
+  if (pnl.marks_valid === undefined) return <StatusBadge status="MARKS FRESH" tone="positive" />
+  if (pnl.marks_valid === null) return <span title="The open legs are not the recorded credit structure, so the P&L could not be checked against its bounds"><StatusBadge status="MARKS NOT CHECKED" tone="warning" /></span>
+  return <span title={hint}><StatusBadge status="MARKS VALID" tone="positive" /></span>
+}
+
 export function StrategyPnlPanel({query}: {query: UseQueryResult<StrategyPnl, Error>}) {
   const description = 'Realized plus open mark-to-market on the quantity attributed to this strategy, net of its share of commissions'
   if (query.isLoading) return <TerminalPanel id="strategy-pnl" title="Running P&L" description={description} className="detail-wide"><Skeleton lines={3} /></TerminalPanel>
@@ -53,9 +66,7 @@ export function StrategyPnlPanel({query}: {query: UseQueryResult<StrategyPnl, Er
   if (!isPnl(query.data)) return null
   const pnl = query.data
   const curve = pnlCurve(pnl)
-  const markBadge = !pnl.open_position ? null : pnl.marks_complete && pnl.marks_fresh
-    ? <StatusBadge status="MARKS FRESH" tone="positive" />
-    : <StatusBadge status={pnl.marks_complete ? 'MARKS NOT FRESH' : 'MARKED AT LAST FILL'} tone="warning" />
+  const markBadge = marksBadge(pnl)
   return <TerminalPanel id="strategy-pnl" title="Running P&L" description={description} className="detail-wide" badge={markBadge}>
     <div className="pnl-grid">
       <article className="pnl-card pnl-card-primary"><span>Running P&L</span><strong><Money value={pnl.running_pnl} currency={pnl.currency} /></strong><small>{pnl.open_position ? 'Position open' : 'Flat'} · {pnl.fill_count} fills</small></article>

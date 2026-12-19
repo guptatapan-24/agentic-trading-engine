@@ -8,6 +8,7 @@ import {StrategyLedgerGrid} from '../src/features/strategies/StrategyLedger'
 import {RunningPnlStrip, StrategyPnlPanel, pnlCurve} from '../src/features/strategies/StrategyPerformance'
 import {plotTime, priceTraces} from '../src/features/strategies/strategyPriceChart'
 import {bandGateReasons, bandPositionText, positionTagLabel, workflowStage} from '../src/features/strategies/bandView'
+import {StateBadge, WorkflowStage} from '../src/features/strategies/StrategyBadges'
 
 // Ledger rows as the Phase 2-8 backend sends them (apps/strategies/reporting.py `_run_row`). The three bands are the
 // 14-17 Dec 2026 ones from the report; the figures are the report's, not invented.
@@ -306,6 +307,36 @@ describe('header tag and workflow card', () => {
   test('a running workflow keeps the plain current stage', () => {
     expect(workflowStage(workflow({status: 'ACTIVE', terminal: false, active: true}), timeline)).toEqual({label: 'Current stage', value: 'FILL PROGRESS', status: null})
     expect(workflowStage(undefined, [])).toEqual({label: 'Current stage', value: 'Created', status: null})
+  })
+})
+
+describe('header tag and workflow card, as rendered', () => {
+  const tag = {kind: 'MULTI_LEG' as const, structure: 'IRON_CONDOR', label: 'Iron Condor', legs: 4}
+
+  test('a held condor reads as the condor, not LONG', () => {
+    render(<StateBadge strategy={{state: 'LONG', position_tag: tag}} />)
+    expect(screen.getByText('Iron Condor · 4 legs')).toBeInTheDocument()
+    expect(screen.queryByText('LONG')).toBeNull()
+  })
+
+  test('a paused strategy still shows PAUSED, with the structure beside it', () => {
+    render(<StateBadge strategy={{state: 'PAUSED', position_tag: tag}} />)
+    expect(screen.getByText('PAUSED')).toBeInTheDocument()
+    expect(screen.getByText('Iron Condor · 4 legs')).toBeInTheDocument()
+  })
+
+  test('a stock strategy, or an older backend, keeps the state badge', () => {
+    render(<><StateBadge strategy={{state: 'LONG', position_tag: null}} /><StateBadge strategy={{state: 'FLAT'}} /></>)
+    expect(screen.getByText('LONG')).toBeInTheDocument()
+    expect(screen.getByText('FLAT')).toBeInTheDocument()
+  })
+
+  test('the workflow card calls a finished workflow’s stage the final stage, with its own status', () => {
+    const {container} = render(<WorkflowStage workflow={{trace_id: 't', status: 'COMPLETED', active: false, terminal: true, current_stage: 'FILL_PROGRESS', poll_after_ms: 0, observed_at: 'x'}} timeline={[{stage: 'FILL_PROGRESS', status: 'COMPLETED'}]} />)
+    expect(container).toHaveTextContent('Final stage')
+    expect(container).toHaveTextContent('FILL PROGRESS')
+    expect(container).toHaveTextContent('Completed'.toUpperCase())
+    expect(container).not.toHaveTextContent('Current stage')
   })
 })
 
