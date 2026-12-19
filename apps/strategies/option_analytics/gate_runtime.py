@@ -27,9 +27,9 @@ Engine adaptations (each one is listed in hard_exits.md, section 4):
 4. ATR(14) for the stale-quote emergency exit is the value frozen at entry, so
    the exit path never depends on the remote feature database.
 
-The band-break exit and the profit target of the ``BAND`` profile (ATR band plan, phase 4) are added by
-``evaluate_exit_with_band``, around the analyst's gate. The vendored gate is not edited; its reason codes stay as they are
-and the new ones live in ``BandExitReason``.
+The band-break exit and the profit target of the ``BAND`` profile (ATR band plan, phase 4) and the mark check (phase 6) are
+added by ``evaluate_exit_with_band``, around the analyst's gate. The vendored gate is not edited; its reason codes stay as
+they are and the new ones live in ``BandExitReason``.
 """
 
 from __future__ import annotations
@@ -39,9 +39,10 @@ from dataclasses import asdict, replace
 from datetime import date, time
 from enum import Enum
 
+from . import band_engine
 from .finflock_options import (
-    DEFAULT_HOLIDAYS_2026, IST, ExitGate, ExitPolicyConfig, ExitReason, Leg, LegQuote, MarketSnapshot, NseCalendar,
-    Position, PositionState, Right, Side, Structure,
+    DEFAULT_HOLIDAYS_2026, IST, ExitAction, ExitDecision, ExitGate, ExitPolicyConfig, ExitReason, Leg, LegQuote,
+    MarketSnapshot, NseCalendar, Position, PositionState, Right, Side, Structure,
 )
 
 
@@ -202,6 +203,7 @@ class BandExitReason(str, Enum):
     BAND_BREAK_DOWN = "BAND_BREAK_DOWN"
     BAND_BREAK_UP = "BAND_BREAK_UP"
     PROFIT_TARGET_70 = "PROFIT_TARGET_70"
+    MARKS_INVALID = "MARKS_INVALID"    # a deferral, not an exit: the P&L-based exit waits for marks that can be trusted
 
     @classmethod
     def _missing_(cls, value):
@@ -241,6 +243,30 @@ def band_triggers(position, entry_band, buffer_atr):
     return lower, upper, buffer
 
 
+def check_marks(gate: ExitGate, position, snapshot):
+    """(valid, issues) for the marks the gate has just used, by `band_engine.validate_marks`.
+
+    The cost to close is the mid of every leg. The structure is invalid when that cost is outside [0, width], when the
+    unrealised P&L it implies is outside [-max loss, +credit] (in rupees, one rupee of slack), or when a leg's book is
+    stale or wide. The age limit is the gate's own, not the module's 60 s: on a delayed PAPER session the engine's
+    allowance (930 s) applies, or every bar would be invalid.
+    """
+    legs, missing = [], []
+    for leg in position.legs:
+        quote = snapshot.quotes.get(leg.symbol)
+        if quote is None:
+            missing.append(leg.symbol)
+            continue
+        legs.append(band_engine.LegQuote(leg.symbol, leg.sign, quote.bid, quote.ask, quote.ts))
+    if missing:
+        return False, [f"MISSING {symbol}" for symbol in missing]
+    config = replace(band_engine.DEFAULT_CONFIG, max_quote_age_s=gate.cfg.max_quote_age_seconds)
+    return band_engine.validate_marks(
+        position.entry_credit, position.width, position.units, band_engine.cost_to_close_mid(legs), legs,
+        snapshot.ts, config,
+    )
+
+
 def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_band, bar_close, bar_end, parameters):
     """The analyst's gate, plus the band-break exit and the `BAND` profile's profit target.
 
@@ -252,7 +278,11 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
       gate decided (a deferral on stale quotes, the hard stop, a favourable exit);
     * with the `BAND` profile, a plain hold at or past `band_profit_target_capture` exits at the target.
 
-    With the switch off and a profile other than `BAND` the decision returned is the gate's own, untouched.
+    With `band_marks_validation` (phase 6) a P&L-based exit (the hard stop, a favourable exit, the profit target) on marks
+    that fail `check_marks` becomes a DEFER with reason `MARKS_INVALID` and an alert, unless the band is broken (above) or
+    it is a time exit or the emergency exit (returned first). A hold stays a hold; it carries `marks_valid` in its metrics.
+
+    With the switches off and a profile other than `BAND` the decision returned is the gate's own, untouched.
     Returns (decision, saved) like `evaluate_exit`. `entry_band` is the band the trade was opened in (frozen at entry).
     """
     decision, state = evaluate_exit(gate, position, snapshot, saved)
@@ -288,8 +318,17 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
         capture = decision.metrics.get("capture")
         if capture is not None and capture >= target:
             reason = BandExitReason(f"PROFIT_TARGET_{int(round(target * 100))}")
-            return gate._exit(position, snapshot, reason, f"captured {capture:.0%} of credit (>= {target:.0%})",
-                              protective=False, alert=False, allow_abandon=False, metrics=decision.metrics), state
+            decision = gate._exit(position, snapshot, reason, f"captured {capture:.0%} of credit (>= {target:.0%})",
+                                  protective=False, alert=False, allow_abandon=False, metrics=decision.metrics)
+    if boolean(parameters.get("band_marks_validation", False)) and decision.action != ExitAction.DEFER:
+        valid, issues = check_marks(gate, position, snapshot)
+        decision = replace(decision, metrics={**decision.metrics, "marks_valid": 1.0 if valid else 0.0})
+        if not valid and decision.is_exit:
+            return ExitDecision(
+                ExitAction.DEFER, BandExitReason.MARKS_INVALID,
+                f"marks invalid ({'; '.join(issues)}); {decision.reason.value} waits for usable marks",
+                alert=True, metrics=decision.metrics,
+            ), state
     return decision, state
 
 
