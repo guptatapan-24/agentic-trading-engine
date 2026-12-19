@@ -1,4 +1,4 @@
-import type {StrategyChartData, StrategyLedgerOrder, StrategyLedgerRow} from '../../api/types'
+import type {StrategyAtrBand, StrategyChartData, StrategyLedgerOrder, StrategyLedgerRow, StrategyTradeMarker} from '../../api/types'
 import type {PlotTrace} from '../../components/charts/PlotlyChart'
 import {formatNumber, formatPercent} from '../../components/ui'
 
@@ -40,6 +40,39 @@ function entryText(row: StrategyLedgerRow, opening: StrategyLedgerOrder[]) {
     `EV ${formatNumber(chosen?.expected_pnl ?? undefined, 2)} · max loss ${formatNumber(chosen?.max_loss ?? undefined, 2)}`,
     ...opening.map(orderLine),
   ].join('<br>')
+}
+
+/** A backend marker (one per entry and per exit of the whole structure) says what decided it and in which band. It
+ * only says so on a backend that sends `ledger_row_id` (ATR band plan, Phase 8); an older one gets the ledger-derived path. */
+export const hasBackendMarkers = (markers: StrategyTradeMarker[] | undefined) => Boolean(markers?.length) && markers!.every((marker) => 'ledger_row_id' in marker)
+
+export function markerText(marker: StrategyTradeMarker) {
+  const codes = marker.reason_codes?.length ? marker.reason_codes : marker.reason_code ? [marker.reason_code] : []
+  return [
+    marker.label,
+    codes.length ? codes.join(', ') : 'reason not recorded',
+    marker.band_id ? `band ${marker.band_id}` : null,
+    marker.type === 'EXIT' && marker.entry_band_id ? `entry band ${marker.entry_band_id}` : null,
+  ].filter(Boolean).join('<br>')
+}
+
+/** One band edge as a step line. A stale band's stretch is left out of the solid line and drawn dashed instead, so a
+ * band that was a day old is never mistaken for the day's own. The dashed stretch runs to the next band's first point. */
+function bandTraces(name: 'ATR support' | 'ATR resistance', key: 'support' | 'resistance', color: string, bands: StrategyAtrBand[]) {
+  const text = bands.map((band) => (band.band_id ? `band ${band.band_id}${band.stale ? ' (stale)' : ''}` : ''))
+  const hover = bands.some((band) => band.band_id) ? {hovertemplate: `${name} %{y}<br>%{text}<extra></extra>`} : {}
+  const solid = {
+    type: 'scatter', mode: 'lines', name,
+    x: bands.map((band) => plotTime(band.time)), y: bands.map((band) => (band.stale ? null : number(band[key]))), text,
+    line: {color, width: 2, shape: 'hv'}, connectgaps: false, ...hover,
+  }
+  if (!bands.some((band) => band.stale)) return [solid]
+  const dashed = {
+    type: 'scatter', mode: 'lines', name: `${name} (stale band)`,
+    x: solid.x, y: bands.map((band, index) => (band.stale || bands[index - 1]?.stale ? number(band[key]) : null)), text,
+    line: {color, width: 2, shape: 'hv', dash: 'dash'}, connectgaps: false, ...hover,
+  }
+  return [solid, dashed]
 }
 
 interface LedgerTrade {row: StrategyLedgerRow; orders: StrategyLedgerOrder[]}
@@ -116,7 +149,19 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
   const entryTrades = traded?.entries
     ?? rows.filter((row, index) => row.decision === 'ENTERED' && rows[index - 1]?.decision !== 'ENTERED').map((row) => ({row, orders: []}))
 
-  const trades = (attributed ? (data.trade_markers || []).filter((marker) => marker.status === 'PENDING') : data.trade_markers || []).map((marker) => {
+  // Backend markers (Phase 8): one per entry and exit, each with its reason and band. Drawn on the bar of the ledger row
+  // that decided it; a marker whose row is outside the ledger window is placed by its fill time, with no reason invented.
+  const backend = hasBackendMarkers(data.trade_markers)
+  const rowById = new Map(ledger.map((item) => [item.id, item]))
+  const placed = (marker: StrategyTradeMarker) => {
+    const decided = marker.ledger_row_id ? rowById.get(marker.ledger_row_id) : undefined
+    const time = decided?.time ? decided.time : snapToBar(marker.time, barTimes)
+    const bar = byTime.get(Date.parse(time))
+    const y = bar ? (marker.type === 'EXIT' ? Number(bar.high) + gap : Number(bar.close)) : null
+    return {x: plotTime(time), y, label: markerText(marker)}
+  }
+  const filled = (type: 'ENTRY' | 'EXIT') => (data.trade_markers || []).filter((marker) => marker.type === type && marker.status === 'FILLED').map(placed)
+  const trades = (attributed || backend ? (data.trade_markers || []).filter((marker) => marker.status === 'PENDING') : data.trade_markers || []).map((marker) => {
     const time = snapToBar(marker.time, barTimes)
     return {...marker, x: plotTime(time), y: closes.get(Date.parse(time)) ?? null}
   })
@@ -126,7 +171,7 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
     marker: {size: 9, color},
     hovertemplate: '%{text}<br>%{x}<extra></extra>',
   })
-  const exits = traded
+  const exits = backend ? filled('EXIT') : traded
     ? traded.exits.map(({row, orders}) => ({x: plotTime(row.time!), y: at(row, 'above'), label: ['Exit', ...orders.map(orderLine)].join('<br>')}))
     : trades.filter((item) => item.type === 'EXIT' && item.status === 'FILLED')
 
@@ -138,16 +183,8 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
       low: bars.map((bar) => Number(bar.low)), close: bars.map((bar) => Number(bar.close)),
       increasing: {line: {color: '#30d79b'}}, decreasing: {line: {color: '#d66b78'}},
     },
-    {
-      type: 'scatter', mode: 'lines', name: 'ATR support',
-      x: bands.map((band) => plotTime(band.time)), y: bands.map((band) => number(band.support)),
-      line: {color: '#30d79b', width: 2, shape: 'hv'}, connectgaps: false,
-    },
-    {
-      type: 'scatter', mode: 'lines', name: 'ATR resistance',
-      x: bands.map((band) => plotTime(band.time)), y: bands.map((band) => number(band.resistance)),
-      line: {color: '#f6b84a', width: 2, shape: 'hv'}, connectgaps: false,
-    },
+    ...bandTraces('ATR support', 'support', '#30d79b', bands),
+    ...bandTraces('ATR resistance', 'resistance', '#f6b84a', bands),
     {
       type: 'scatter', mode: 'lines+markers', name: 'Put OI wall',
       x: rows.map((row) => plotTime(row.time!)), y: rows.map((row) => number(row.oi_support)),
@@ -158,7 +195,7 @@ export function priceTraces(data: StrategyChartData, ledger: StrategyLedgerRow[]
       x: rows.map((row) => plotTime(row.time!)), y: rows.map((row) => number(row.oi_resistance)),
       line: {color: '#cc7dff', width: 1, dash: 'dot'}, marker: {size: 4}, connectgaps: false,
     },
-    tradeTrace('Entry fill', MARKER_COLORS.ENTRY, attributed ? [] : trades.filter((item) => item.type === 'ENTRY' && item.status === 'FILLED')),
+    tradeTrace('Entry fill', MARKER_COLORS.ENTRY, backend ? filled('ENTRY') : attributed ? [] : trades.filter((item) => item.type === 'ENTRY' && item.status === 'FILLED')),
     {...tradeTrace('Exit fill', MARKER_COLORS.EXIT, exits), marker: {size: 10, color: MARKER_COLORS.EXIT, symbol: 'triangle-down', line: {color: '#151d24', width: 1}}},
     tradeTrace('Signal awaiting fill', MARKER_COLORS.PENDING, trades.filter((item) => item.status === 'PENDING')),
     // Last, so an entry is never hidden under a fill point on the same bar.
