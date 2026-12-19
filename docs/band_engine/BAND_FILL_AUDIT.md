@@ -54,6 +54,8 @@ Known limit: the attribution of orders to ledger rows can be wrong where other s
 
 Shorts are bought at the ask, longs sold at the bid. The charges are the broker's own calculator with the day's rates (`apps.backtest.replay.charges.DatedCharges`: Rs 20 brokerage per order, STT on the sold legs, exchange fee, GST, stamp). It differs from the vendored `locked_profit_after_close_rs`, which is left as it was: that one values the close at mid and takes off a flat Rs 36 and half a point per leg. The new figure is shown on hold rows ("if closed at bid/ask, after charges"). It is absent when the gate had no fresh quotes, and if the charges cannot be computed it is omitted with a log warning: a reporting figure never touches an exit.
 
+On the 18 exits of the stand-in Options Lab run (real market data to 4 Nov 2026), `locked_profit_exec_rs` was **higher** than the vendored figure on all 18, by Rs 16 to 111 (mean Rs 69). That is the fee assumption, not the price: the vendored figure takes off Rs 36 plus half a point (Rs 32.50 on 65 units) on each of four legs, Rs 274; the real charges on four NIFTY option orders come to roughly Rs 100 to 145 (checked by hand on one condor: Rs 143), which more than pays for the one point the bid/ask basis costs on the structure. The two figures are not interchangeable; the new one is the closer to what the account would book.
+
 ## Not verified here
 
 - The exit audit on the real 17 Dec exit: the fills and their order attribution are not reachable from here. Fixture only (below).
