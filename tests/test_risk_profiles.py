@@ -94,14 +94,14 @@ def test_key_parity_with_the_real_parameter_schema_in_both_directions():
     schema_keys = set(option_parameter_schema()["properties"])
     for name in risk_profiles.PROFILE_NAMES:
         assert set(risk_profiles.resolve_parameters(name)) == schema_keys
-    assert len(risk_profiles.resolve_profile("NEUTRAL")) == 56  # the spec's 44 + 12 exit-gate keys (selector keys removed 17 Nov 2026)
+    assert len(risk_profiles.resolve_profile("NEUTRAL")) == 69  # the spec's 44 + 12 exit-gate keys (selector keys removed 17 Nov 2026) + 13 band entry gate keys (19 Dec 2026)
     assert set(risk_profiles.resolve_parameters("NEUTRAL")) == set(plugin().default_parameters)
     assert set(risk_profiles.SPEC_TO_SCHEMA.values()) <= schema_keys
 
 
 def test_type_parity_through_the_same_validation_path_as_the_form():
     schema = option_parameter_schema()["properties"]
-    py_types = {"integer": int, "number": (int, float), "string": str, "boolean": bool}
+    py_types = {"integer": int, "number": (int, float), "string": str, "boolean": bool, "array": list}
     for name in risk_profiles.PROFILE_NAMES:
         resolved = risk_profiles.resolve_parameters(name)
         validated = plugin().validate_configuration(resolved, {})
