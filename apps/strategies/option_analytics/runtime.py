@@ -14,6 +14,7 @@ the account will not receive.  And the round-trip cost is the configured
 
 from dataclasses import replace
 
+from . import band_engine, band_gate
 from .entry_signal import DecisionEntrySignal, atm_surface
 from .payoff import OptionLeg, calculate_pop, profit_boundaries, strategy_pnl
 from .selection import (
@@ -266,12 +267,16 @@ def candidate_profile(key, legs, *, spot, observation, units, round_trip_cost, e
     }
 
 
-def rank_candidates(instance, candidates, *, spot, observation, chains, observed_at, expiration):
+def rank_candidates(instance, candidates, *, spot, observation, chains, observed_at, expiration,
+                    band=None, cooldown=None):
     """Score every candidate structure through the approved decision engines.
 
     `candidates` maps a strategy key to its selected leg quotes; `chains` maps an
     expiry to that expiry's full chain rows, which is what the IV surface, the
     term-structure ratio and the 25-delta skew are read from.
+
+    `band` (the session's stored band) and `cooldown` (a `band_engine.CooldownBook`, updated in place) feed the band
+    entry gate. They are read only when a `band_gate_*` switch is on; with every switch off they change nothing.
     """
     parameters = instance.parameters
     lots = int(parameters["lots"])
@@ -388,6 +393,8 @@ def rank_candidates(instance, candidates, *, spot, observation, chains, observed
     routed = set(route_strategies(market, config))
     approved = []
     lookup = {}
+    gate_inputs, gate_details = {}, {}
+    gate_on = band_gate.gate_active(parameters)
     for evaluation in eligible:
         if ROUTED_AS.get(evaluation["strategy_key"], evaluation["strategy_key"]) not in routed:
             evaluation["eligible"] = False
@@ -396,11 +403,27 @@ def rank_candidates(instance, candidates, *, spot, observation, chains, observed
         candidate = selection_candidate(evaluation)
         approved.append(candidate)
         lookup[id(candidate)] = evaluation
+        if gate_on:
+            legs = candidates[evaluation["strategy_key"]]
+            gate_inputs[id(candidate)] = {
+                "roles": _strike_roles(legs),
+                "credit": band_gate.credit_points(
+                    evaluation["entry_cashflow"], evaluation["units"], legs[0]["chain_definition"]["multiplier"],
+                ),
+            }
+    selection_extra = {}
+    if gate_on:
+        selection_extra["entry_filter"] = band_gate.make_entry_filter(
+            parameters, selection_config=config, band=band,
+            cooldown=cooldown if cooldown is not None else band_engine.CooldownBook(),
+            observation=observation, observed_at=observed_at, spot=float(spot),
+            inputs=gate_inputs, details=gate_details,
+        )
     result = select_strategy(
         market, approved,
         tqs_threshold=float(parameters.get("rps_tqs_threshold", 60) or 60),
         min_net_pnl=float(parameters.get("rps_tqs_min_net_pnl", 0) or 0),
-        config=config,
+        config=config, **selection_extra,
     )
     for candidate in approved:
         evaluation = lookup[id(candidate)]
@@ -420,6 +443,11 @@ def rank_candidates(instance, candidates, *, spot, observation, chains, observed
         if candidate.gate_failures:
             evaluation["eligible"] = False
             evaluation["rejection_reason"] = ", ".join(candidate.gate_failures)
+        if id(candidate) in gate_details:
+            evaluation["band_gate"] = gate_details[id(candidate)]
+        if candidate.band_gate:
+            evaluation["eligible"] = False
+            evaluation["rejection_reason"] = "BAND_GATE: " + ", ".join(candidate.band_gate)
     rankings = _sorted(evaluations)
     evidence = {
         "model": "aryan-options-selection-v2",
@@ -441,6 +469,9 @@ def rank_candidates(instance, candidates, *, spot, observation, chains, observed
             "NO_TRADE: no candidate passed the approved routing, the hard risk/safety "
             "constraints or the net-EV floor"
         )
+        blocked = band_gate.blocked_reason(evaluations)
+        if blocked:
+            evidence["reason"] += f"; blocked by the band entry gate ({blocked})"
         return [], evidence
     selected = lookup[id(winner)]
     return [selected], evidence
