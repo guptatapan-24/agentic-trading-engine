@@ -42,6 +42,7 @@ from apps.market_streams.subscriptions import acquire_consumer_lease
 from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
 from .option_analytics import band_gate
+from .option_analytics import band_strikes
 from .option_analytics import gate_runtime
 from .option_analytics import session_band
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -141,15 +142,53 @@ def _at_offset(rows, right, offset, spot):
     return ladder[index] if 0 <= index < len(ladder) else None
 
 
-def select_template_legs(strategy_key, chains, parameters, *, spot):
+def _band_condor_quotes(chains, parameters, *, spot, band, decided_at):
+    """The four quotes of an iron condor placed by the session band, by role, or None for "no structure".
+
+    The shorts sit at or beyond the horizon-scaled band (`band_engine.place_strikes`); each wing is the template's, or
+    `band_wing_points`. Missing a band, a decision time, an ATM IV or an eligible strike outward gives None: the
+    structure is not traded rather than traded somewhere else.
+    """
+    if band is None or decided_at is None:
+        return None
+    main = chains["main"]
+    rows = main["rows"]
+    puts, put_atm = strike_ladder(rows, "P", spot)
+    calls, call_atm = strike_ladder(rows, "C", spot)
+    if puts is None or calls is None:
+        return None
+    iv = band_strikes.atm_iv(puts[put_atm], calls[call_atm])
+    step = band_strikes.grid_step(rows)
+    wing = band_strikes.wing_points(parameters)
+    if wing is None:
+        legs = {item["role"]: item for item in OPTION_TEMPLATES["IRON_CONDOR"]["legs"]}
+        short = _at_offset(rows, "P", legs["short_put"]["offset"], spot)
+        long = _at_offset(rows, "P", legs["long_put"]["offset"], spot)
+        wing = None if short is None or long is None else float(short["strike"] - long["strike"])
+    if iv is None or step is None or wing is None or wing <= 0:
+        return None
+    trading_days = gate_runtime.nse_calendar().trading_days_to_expiry(decided_at, main["expiration"])
+    return band_strikes.place_condor(
+        band_strikes.eligible_rows(rows, "P", lambda row: _eligible(row, parameters)),
+        band_strikes.eligible_rows(rows, "C", lambda row: _eligible(row, parameters)),
+        band=band, spot=float(spot), trading_days=trading_days, iv=iv, wing=wing, step=step,
+    )
+
+
+def select_template_legs(strategy_key, chains, parameters, *, spot, band=None, decided_at=None):
     """Resolve one source template to liquid point-in-time observations.
 
     Strikes are chosen by ATM offset on each right's ladder -- the source's
     `ATMOffsetSelector` -- so a structure's shape is fixed by the template and
     never moved by where an open-interest wall happens to sit.  Open interest is
     an RPS *factor* and an independent confirmation; it does not select strikes.
+
+    The one exception is an iron condor with `band_strike_mode = "BAND"` (ATR band plan, phase 5): its shorts are placed
+    at or beyond the horizon-scaled session `band` (a `band_engine.BandContext`) as of `decided_at`. `band` and
+    `decided_at` are read only then; with the default mode the result is the template's, whatever they hold.
     """
     template = OPTION_TEMPLATES[strategy_key]
+    band_mode = band_strikes.band_strikes_on(parameters) and strategy_key == "IRON_CONDOR"
 
     def leg(schema, quote):
         group = schema["expiry_group"]
@@ -158,7 +197,12 @@ def select_template_legs(strategy_key, chains, parameters, *, spot):
             "expiration": chains[group]["expiration"], "expiry_group": group,
         }
 
-    if strategy_key == "DELTA_PUT_CREDIT_SPREAD":
+    if band_mode:
+        placed = _band_condor_quotes(chains, parameters, spot=spot, band=band, decided_at=decided_at)
+        if placed is None:
+            return []
+        result = [leg(schema, placed[schema["role"]]) for schema in template["legs"]]
+    elif strategy_key == "DELTA_PUT_CREDIT_SPREAD":
         main = chains["main"]["rows"]
         puts = [
             row for row in main
@@ -793,8 +837,16 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
 
     candidate_keys = AUTO_CANDIDATES if instance.definition.key == AUTO_OPTION_STRATEGY_KEY else (instance.definition.key,)
     legs_by_candidate = {}
+    # The session band places the condor strikes only with `band_strike_mode = "BAND"`; otherwise the call is as before.
+    strike_kwargs = {}
+    if band_strikes.band_strikes_on(parameters):
+        strike_kwargs = {
+            "band": session_band.entry_band_context(
+                instance.instrument, observation.get("band_id"), session_band.band_k(parameters)),
+            "decided_at": event_stamp,
+        }
     for key in candidate_keys:
-        legs = select_template_legs(key, chains, parameters, spot=spot)
+        legs = select_template_legs(key, chains, parameters, spot=spot, **strike_kwargs)
         if legs:
             legs_by_candidate[key] = legs
     if not legs_by_candidate:
