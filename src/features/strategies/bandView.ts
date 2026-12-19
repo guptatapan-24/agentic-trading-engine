@@ -84,9 +84,11 @@ const signed = (value: number, digits = 2) => `${value > 0 ? '+' : ''}${value.to
 
 /** One line for the grid: `HARD_STOP_LOSS · mark loss 5.35 · fill loss 4.55 · fills vs mark -0.80` (points). Null when there
  * is nothing recorded to say; an audit that could not be computed adds nothing here (the drawer says why). */
-export function exitSummary(row: Pick<StrategyLedgerRow, 'exit_reason_codes' | 'exit_audit'>): string | null {
+export function exitSummary(row: Pick<StrategyLedgerRow, 'exit_reason_codes' | 'exit_audit'> & {reason?: string}): string | null {
   const parts: string[] = []
-  if (row.exit_reason_codes?.length) parts.push(row.exit_reason_codes.join(', '))
+  // A code the row's own reason text already is (or contains) is not repeated.
+  const codes = (row.exit_reason_codes || []).filter((code) => !row.reason?.includes(code))
+  if (codes.length) parts.push(codes.join(', '))
   if (isAuditFigures(row.exit_audit)) {
     parts.push(`mark loss ${row.exit_audit.mark_loss.toFixed(2)}`, `fill loss ${row.exit_audit.fill_loss.toFixed(2)}`, `fills vs mark ${signed(row.exit_audit.fill_vs_mark)}`)
   }
