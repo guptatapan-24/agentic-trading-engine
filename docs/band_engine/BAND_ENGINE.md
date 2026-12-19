@@ -104,3 +104,7 @@ A held option structure reports `"LONG"` because the plugin's last argument to `
 `position_tag` is on every strategy-instance row (list and detail): `{"kind": "MULTI_LEG", "structure": "IRON_CONDOR", "label": "Iron Condor", "legs": 4}`, or `null`. It is derived from `state_data.selected_strategy` and `state_data.legs`, for option strategies only, so it is present while a structure is being entered, held or exited and goes when an exit completes and resets that record. `state` is unchanged (`LONG`). No query is added (the row already has `state_data`).
 
 Ledger rows gain `prior_close_source` (`DAILY_BAR` or `OFFICIAL_CLOSE`), the source of the centre of the band that row shows; `null` on a row with no stored band, as for `band_id`. It is on the row, not inside `entry_band` and not on the chart points.
+
+### Ledger hold view: band triggers and the marks check (Phase 9 prerequisite)
+
+A hold or exit row's `hold` (exit gate rows) now also carries `lower_trigger`, `upper_trigger`, `band_check_ran` (1 on a 15-minute close, 0 otherwise), `bar_close` and `marks_valid` (1 or 0), copied from the exit gate's own metrics. They are `null` unless the strategy has `band_exit_enabled` (the first four) or `band_marks_validation` (the last) on, so with the switches off nothing a screen shows changes. Before this, the metrics existed on the decision but `reporting._hold_view` copied a fixed list of keys, so the frontend could not show where the band-break triggers were. Test: `tests/test_band_hold_fields.py`.
