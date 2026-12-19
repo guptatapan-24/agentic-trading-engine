@@ -72,6 +72,7 @@
     "band_strike_mode": "TEMPLATE",
     "band_wing_points": null,
     "rps_selection_a3_uses_shorts": false,
+    "band_anchor": "DAILY_BAR",
     "dhan_security_id": null,
     "dhan_segment": null
   },

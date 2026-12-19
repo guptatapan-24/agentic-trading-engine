@@ -281,11 +281,11 @@ def _band_view(row, bands, band_id, entry_band_id):
 
     A row without a band id (older rows, or a bar that never reached the observation) keeps the numbers it already had.
     """
-    row.update({"band_id": None, "band_stale": None, "position_in_band": None, "to_support": None,
-                "to_resistance": None, "entry_band": None})
+    row.update({"band_id": None, "band_stale": None, "prior_close_source": None, "position_in_band": None,
+                "to_support": None, "to_resistance": None, "entry_band": None})
     band = bands.get(band_id) if band_id else None
     if band is not None:
-        row["band_id"], row["band_stale"] = band.band_id, band.stale
+        row["band_id"], row["band_stale"], row["prior_close_source"] = band.band_id, band.stale, band.prior_close_source
         row["atr_support"], row["atr_resistance"] = round(band.support, 6), round(band.resistance, 6)
         spot, width = _float(row.get("spot")), band.resistance - band.support
         if spot is not None and width > 0:
@@ -366,6 +366,7 @@ def _run_row(run, parameters, snapshots, bands=None):
         "values_basis": "ENTRY" if decision in {"HOLDING", "EXITED"} and snapshot is not None else "BAR",
         "hold": _hold_view(option) if decision in {"HOLDING", "EXITED"} else None,
         "exit_audit": None,   # filled in once the orders are attached (`_exit_audit`)
+        "exit_reason_codes": None,   # set below on an exit row
         "selector": _selector_view(selection),
     }
     row["rps_passed"] = _passed(row["rps"], row["rps_threshold"])
@@ -391,6 +392,7 @@ def _run_row(run, parameters, snapshots, bands=None):
             details.append(f"POP {_text(best.get('pop'), 4)} · expected P&L {_text(best.get('expected_pnl')) or '—'}")
     elif decision == "EXITED":
         reason = (signal.reason if signal else "") or "Exit"
+        row["exit_reason_codes"] = _exit_codes(row["hold"], reason)
         details = [option.get("reason")] if option.get("reason") and option.get("reason") != reason else []
         if row["hold"] and not row["hold"].get("unavailable"):
             details.append("At exit: " + _hold_line(row["hold"]))
@@ -424,6 +426,21 @@ def _run_row(run, parameters, snapshots, bands=None):
     row["reason"] = reason
     row["reason_details"] = [item for item in details if item]
     return row
+
+
+# The plugin's own texts for the two exits that carry no reason code (expiry and the hold period).
+_EXIT_TEXT_CODES = {"Contract expiry exit": "EXPIRY_EXIT", "Strategy hold-period exit": "HOLD_PERIOD_EXIT"}
+
+
+def _exit_codes(hold, reason):
+    """The reason codes of an exit decision, as recorded: the gate's reason when it said EXIT, the soft exit's codes, or
+    the expiry / hold-period exit by their fixed text. A later 'exit in progress' row has none of its own (empty list)."""
+    if hold and hold.get("source") == "EXIT_GATE":
+        return [hold["reason"]] if hold.get("action") == "EXIT" and hold.get("reason") else []
+    if hold and hold.get("source") == "SOFT_EXIT":
+        return [str(code) for code in hold.get("reason_codes") or []]
+    code = _EXIT_TEXT_CODES.get(str(reason or ""))
+    return [code] if code else []
 
 
 def _exit_audit(row):
@@ -491,9 +508,11 @@ def _job_row(job):
         "rps_threshold": None, "iv_score_threshold": None, "tqs_threshold": None,
         "rps_passed": None, "iv_passed": None, "tqs_passed": None,
         "atr_support": None, "atr_resistance": None, "oi_support": None, "oi_resistance": None,
-        "band_id": None, "band_stale": None, "position_in_band": None, "to_support": None, "to_resistance": None,
+        "band_id": None, "band_stale": None, "prior_close_source": None, "position_in_band": None,
+        "to_support": None, "to_resistance": None,
         "entry_band": None,
         "exit_audit": None,
+        "exit_reason_codes": None,
         "selected_strategy": None,
         "candidates": [],
         "orders": [],
@@ -879,14 +898,50 @@ def strategy_pnl(instance, complete_structures_only=True):
     }
 
 
+def _marker_row(ledger, kind, after, until):
+    """The ledger row that decided a trade point, or None. Rows are compared by time; nothing is guessed.
+
+    An entry is decided by the last ENTERED row before its first fill; an exit by the FIRST EXITED row after the entry's
+    first fill (the rows that follow it, while the exit orders work, repeat the exit without its reason)."""
+    decision = "ENTERED" if kind == "ENTRY" else "EXITED"
+    rows = sorted((row for row in ledger if row["decision"] == decision and row["time"] <= until
+                   and (after is None or row["time"] > after)), key=lambda row: row["time"])
+    if not rows:
+        return None
+    return rows[-1] if kind == "ENTRY" else rows[0]
+
+
+def _marker_reason(row, kind):
+    """reason_code, reason_codes, band_id, entry_band_id for a marker, from the ledger row that decided it."""
+    if row is None:
+        return {"reason_code": None, "reason_codes": [], "band_id": None, "entry_band_id": None}
+    if kind == "ENTRY":
+        codes = [row["selected_strategy"]] if row.get("selected_strategy") else []
+    else:
+        codes = list(row.get("exit_reason_codes") or [])
+    entry_band = row.get("entry_band") or {}
+    return {"reason_code": codes[0] if codes else None, "reason_codes": codes, "band_id": row.get("band_id"),
+            "entry_band_id": entry_band.get("band_id") if kind == "EXIT" else None}
+
+
 def chart_trade_markers(instance, ledger):
     """Entry/exit markers: executed points from fills, plus the latest entry or
-    exit decision that has not filled yet."""
+    exit decision that has not filled yet.
+
+    Each marker says why it happened and in which band: an entry names the structure that was selected, an exit its
+    reason codes, both the band of the deciding row (`band_id`; an exit also `entry_band_id`). A marker whose deciding row
+    is not in the ledger window gets nulls, never a guess."""
     points = trade_points(attributed_fills(instance))
-    markers = [{
-        "time": point["time"], "type": point["type"], "status": "FILLED",
-        "label": f"{'Entry' if point['type'] == 'ENTRY' else 'Exit'} · {point['fills']} fill{'s' if point['fills'] != 1 else ''}",
-    } for point in points]
+    markers, previous = [], None
+    for point in points:
+        deciding = _marker_row(ledger, point["type"], previous, point["time"])
+        markers.append({
+            "time": point["time"], "type": point["type"], "status": "FILLED",
+            "label": f"{'Entry' if point['type'] == 'ENTRY' else 'Exit'} · {point['fills']} fill{'s' if point['fills'] != 1 else ''}",
+            "ledger_row_id": deciding["id"] if deciding else None,
+            **_marker_reason(deciding, point["type"]),
+        })
+        previous = point["time"]    # not last_time: an entry point's last_time runs on through the exit fills
     last_fill = points[-1]["last_time"] if points else None
     for row in ledger:
         if row["decision"] not in {"ENTERED", "EXITED"}:
@@ -897,6 +952,7 @@ def chart_trade_markers(instance, ledger):
         markers.append({
             "time": row["time"], "type": kind, "status": "PENDING",
             "label": f"{'Entry' if kind == 'ENTRY' else 'Exit'} signal · awaiting fill",
+            "ledger_row_id": row["id"], **_marker_reason(row, kind),
         })
         break
     return sorted(markers, key=lambda item: item["time"])

@@ -94,7 +94,7 @@ def test_key_parity_with_the_real_parameter_schema_in_both_directions():
     schema_keys = set(option_parameter_schema()["properties"])
     for name in risk_profiles.PROFILE_NAMES:
         assert set(risk_profiles.resolve_parameters(name)) == schema_keys
-    assert len(risk_profiles.resolve_profile("NEUTRAL")) == 77  # the spec's 44 + 12 exit-gate keys (selector keys removed 17 Nov 2026) + 13 band entry gate keys + 4 band exit keys + 3 band strike keys + 1 band marks key (19 Dec 2026)
+    assert len(risk_profiles.resolve_profile("NEUTRAL")) == 78  # the spec's 44 + 12 exit-gate keys (selector keys removed 17 Nov 2026) + 13 band entry gate keys + 4 band exit keys + 3 band strike keys + 1 band marks key + 1 band anchor key (19 Dec 2026)
     assert set(risk_profiles.resolve_parameters("NEUTRAL")) == set(plugin().default_parameters)
     assert set(risk_profiles.SPEC_TO_SCHEMA.values()) <= schema_keys
 

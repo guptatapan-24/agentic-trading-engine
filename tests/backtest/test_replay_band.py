@@ -71,3 +71,39 @@ def test_a_session_without_history_has_no_band_and_nothing_breaks(monkeypatch):
     strategy, _ = replay(_config(PARAMETERS), FakeReader(), [D1, D2, D3])   # two daily bars: no ATR
     assert seen and all(band is None for _, band in seen)
     assert len(strategy.trades) == 1 and strategy.trades[0]["entry_band_id"] is None
+
+
+# ------------------------------------------------------------------------------------------ official close (phase 8)
+def test_the_replay_centres_the_band_on_the_official_close_when_asked(monkeypatch):
+    seen = []
+    _stub(monkeypatch, seen)
+    monkeypatch.setattr(strategy_module.session_band, "official_close_from_benchmark",
+                        lambda session, prior_day: (24002.0, "test table"))
+    strategy, _ = replay(_config({**PARAMETERS, "band_anchor": "OFFICIAL_CLOSE"}), BandReader(), [D1, D2, D3])
+    rows = strategy.band_store.rows
+    assert {row.session_date for row in rows} == {D1, D2, D3}
+    assert all(row.prior_close_source == "OFFICIAL_CLOSE" and row.prior_close == 24002.0 for row in rows)
+    assert "BAND_ANCHOR_OFFICIAL_CLOSE_MISSING" not in strategy.warnings
+    # 24002 is more than 5 points from the daily bar's close (23965 or 24035): the offset is counted, not hidden.
+    assert strategy.warnings.get("BAND_ANCHOR_ANCHOR_OFFSET", 0) >= 1
+
+
+def test_a_session_without_an_official_close_uses_the_daily_bar_and_is_counted(monkeypatch):
+    seen = []
+    _stub(monkeypatch, seen)
+    monkeypatch.setattr(strategy_module.session_band, "official_close_from_benchmark", lambda session, prior_day: None)
+    strategy, _ = replay(_config({**PARAMETERS, "band_anchor": "OFFICIAL_CLOSE"}), BandReader(), [D1, D2, D3])
+    assert all(row.prior_close_source == "DAILY_BAR" for row in strategy.band_store.rows)
+    assert strategy.warnings["BAND_ANCHOR_OFFICIAL_CLOSE_MISSING"] == 3
+
+
+def test_the_default_anchor_never_reads_the_benchmark_table(monkeypatch):
+    seen = []
+    _stub(monkeypatch, seen)
+
+    def forbidden(session, prior_day):
+        raise AssertionError("the benchmark table must not be read when band_anchor is DAILY_BAR")
+
+    monkeypatch.setattr(strategy_module.session_band, "official_close_from_benchmark", forbidden)
+    strategy, _ = replay(_config(PARAMETERS), BandReader(), [D1, D2, D3])
+    assert all(row.prior_close_source == "DAILY_BAR" for row in strategy.band_store.rows)

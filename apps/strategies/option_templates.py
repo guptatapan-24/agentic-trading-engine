@@ -202,6 +202,9 @@ COMMON_DEFAULTS = {
     "band_strike_mode": "TEMPLATE",
     "band_wing_points": None,
     "rps_selection_a3_uses_shorts": False,
+    # Band centre (ATR band plan, phase 8). DAILY_BAR is today's: the last daily bar's close. OFFICIAL_CLOSE (NIFTY 50
+    # only) uses the previous trading day's close from the benchmark table, falling back to the bar with an alert.
+    "band_anchor": "DAILY_BAR",
 }
 
 
@@ -289,6 +292,7 @@ def option_parameter_schema():
             "band_strike_mode": {"type": "string", "enum": ["TEMPLATE", "BAND"], "title": "Condor strikes: TEMPLATE (ATM offsets) or BAND (shorts at or beyond the horizon-scaled band)", "default": "TEMPLATE"},
             "band_wing_points": {"type": ["number", "null"], "exclusiveMinimum": 0, "title": "Band strikes: wing width in points (empty: the template's wing)", "default": None},
             "rps_selection_a3_uses_shorts": {"type": "boolean", "title": "A3_BANDFIT: measure the distance between the shorts, not the wing width", "default": False},
+            "band_anchor": {"type": "string", "enum": ["DAILY_BAR", "OFFICIAL_CLOSE"], "title": "Band centre: the last daily bar's close, or NSE's official close of the previous trading day (NIFTY 50)", "default": "DAILY_BAR"},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },

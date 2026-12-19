@@ -12,7 +12,7 @@ Table `SessionBand` (`apps/strategies/models.py`, migration `0017`). One row per
 | `k` | The ATR multiplier (`rps_atr_multiplier`, 0.75). |
 | `band_id` | `YYYYMMDD:<prior_close to 2 dp>:<atr14 to 2 dp>`, for example `20261217:25652.20:235.04`. It is the `band_engine` format. |
 | `prior_session_date` | Date of the daily row the band was built from (the feature cutoff). |
-| `prior_close`, `prior_close_source` | The close used as the centre, and where it came from. `DAILY_BAR` today. `OFFICIAL_CLOSE` is Phase 8. |
+| `prior_close`, `prior_close_source` | The close used as the centre, and where it came from. `DAILY_BAR`, or `OFFICIAL_CLOSE` when the strategy's `band_anchor` asks for it (Phase 8, below). |
 | `atr14` | Wilder ATR14 of that daily row. |
 | `support`, `resistance` | `prior_close - k * atr14` and `prior_close + k * atr14`. |
 | `put_wall`, `call_wall`, `walls_observed_at` | The OI walls from the session's first chain read. Null until a chain has been read. Never overwritten. |
@@ -64,4 +64,43 @@ On a hold or exit row the ledger fell back to the band of the entry snapshot, an
 
 ## What this phase does not do
 
-It does not gate entries, change exits or move strikes (Phases 3 to 5). It does not use the NSE official close (Phase 8). It does not change `finflock_options.py`.
+It does not gate entries, change exits or move strikes (Phases 3 to 5). It does not change `finflock_options.py`.
+
+---
+
+## Phase 8: official-close anchor, marker reasons, the LONG tag
+
+### The anchor (`band_anchor`)
+
+Strategy parameter `band_anchor`, default `DAILY_BAR` (today's behaviour, byte for byte). `OFFICIAL_CLOSE` centres the band on the previous trading day's close from `sc_benchmark_closes` (symbol `NIFTY50`), for the NIFTY 50 only; any other instrument keeps the daily bar. ATR14 stays from the daily features. The band row records `prior_close_source = OFFICIAL_CLOSE`, and its `band_id` is built from the official close, so RPS (which reads the stored band), the gate, the exit and the chart all follow it. It is a decision change, so it is off until Phase 10 turns it on.
+
+| Case | Result |
+|---|---|
+| Official close found, within 5 points of the daily bar's close | Band on the official close. No alert. |
+| Official close found, more than 5 points from the daily bar's close | Band on the official close. `BAND_ANCHOR` audit event, `data.reason = ANCHOR_OFFSET`, with `official_close`, `official_close_source`, `daily_bar_close`, `offset_pts`, `max_offset_pts`, `band_id`. |
+| No row for the previous trading day, or the table cannot be read | Band on the daily bar, source `DAILY_BAR`. `BAND_ANCHOR` event `OFFICIAL_CLOSE_MISSING` with `expected_date`, `daily_bar_close`, `error`. |
+| The daily bar is itself stale (not the previous trading day) | Band on the official close; the offset is not measured (two different days); the `BAND_STALE` alert already covers it. |
+
+The 5 points is `band_engine.BandEngineConfig.max_anchor_offset_pts`; there is no separate parameter. An alert is written when a band row is stored, once per kind, instrument and session (an offset alert once per band). Nothing is blocked.
+
+**A late official close is a band roll.** If the close is missing at 09:00 and arrives at 09:30, the next evaluation stores a new `OFFICIAL_CLOSE` band with a later `computed_at`; the fallback row stays. Bands are kept apart by source, so a strategy on `DAILY_BAR` and another on `OFFICIAL_CLOSE` over the same instrument and `k` each find their own latest band and do not make each other roll. The morning job builds one band per (instrument, `k`, anchor) and, for `OFFICIAL_CLOSE`, keeps retrying until 09:15 while only the fallback exists.
+
+**What the table holds (read this before turning it on).** `sc_benchmark_closes` is the Weekly CAGR page's table. `apps/scorecard/benchmark.py` fills it from a broker session's daily bars (`source` like "IBKR via IBKR session") and only tops up gaps from NSE's own file (`source` "NSE ind_close_all"). Phase 0.3 found the 18 Dec row equal to the last 5-minute bar close, not NSE's official close. So with today's data `OFFICIAL_CLOSE` may change nothing; the `official_close_source` in the offset alert shows which kind of row was used. The owner decides whether that table is the official source.
+
+**Options Lab.** The replay passes the same anchor and, by default, the same table lookup (`ReplayStrategy.official_close` can be replaced). Alerts are counted as warnings `BAND_ANCHOR_OFFICIAL_CLOSE_MISSING` and `BAND_ANCHOR_ANCHOR_OFFSET`. Where the table has no close for a session, the replay uses the daily bar, as live does.
+
+### Chart markers
+
+`chart/` `trade_markers` (`reporting.chart_trade_markers`) keeps its fields and gains: `reason_code` (entry: the selected structure, for example `IRON_CONDOR`; exit: the first exit reason code), `reason_codes` (all of them), `band_id` (the band of the deciding row), `entry_band_id` (exits only) and `ledger_row_id`. The deciding row is the last `ENTERED` ledger row before an entry's first fill, and the first `EXITED` row after the entry's first fill for an exit (the rows after it, while the exit orders work, repeat the exit without its code). A marker whose row is not in the ledger window (the ledger holds the last 500 rows) gets nulls. Nothing is guessed.
+
+Ledger rows gain `exit_reason_codes` (null except on `EXITED` rows): the exit gate's reason when it said EXIT (`HARD_STOP_LOSS`, `BAND_BREAK_DOWN`, `EXPIRY_DAY_TIME_EXIT`, ...), the soft exit's codes, or `EXPIRY_EXIT` / `HOLD_PERIOD_EXIT` for the two exits that carry no code. The backend sends one marker per entry and per exit; the count is right. The labels still count fills ("Entry · 7 fills"), which is the attribution problem of Phase 0.4, not a marker problem.
+
+### The LONG tag stays
+
+A held option structure reports `"LONG"` because the plugin's last argument to `StrategyDecision` is the **instance state**, not a direction. `MULTI_LEG` is not an allowed state (`StrategyInstance.STATES`), and four places decide from the state whether an instance is still evaluated: `framework.EVALUATION_READY_STATES` (and `evaluate_instance` refuses a state outside it), `evaluation_jobs.ACTIVE_STRATEGY_STATES` (a job for an instance outside it is dropped as stale), `market_streams.services.ACTIVE_STRATEGY_STATES` (which instances receive a bar at all) and the resume list in `market_data/fallback.py`. Renaming the state would stop a holding condor from being evaluated, so it could not exit. The tag is therefore unchanged; `tests/test_option_position_state.py` pins this. The header tag comes from a derived field instead (next section).
+
+### `position_tag` and `prior_close_source` (read-only fields)
+
+`position_tag` is on every strategy-instance row (list and detail): `{"kind": "MULTI_LEG", "structure": "IRON_CONDOR", "label": "Iron Condor", "legs": 4}`, or `null`. It is derived from `state_data.selected_strategy` and `state_data.legs`, for option strategies only, so it is present while a structure is being entered, held or exited and goes when an exit completes and resets that record. `state` is unchanged (`LONG`). No query is added (the row already has `state_data`).
+
+Ledger rows gain `prior_close_source` (`DAILY_BAR` or `OFFICIAL_CLOSE`), the source of the centre of the band that row shows; `null` on a row with no stored band, as for `band_id`. It is on the row, not inside `entry_band` and not on the chart points.
