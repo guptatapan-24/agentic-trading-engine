@@ -279,6 +279,8 @@ class OptionSelectionSnapshot(models.Model):
     candidate_rankings = models.JSONField(default=list)
     selected_legs = models.JSONField(default=list)
     source_snapshot = models.JSONField(default=dict)
+    # The SessionBand the entry was measured against; null on snapshots taken before the band was stored.
+    band_id = models.CharField(max_length=64, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -302,6 +304,42 @@ class OptionSelectionSnapshot(models.Model):
         if self.pk and OptionSelectionSnapshot.objects.filter(pk=self.pk).exists():
             raise ValidationError("OptionSelectionSnapshot records are immutable")
         return super().save(*args, **kwargs)
+
+
+class SessionBand(models.Model):
+    """The ATR band of one instrument for one session: one stored record that entry, exit, ledger and chart all read.
+
+    The band is built once from the last completed daily bar before the session and is then looked up by `band_id`.
+    A band rebuilt mid-session (the daily input changed) gets a new id and a later `computed_at`; the older row stays.
+    `band_id` does not contain `k`, so every lookup also filters on `k`.
+
+    Prices are floats, not decimals: the entry observation computes them in floating point and must see the same
+    numbers whether it computes the band or reads it back.
+    """
+
+    PRIOR_CLOSE_SOURCES = [("DAILY_BAR", "DAILY_BAR"), ("OFFICIAL_CLOSE", "OFFICIAL_CLOSE")]
+
+    instrument = models.ForeignKey("instruments.Instrument", on_delete=models.CASCADE, related_name="session_bands")
+    session_date = models.DateField()
+    band_id = models.CharField(max_length=64)
+    k = models.FloatField()
+    prior_session_date = models.DateField(help_text="Date of the daily row the band was built from (the feature cutoff).")
+    prior_close = models.FloatField()
+    prior_close_source = models.CharField(max_length=16, choices=PRIOR_CLOSE_SOURCES, default="DAILY_BAR")
+    atr14 = models.FloatField()
+    support = models.FloatField()
+    resistance = models.FloatField()
+    put_wall = models.FloatField(null=True, blank=True)
+    call_wall = models.FloatField(null=True, blank=True)
+    walls_observed_at = models.DateTimeField(null=True, blank=True)
+    computed_at = models.DateTimeField()
+    stale = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["instrument", "session_date", "k", "band_id"], name="unique_session_band"),
+        ]
+        indexes = [models.Index(fields=["instrument", "session_date"], name="session_band_day_idx")]
 
 
 class StrategyAttributedPosition(models.Model):
