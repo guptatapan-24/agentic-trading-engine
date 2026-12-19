@@ -176,7 +176,9 @@ def _snapshot_evidence(snapshot):
 
 
 GATE_HOLD_KEYS = ("capture", "peak_capture", "pnl_points_mid", "locked_profit_after_close_rs", "cost_to_close_mid",
-                  "cost_to_close_exec", "locked_profit_exec_rs", "entry_credit", "max_loss", "trading_days_to_expiry")
+                  "cost_to_close_exec", "locked_profit_exec_rs", "entry_credit", "max_loss", "trading_days_to_expiry",
+                  # Band-break exit and marks check (phases 4 and 6); null unless the strategy has the switch on.
+                  "lower_trigger", "upper_trigger", "band_check_ran", "bar_close", "marks_valid")
 SOFT_HOLD_KEYS = ("current_pnl", "peak_pnl", "max_profit", "profit_capture_pct", "profit_giveback_pct",
                   "iv_change_pct", "volume_change_pct", "probability_of_profit", "probability_of_loss",
                   "expected_pnl_if_hold", "current_iv", "dte")
