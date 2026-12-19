@@ -139,7 +139,8 @@ def main(argv=None):
         parameters, source = match[0], "preset (a stand-in for C1)"
     from apps.backtest.replay.data import TimescaleReader
 
-    reader = TimescaleReader()
+    # The test settings blank the URL, so a run reads it from the environment. The reader opens every connection read-only.
+    reader = TimescaleReader(url=os.environ.get("REMOTE_FEATURE_DB_URL") or None)
     try:
         result = run(reader, args, parameters)
     finally:
