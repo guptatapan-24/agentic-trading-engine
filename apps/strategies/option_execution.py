@@ -605,7 +605,14 @@ def _exit_gate_context(instance, bar, *, gateway=None):
         quotes={str(leg["conid"]): quotes[str(leg["conid"])] for leg in legs if str(leg["conid"]) in quotes},
         atr14=_entry_atr(instance, state_data),
     )
-    decision, saved = gate_runtime.evaluate_exit(gate, position, snapshot, state_data.get("exit_gate_state"))
+    # The band-break exit reads the band the trade was opened in, by id, and the bar's own close (not the quote spot).
+    entry_band = session_band.entry_band_context(
+        instance.instrument, state_data.get("entry_band_id"), session_band.band_k(parameters),
+    ) if gate_runtime.boolean(parameters.get("band_exit_enabled", False)) else None
+    decision, saved = gate_runtime.evaluate_exit_with_band(
+        gate, position, snapshot, state_data.get("exit_gate_state"), entry_band=entry_band,
+        bar_close=bar.get("close"), bar_end=bar_end, parameters=parameters,
+    )
     payload = gate_runtime.decision_payload(decision, profile=profile, stop_level=gate.stop_cost_to_close(position))
     if quote_error:
         payload["quote_error"] = quote_error
