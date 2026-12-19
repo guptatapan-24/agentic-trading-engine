@@ -1,0 +1,20 @@
+{
+ "execution_workflow": {
+  "active": false,
+  "current_stage": "CREATED",
+  "observed_at": "2026-12-19T12:01:36.073Z",
+  "poll_after_ms": 0,
+  "status": "COMPLETED",
+  "terminal": true,
+  "trace_id": "ae4c74fb-6555-4ec8-a1c5-d0eb303a225c"
+ },
+ "position_tag": {
+  "kind": "MULTI_LEG",
+  "label": "Iron Condor",
+  "legs": 4,
+  "structure": "IRON_CONDOR"
+ },
+ "state": "EXIT_PENDING",
+ "symbol": "NIFTY",
+ "timeframe": "1d"
+}

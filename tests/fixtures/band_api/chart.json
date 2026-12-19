@@ -1,0 +1,276 @@
+{
+ "atr_bands": [
+  {
+   "band_id": "20260904:22000.00:400.00",
+   "resistance": "22300.0",
+   "stale": false,
+   "support": "21700.0",
+   "time": "2026-09-04T10:00:00Z"
+  },
+  {
+   "band_id": "20260905:22150.00:450.00",
+   "resistance": "22487.5",
+   "stale": false,
+   "support": "21812.5",
+   "time": "2026-09-05T10:00:00Z"
+  }
+ ],
+ "bars": [
+  {
+   "close": "22000.00000000",
+   "high": "22120.00000000",
+   "low": "21860.00000000",
+   "open": "21980.00000000",
+   "time": "2026-09-03T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  },
+  {
+   "close": "22035.00000000",
+   "high": "22155.00000000",
+   "low": "21895.00000000",
+   "open": "22015.00000000",
+   "time": "2026-09-04T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  },
+  {
+   "close": "22070.00000000",
+   "high": "22190.00000000",
+   "low": "21930.00000000",
+   "open": "22050.00000000",
+   "time": "2026-09-05T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  },
+  {
+   "close": "22105.00000000",
+   "high": "22225.00000000",
+   "low": "21965.00000000",
+   "open": "22085.00000000",
+   "time": "2026-09-06T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  },
+  {
+   "close": "22140.00000000",
+   "high": "22260.00000000",
+   "low": "22000.00000000",
+   "open": "22120.00000000",
+   "time": "2026-09-07T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  },
+  {
+   "close": "22175.00000000",
+   "high": "22295.00000000",
+   "low": "22035.00000000",
+   "open": "22155.00000000",
+   "time": "2026-09-08T10:00:00Z",
+   "version": 1,
+   "volume": "1000.00000000"
+  }
+ ],
+ "indicators": [],
+ "markers": [
+  {
+   "label": "Signal ENTER_OPTIONS",
+   "time": "2026-09-04T10:00:00Z",
+   "type": "SIGNAL"
+  },
+  {
+   "label": "Fill 1.00000000 @ 20.00000000",
+   "time": "2026-09-04T10:02:00Z",
+   "type": "FILL",
+   "value": "20.00000000"
+  },
+  {
+   "label": "Fill 1.00000000 @ 20.00000000",
+   "time": "2026-09-04T10:02:00Z",
+   "type": "FILL",
+   "value": "20.00000000"
+  },
+  {
+   "label": "Fill 1.00000000 @ 20.00000000",
+   "time": "2026-09-04T10:02:00Z",
+   "type": "FILL",
+   "value": "20.00000000"
+  },
+  {
+   "label": "Fill 1.00000000 @ 20.00000000",
+   "time": "2026-09-04T10:02:00Z",
+   "type": "FILL",
+   "value": "20.00000000"
+  },
+  {
+   "label": "Fill 65.00000000 @ 10.00000000",
+   "time": "2026-09-05T10:01:00Z",
+   "type": "FILL",
+   "value": "10.00000000"
+  },
+  {
+   "label": "Fill 65.00000000 @ 30.00000000",
+   "time": "2026-09-05T10:01:00Z",
+   "type": "FILL",
+   "value": "30.00000000"
+  },
+  {
+   "label": "Fill 65.00000000 @ 28.00000000",
+   "time": "2026-09-05T10:01:00Z",
+   "type": "FILL",
+   "value": "28.00000000"
+  },
+  {
+   "label": "Fill 65.00000000 @ 4.90000000",
+   "time": "2026-09-05T10:01:00Z",
+   "type": "FILL",
+   "value": "4.90000000"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.880Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.880Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.881Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.881Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Order BUY FILLED",
+   "time": "2026-12-19T12:01:35.884Z",
+   "type": "ORDER",
+   "value": "1.00000000"
+  },
+  {
+   "label": "Order SELL FILLED",
+   "time": "2026-12-19T12:01:35.891Z",
+   "type": "ORDER",
+   "value": "1.00000000"
+  },
+  {
+   "label": "Order SELL FILLED",
+   "time": "2026-12-19T12:01:35.896Z",
+   "type": "ORDER",
+   "value": "1.00000000"
+  },
+  {
+   "label": "Order BUY FILLED",
+   "time": "2026-12-19T12:01:35.901Z",
+   "type": "ORDER",
+   "value": "1.00000000"
+  },
+  {
+   "label": "Signal HOLD_OPTIONS",
+   "time": "2026-12-19T12:01:35.911Z",
+   "type": "SIGNAL"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.911Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.911Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.911Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.911Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Signal EXIT_OPTIONS",
+   "time": "2026-12-19T12:01:35.917Z",
+   "type": "SIGNAL"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.917Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.917Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.917Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Target 0E-8",
+   "time": "2026-12-19T12:01:35.917Z",
+   "type": "TARGET",
+   "value": "0E-8"
+  },
+  {
+   "label": "Order SELL FILLED",
+   "time": "2026-12-19T12:01:35.920Z",
+   "type": "ORDER",
+   "value": "65.00000000"
+  },
+  {
+   "label": "Order BUY FILLED",
+   "time": "2026-12-19T12:01:35.924Z",
+   "type": "ORDER",
+   "value": "65.00000000"
+  },
+  {
+   "label": "Order BUY FILLED",
+   "time": "2026-12-19T12:01:35.929Z",
+   "type": "ORDER",
+   "value": "65.00000000"
+  },
+  {
+   "label": "Order SELL FILLED",
+   "time": "2026-12-19T12:01:35.934Z",
+   "type": "ORDER",
+   "value": "65.00000000"
+  }
+ ],
+ "source": "POSTGRES_MARKET_AND_EXECUTION_FACTS",
+ "trade_markers": [
+  {
+   "band_id": "20260904:22000.00:400.00",
+   "entry_band_id": null,
+   "label": "Entry \u00b7 8 fills",
+   "ledger_row_id": "run:1",
+   "reason_code": "IRON_CONDOR",
+   "reason_codes": [
+    "IRON_CONDOR"
+   ],
+   "status": "FILLED",
+   "time": "2026-09-04T10:02:00Z",
+   "type": "ENTRY"
+  }
+ ]
+}

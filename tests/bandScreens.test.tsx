@@ -3,11 +3,16 @@ import userEvent from '@testing-library/user-event'
 import {MemoryRouter} from 'react-router-dom'
 import type {UseQueryResult} from '@tanstack/react-query'
 
+import chartJson from './fixtures/band_api/chart.json'
+import detailJson from './fixtures/band_api/detail.json'
+import ledgerJson from './fixtures/band_api/ledger.json'
+import pnlJson from './fixtures/band_api/pnl.json'
+
 import type {StrategyChartData, StrategyInstance, StrategyLedgerRow, StrategyPnl, StrategyTimelineItem} from '../src/api/types'
 import {StrategyLedgerGrid} from '../src/features/strategies/StrategyLedger'
 import {RunningPnlStrip, StrategyPnlPanel, pnlCurve} from '../src/features/strategies/StrategyPerformance'
 import {plotTime, priceTraces} from '../src/features/strategies/strategyPriceChart'
-import {bandGateReasons, bandPositionText, positionTagLabel, workflowStage} from '../src/features/strategies/bandView'
+import {bandGateReasons, bandPositionText, exitSummary, positionTagLabel, workflowStage} from '../src/features/strategies/bandView'
 import {StateBadge, WorkflowStage} from '../src/features/strategies/StrategyBadges'
 
 // Ledger rows as the Phase 2-8 backend sends them (apps/strategies/reporting.py `_run_row`). The three bands are the
@@ -343,3 +348,59 @@ describe('header tag and workflow card, as rendered', () => {
 // Compile-time shape check: the new fields are part of the API types.
 const _instance: Pick<StrategyInstance, 'position_tag'> = {position_tag: {kind: 'MULTI_LEG', structure: 'IRON_CONDOR', label: 'Iron Condor', legs: 4}}
 void _instance
+
+const band = {ledger: ledgerJson, chart: chartJson, pnl: pnlJson, detail: detailJson}
+
+// The backend's own output (see tests/fixtures/band_api/README.md) through the real components.
+describe('contract: the Phase 2-8 backend response through the screens', () => {
+  const ledger = band.ledger as unknown as StrategyLedgerRow[]
+  const chartData = band.chart as unknown as StrategyChartData
+  const exitRow = ledger.find((item) => item.decision === 'EXITED')!
+
+  test('the stop exit shows its reason code, the audit, the entry band and p', async () => {
+    const user = userEvent.setup()
+    renderGrid(ledger)
+    const exited = rowsOf().find((item) => item.textContent?.includes('Trade exited'))!
+    expect(exited).toHaveTextContent('HARD_STOP_LOSS')
+    expect(exited).toHaveTextContent('entry band 21,700 – 22,300')
+    expect(exited).toHaveTextContent(/p = 0\.43 \(288 to support, 388 to resistance\)/)
+    await user.click(within(exited).getByText(exitRow.reason))
+    const drawer = screen.getByRole('dialog')
+    expect(drawer).toHaveTextContent('Exit audit')
+    expect(drawer).toHaveTextContent('Band-break triggers')
+    expect(drawer).toHaveTextContent('below 21,650.00')
+  })
+
+  test('the hold row shows that the band check did not run on a bar that is not a 15-minute close', async () => {
+    const user = userEvent.setup()
+    renderGrid(ledger)
+    const holding = rowsOf().find((item) => item.textContent?.includes('Holding'))!
+    await user.click(within(holding).getAllByText(/Holding/)[0])
+    expect(screen.getByRole('dialog')).toHaveTextContent('15-minute close checked: no (not a 15-minute close)')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Profit if closed at bid/ask, after charges₹120.5')
+  })
+
+  test('the chart marker carries the backend’s reason and band, placed on its deciding row', () => {
+    const traces = Object.fromEntries(priceTraces(chartData, ledger).map((trace) => [trace.name, trace])) as Record<string, Record<string, unknown>>
+    const entry = (traces['Entry fill'].text as string[])[0]
+    expect(entry).toContain('IRON_CONDOR')
+    expect(entry).toContain('band 20260904:22000.00:400.00')
+    expect(traces['ATR support'].y).toEqual([21700, 21812.5])
+    expect(traces['ATR support (stale band)']).toBeUndefined()
+  })
+
+  test('an open structure the backend could not check is not called valid, and a paused condor keeps both tags', () => {
+    const pnl = band.pnl as unknown as StrategyPnl
+    expect(pnl.marks_valid).toBeNull()
+    render(<MemoryRouter><StrategyPnlPanel query={{isLoading: false, isError: false, data: pnl} as unknown as UseQueryResult<StrategyPnl, Error>} /></MemoryRouter>)
+    expect(screen.getByText('MARKS NOT CHECKED')).toBeInTheDocument()
+    render(<StateBadge strategy={band.detail as unknown as StrategyInstance} />)
+    expect(screen.getByText('EXIT PENDING')).toBeInTheDocument()
+    expect(screen.getByText('Iron Condor · 4 legs')).toBeInTheDocument()
+  })
+})
+
+test('the exit line does not repeat a reason code the row’s own text already says', () => {
+  expect(exitSummary({reason: 'HARD_STOP_LOSS', exit_reason_codes: ['HARD_STOP_LOSS'], exit_audit: null})).toBeNull()
+  expect(exitSummary({reason: 'Exit: hard stop', exit_reason_codes: ['HARD_STOP_LOSS'], exit_audit: null})).toBe('HARD_STOP_LOSS')
+})
