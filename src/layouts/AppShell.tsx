@@ -4,6 +4,7 @@ import {NavLink, Outlet, useLocation, useNavigate} from 'react-router-dom'
 import {authSessionQuery, logOut} from '../features/auth/session'
 import {queries} from '../api/queries'
 import {ErrorState, StatusBadge} from '../components/ui'
+import {OperatorBanner} from '../components/OperatorBanner'
 import {MarketTickerBar} from '../components/terminal/MarketTickerBar'
 import {Assistant} from '../features/assistant/Assistant'
 import {useAssistant} from '../features/assistant/store'
@@ -88,6 +89,7 @@ export function AppShell() {
         </header>
         <MarketTickerBar account={selection.account} portfolio={selection.portfolio} positions={positions.data || []} system={system.data} />
         {selection.error && <div className="global-error"><ErrorState error={selection.error} compact /></div>}
+        <OperatorBanner />
         <main className="page-content"><Outlet /></main>
       </div>
       <MorningPopup />
