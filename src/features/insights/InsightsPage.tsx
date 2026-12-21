@@ -32,7 +32,14 @@ function Market({market, text}: {market: MarketPicture; text: string}) {
 function Week({data}: {data: Insights}) {
   const {range, events} = data.week
   return <section className="ins-card" aria-labelledby="ins-week">
-    <header><h2 id="ins-week">Week ahead</h2><span className="intel-muted">NIFTY, next 5 trading days</span></header>
+    <header><h2 id="ins-week">Today and the week ahead</h2><span className="intel-muted">NIFTY, from its own past moves</span></header>
+    {data.today && <>
+      <h3 className="ins-sub">Today</h3>
+      <MarketRangeBar range={data.today.range} label="NIFTY at today's close" />
+      <p className="ins-lead">{data.today.text}</p>
+      <AskButton question="Where could NIFTY close today, and how sure is that?" />
+    </>}
+    <h3 className="ins-sub">Next 5 trading days</h3>
     <MarketRangeBar range={range} />
     <p className="ins-lead">{data.text.week}</p>
     <AskButton question="What could NIFTY do over the next five trading days, and which events matter?" />

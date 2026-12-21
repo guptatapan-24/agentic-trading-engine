@@ -37,8 +37,13 @@ function Reply({message, last}: {message: ChatMessage; last: boolean}) {
     {answer && <p className="as-answer">{answer.answer}</p>}
     {message.status === 'error' && <p className="as-error" role="alert">{message.error}</p>}
     {message.status === 'stopped' && <p className="as-muted">Stopped.</p>}
-    {answer?.blocks.map((block, i) => <div key={i} className="as-block"><p>{block.text}</p>
+    {answer?.blocks.map((block, i) => <div key={i} className="as-block">{block.title && <h4 className="as-block-title">{block.title}</h4>}<p>{block.text}</p>
       {block.sources.length > 0 && <small className="as-cites">From {block.sources.map((id) => titles[id] ?? id).join(', ')}</small>}</div>)}
+    {answer?.suggestions && answer.suggestions.length > 0 && <section className="as-suggest" aria-label="Worth considering">
+      <h4 className="as-block-title">Worth considering</h4>
+      <ul>{answer.suggestions.map((item, i) => <li key={i}>{item.text}</li>)}</ul>
+      <small className="as-cites">Ideas to test on paper or in a backtest, not instructions.</small>
+    </section>}
     {message.cards.length > 0 && <div className="as-cards">{message.cards.map((card) => <FactCard key={card.id} card={card} />)}</div>}
     {answer && answer.missing.length > 0 && <p className="as-muted as-missing">Not on record: {answer.missing.map((m) => m.replace(/[.\s]+$/, '')).join('; ')}.</p>}
     {answer?.open && <Link className="as-button as-button-ghost" to={answer.open.link}>{answer.open.label}<ArrowUpRight aria-hidden="true" /></Link>}

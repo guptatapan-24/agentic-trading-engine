@@ -26,9 +26,9 @@ export function RangeBar({low, middle, high, zero = false, mark, format, label}:
   </figure>
 }
 
-export function MarketRangeBar({range}: {range: MarketRange}) {
+export function MarketRangeBar({range, label = 'NIFTY in five trading days'}: {range: MarketRange; label?: string}) {
   if (range.status !== 'RANGE') return <p className="intel-muted">Not enough market history for a range yet.</p>
-  return <RangeBar label="NIFTY in five trading days" low={range.low!} middle={range.middle!} high={range.high!} mark={range.last_close} format={whole} />
+  return <RangeBar label={label} low={range.low!} middle={range.middle!} high={range.high!} mark={range.last_close} format={whole} />
 }
 
 /** One strategy's rough week, or why there is none. Never shows an amount the data cannot carry. */

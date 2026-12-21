@@ -18,7 +18,8 @@ export interface Source {id: string; title: string; link: string; as_of: string}
 
 export interface Answer {
   answer: string
-  blocks: {text: string; sources: string[]}[]
+  blocks: {title?: string; text: string; sources: string[]}[]
+  suggestions?: {text: string; sources: string[]}[]
   followups: string[]
   missing: string[]
   open: {link: string; label: string} | null

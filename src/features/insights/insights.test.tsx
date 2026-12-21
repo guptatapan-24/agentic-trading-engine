@@ -20,6 +20,7 @@ const content: Insights = {
   market: {available: true, type: 'Range', type_code: 'RANGE', close: 24800, change_pct: 0.4, numbers: {iv_rank: 71, expected_move_one_day_pct: 0.77}},
   strategies: [condor, fresh, {...condor, id: 6, name: 'Switched off one', on: false}],
   week: {range: {status: 'RANGE', last_close: 24800, low: 24300, middle: 24850, high: 25400}, events: [{at: '2026-12-21T04:30:00Z', event: 'RBI policy', region: 'IN'}]},
+  today: {range: {status: 'RANGE', last_close: 24800, low: 24610, middle: 24805, high: 24990}, text: 'Today: in about 8 of 10 similar past days, NIFTY closed between 24,610 and 24,990.'},
   ideas: [{id: 9, day: '2026-12-18', kind: 'CREATE', title: 'Consider a Put Credit Spread', why: 'It won more often.', risk: 'Start on paper.', evidence: {}, link: '/strategies/new?definition=PUT', status: 'NEW'}],
   attention: [{level: 'SERIOUS', text: "Today's Zerodha login is missing (paper account)", link: '/broker-sessions'}],
   track_record: {market: {forecasts: 4, right: 3, weeks: 4, expected_share: 0.8}, strategies: {forecasts: 0, right: 0, weeks: 0, expected_share: 0.8},
@@ -63,6 +64,8 @@ test('the Insights page answers first and shows honest ranges', async () => {
   expect(screen.getByText('64 of 100')).toBeInTheDocument()
   expect(screen.getByText('3 of 4 would have worked')).toBeInTheDocument()
   expect(screen.getByText('Never trade the condor in RBI week')).toBeInTheDocument()
+  expect(screen.getByText('Today: in about 8 of 10 similar past days, NIFTY closed between 24,610 and 24,990.')).toBeInTheDocument()
+  expect(screen.getByRole('figure', {name: /NIFTY at today's close.*low 24,610/})).toBeInTheDocument()
   expect(screen.getByText('Internal research. Not investment advice.')).toBeInTheDocument()
   expect(screen.queryByText('Switched off one')).not.toBeInTheDocument()
 })
