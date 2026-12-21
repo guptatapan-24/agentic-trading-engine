@@ -159,7 +159,7 @@ def test_a_flat_or_healthy_instance_is_not_a_held_strategy_alert():
 
 def _engine_position(status="OPEN"):
     from apps.strategy_engine.models import EnginePosition
-    EnginePosition.objects.create(position_id="P1", strategy="straddle", opened_at=IN_SESSION, status=status,
+    EnginePosition.objects.create(position_id="P1", strategy="iron_butterfly", opened_at=IN_SESSION, status=status,
                                   legs=[], exit_plan={})
 
 

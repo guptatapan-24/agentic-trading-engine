@@ -7,7 +7,7 @@ from .fakes import FakeBroker
 def _open_position():
     from apps.strategy_engine.models import EnginePosition
     from django.utils import timezone
-    EnginePosition.objects.create(position_id="P1", strategy="straddle", opened_at=timezone.now(), status="OPEN",
+    EnginePosition.objects.create(position_id="P1", strategy="iron_butterfly", opened_at=timezone.now(), status="OPEN",
                                   legs=[], exit_plan={})
 
 
