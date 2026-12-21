@@ -9,7 +9,7 @@ from datetime import datetime, time, timedelta
 
 from django.utils import timezone
 
-from apps.intelligence.services.market_day import IST, UNDERLYING
+from apps.intelligence.services.market_day import IST, UNDERLYING, is_underlying
 
 from . import windows
 
@@ -65,7 +65,7 @@ def setup_for(instance):
     """(study setup, what differs from the strategy's own settings) or (None, reason)."""
     from apps.intelligence.models import StudySetup
 
-    if instance.instrument.symbol != UNDERLYING:
+    if not is_underlying(instance.instrument.symbol):
         return None, f"Replays exist for {UNDERLYING} options only"
     rows = list(StudySetup.objects.filter(active=True, strategy_key=instance.definition.key).order_by("pk"))
     if not rows:

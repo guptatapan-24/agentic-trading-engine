@@ -21,7 +21,7 @@ from apps.intelligence.services.evidence import sanitize_text
 
 from . import checks, facts, tools
 
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "5"
 MAX_LOOKUPS, MAX_ROUNDS, HISTORY = 5, 2, 6
 MAX_QUESTION, MAX_TURN = 1000, 1500
 FACT_TOKENS = 6000
@@ -50,8 +50,8 @@ knowledge base is always searched) or for a question outside our system. Use str
 "that one" or "it" refers to what is being discussed. Dates are Indian dates in YYYY-MM-DD.
 Set "open" to a page key or a strategy link like /strategies/12 when the person asks to see or open something, and "go" to true
 only when they asked to open or go there. A request to run a backtest needs prepare_backtest, never anything else.
-A question about one strategy (how it is doing, why it went bad, what it holds) needs its positions and trades, and the scorecard
-when it asks about performance. When several strategies share the name, look up each of them.
+A question about one strategy (how it is doing, why it went bad, what it holds) needs its positions, trade_breakdown and trades,
+and the scorecard when it asks about performance. Why a trade made or lost money needs trade_breakdown. When several strategies share the name, look up each of them.
 
 {SAFETY}"""
 
@@ -61,9 +61,15 @@ not engineers) about our own system, like a sharp, calm analyst briefing a clien
 What to return:
 - "answer": the conclusion in one or two short sentences (at most 40 words). Lead with what IS known; never open with what
   you could not find. If the facts show the cause, say the cause.
-- "blocks": one to three points of proof (at most 60 words each). Each point gives the specific numbers, dates and states
-  behind the answer and cites in "sources" the fact ids it uses. One idea per point; do not repeat the answer or read out a
-  table the person already sees in the cards.
+- "blocks": one to four short sections of proof (at most 70 words each), each with a short "title" such as "The numbers",
+  "Why it is not making money", "What to expect at expiry", "How it has done". Each gives the specific numbers, dates and states
+  behind the answer and cites in "sources" the fact ids it uses. One idea per section; do not repeat the answer or read out a
+  whole table the person already sees in the cards (quote the two or three figures that matter).
+- "suggestions": up to three things worth considering or testing next time, each tied to what the facts show and citing them
+  in "sources" (for example: the index moved past a sold strike, so "Consider testing wider wings or a smaller size in a
+  backtest"; most of the profit was given back, so "Worth testing an earlier soft exit"). Start with "Consider" or "Worth
+  testing". They are ideas to try on paper or in a backtest, never an instruction to buy, sell, close or change anything now.
+  An empty list when the facts support none; always empty for questions that are not about results.
 - "followups": two or three short, specific questions the person may ask next.
 - "missing": only a part of THIS question that is not on record, in a few plain words. Usually an empty list. Never mention
   lookups, fact ids, fields or cards.
@@ -80,8 +86,13 @@ How to write:
   Sharpe ratio for less than three months of trading.
 - About one strategy ("why did it go bad", "how is it doing"): its open trades and their warnings explain what is happening
   now; finished trades explain the past. Use both when the facts have them.
+- Why a trade made or lost money: use "the trade in numbers". Say which legs gained and which lost, the result after charges,
+  where the index is against the strikes ("NIFTY at 25,562 is below the 25,700 bought put, the worst zone for this trade"),
+  the credit taken in against the most it can lose, and from the expiry table what happens if the index stays where it is.
+  Say how old the prices are when they are not live ("prices from the 3:30 close"). Name the trade's shape (iron
+  butterfly, iron condor) only from its "shape" field; when that is "other", describe the legs instead of naming one.
 - When several strategies have the same or a similar name, answer about the one with open trades, warnings or recent trades,
-  and say in a few words which one you mean (for example "test, the one holding the NIFTY iron condor").
+  and say in a few words which one you mean (for example "test, the one with the open NIFTY trade").
 - Market terms: explain them in plain words or leave them out. Say "options are priced calmer than the market has actually
   been moving", not "IV 12.29% vs realised 14.62%"; say "the trend has weakened", not "ADX 33.0". Never add a rule of thumb or
   threshold (such as "above 25 is strong") that the facts do not give.
@@ -102,8 +113,11 @@ ANSWER_SCHEMA = {
     "type": "object", "required": ["answer", "blocks", "followups"],
     "properties": {
         "answer": {"type": "string", "minLength": 1, "maxLength": 400},
-        "blocks": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["text"], "properties": {
-            "text": {"type": "string", "maxLength": 900}, "sources": {"type": "array", "items": {"type": "string"}}}}},
+        "blocks": {"type": "array", "maxItems": 4, "items": {"type": "object", "required": ["text"], "properties": {
+            "title": {"type": "string", "maxLength": 60}, "text": {"type": "string", "maxLength": 900},
+            "sources": {"type": "array", "items": {"type": "string"}}}}},
+        "suggestions": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["text"], "properties": {
+            "text": {"type": "string", "maxLength": 400}, "sources": {"type": "array", "items": {"type": "string"}}}}},
         "followups": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
         "missing": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
         "open": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["link"], "properties": {
@@ -266,6 +280,7 @@ def strategy_lookups(question, strategies, context):
         return [], named
     one = {"strategy": named[0]["id"]} if len(named) == 1 else {}
     out = [{"name": "positions", "args": dict(one)}]
+    out += [{"name": "trade_breakdown", "args": {"strategy": s["id"]}} for s in named[:2]]
     out += [{"name": "trades", "args": {"strategy": s["id"]}} for s in named[:2]]
     out.append({"name": "strategies", "args": dict(one)})
     return out, named
@@ -278,6 +293,7 @@ def forced(question, context):
         out.append({"name": "backtest", "args": {"run": context["run"]}})
     if context.get("trade") and re.search(r"\b(this|that) (trade|one)\b|\bwhy did it\b", question, re.IGNORECASE):
         out.append({"name": "trade", "args": {"trade": context["trade"]}})
+        out.append({"name": "trade_breakdown", "args": {"trade": context["trade"]}})
     return out
 
 

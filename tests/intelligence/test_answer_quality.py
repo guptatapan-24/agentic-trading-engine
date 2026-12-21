@@ -61,7 +61,8 @@ def test_a_name_shared_by_two_strategies_keeps_both():
 def test_a_strategy_question_reads_open_trades_and_finished_trades():
     lookups, named = agent.strategy_lookups("Why did the test strategy go bad?", STRATEGIES, {})
     assert [s["id"] for s in named] == [1, 22]
-    assert lookups == [{"name": "positions", "args": {}}, {"name": "trades", "args": {"strategy": 1}},
+    assert lookups == [{"name": "positions", "args": {}}, {"name": "trade_breakdown", "args": {"strategy": 1}},
+                       {"name": "trade_breakdown", "args": {"strategy": 22}}, {"name": "trades", "args": {"strategy": 1}},
                        {"name": "trades", "args": {"strategy": 22}}, {"name": "strategies", "args": {}}]
     lookups, _ = agent.strategy_lookups("How is Call Credit Spread doing?", STRATEGIES, {})
     assert lookups[0] == {"name": "positions", "args": {"strategy": 9}}
@@ -79,7 +80,8 @@ def test_the_answer_rules_ask_for_a_client_briefing():
     rules = agent.ANSWER_SYSTEM
     for words in ('"1.79%"', "Never show ids", "too early", "on paper", "conclusion first", "warnings"):
         assert words in rules
-    assert agent.ANSWER_SCHEMA["properties"]["blocks"]["maxItems"] == 3
+    assert agent.ANSWER_SCHEMA["properties"]["blocks"]["maxItems"] == 4
+    assert "suggestions" in agent.ANSWER_SCHEMA["properties"] and "Consider" in rules
 
 
 def test_a_leg_reads_as_a_sentence():
