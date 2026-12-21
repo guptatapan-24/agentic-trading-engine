@@ -107,6 +107,15 @@ def system(request):
         "material_breaks": ReconciliationBreak.objects.filter(material=True, resolved=False).count(), "time": timezone.now().isoformat()})
 
 
+def operator_alerts(request):
+    """O3: read-only list of things the operator must act on. Database only; never calls the gateway."""
+    invalid=method_guard(request,"GET")
+    if invalid:return invalid
+    from apps.core.operator_alerts import compute_alerts
+    alerts=compute_alerts()
+    return response(alerts,meta={"count":len(alerts),"time":timezone.now().isoformat()})
+
+
 @ensure_csrf_cookie
 def auth_session(request):
     from django.contrib.auth import authenticate, login, logout

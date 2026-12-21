@@ -480,15 +480,28 @@ Small and urgent: 25 Dec is a holiday.
 
 ### Phase 4: operator alerts, backend (O3)
 
-- [ ] Tests committed failing, then passing for each rule (`BROKER_LOGIN_REQUIRED`, `MARKET_DATA_STALLED` in and out of session, `HELD_STRATEGY_NOT_MANAGED`, `BOARD_ENGINE_DISCONNECTED_WITH_POSITIONS`, `BROKER_HOLIDAYS_OUT_OF_DATE`), and for "the endpoint makes no gateway call".
-- [ ] `GET /api/v1/system/operator-alerts/` added: envelope, same login as the terminal, DB reads only, with `.only()/values()`.
-- [ ] `MARKET_DATA_STALL_SECONDS` setting added (`config/settings.py`, `.env.example`).
-- [ ] Board engine `engine:disconnected` alert in `run_cycle` and `run_monitor`, cleared on reconnect; tests failing, then passing.
-- [ ] Dashboard label "Broker is disconnected" (`apps/core/analytics.py:93`).
-- [ ] Response checked against the real backend (local stack with a real Zerodha session): log out of Zerodha and see `BROKER_LOGIN_REQUIRED`. The real response is written in the results.
-- [ ] Suites green in Docker with counts.
+- [x] Tests committed failing, then passing for each rule (`BROKER_LOGIN_REQUIRED`, `MARKET_DATA_STALLED` in and out of session, `HELD_STRATEGY_NOT_MANAGED`, `BOARD_ENGINE_DISCONNECTED_WITH_POSITIONS`, `BROKER_HOLIDAYS_OUT_OF_DATE`), and for "the endpoint makes no gateway call".
+- [x] `GET /api/v1/system/operator-alerts/` added: envelope, same login as the terminal, DB reads only, with `.only()/values()`.
+- [x] `MARKET_DATA_STALL_SECONDS` setting added (`config/settings.py`, `.env.example`).
+- [x] Board engine `engine:disconnected` alert in `run_cycle` and `run_monitor`, cleared on reconnect; tests failing, then passing.
+- [x] Dashboard label "Broker is disconnected" (`apps/core/analytics.py`).
+- [ ] Response checked against the real backend (local stack with a real Zerodha session): **not done: needs a real Zerodha session and a login, which are not reachable from here.** Command for the owner: log out of Zerodha on the local stack, then `GET /api/v1/system/operator-alerts/` while signed in, and expect `BROKER_LOGIN_REQUIRED`.
+- [x] Suites green in Docker with counts (see results).
 
-**Phase 4 results:** (write here)
+**Phase 4 results (21 Dec 2026, branch `rachit-20261221-phase4-operator-alerts`, NOT merged: one box open):**
+
+- **Tests:** `tests/test_operator_alerts.py` (20) and `tests/strategy_engine/test_operator_alert.py` (3), committed failing, then passing.
+- **Endpoint:** `apps/core/operator_alerts.py` (`compute_alerts`) and view `operator_alerts` in `apps/core/views.py`, route `system/operator-alerts/`. GET only. It returns `data` as a list of `{code, severity, title, detail, since, links}` and `meta.count`; CRITICAL first. The login middleware applies (401 when `API_LOGIN_REQUIRED`). A test makes any `GatewayClient` or HTTP call fail, and the endpoint still answers.
+- **Rules as built:**
+  - `BROKER_LOGIN_REQUIRED`: Zerodha session (not deleted) in WAITING_FOR_LOGIN or DISCONNECTED, with an enabled instance or a non-zero portfolio position on it.
+  - `MARKET_DATA_STALLED`: only 09:20-15:30 IST on a trading day (shared holiday list). **Decision to confirm:** it fires when *every* active KITE subscription with consumers is older than `MARKET_DATA_STALL_SECONDS` (default 180), not when one is. Option strikes can be quiet for minutes, so a per-subscription rule would cry wolf. Field used: `last_primary_event_at`, falling back to `updated_at` if it was never set.
+  - `HELD_STRATEGY_NOT_MANAGED`: instance in ERROR, BLOCKED or PAUSED with a non-zero attributed position.
+  - `BOARD_ENGINE_DISCONNECTED_WITH_POSITIONS`: active `engine:disconnected` row in `se_alerts` and at least one OPEN/PENDING position in `se_positions`.
+  - `BROKER_HOLIDAYS_OUT_OF_DATE` (WARNING): read from the session's `last_gateway_state.warnings` written in Phase 1.
+- **Board engine:** `run_cycle` raises RED `engine:disconnected` when not connected and positions exist, and clears it on a connected cycle (or when there are no positions). `run_monitor` raises it when the last evaluation was disconnected. If the worker has no evaluation yet (`last_ms` is None) the monitor stays silent, since nothing is known.
+- **Not changed:** `sync.py` disconnect handling (as planned). No migration.
+- **Suites (Docker, `finflock-backend-test:local`):** backend 2,514 passed, 8 skipped, 2 failed. The 2 failures are the same pre-existing `tests/test_env_example_platform.py` ones (blank `FINFLOCK_BROKER_POSTGRES_HOST` and `FINFLOCK_BROKER_IMAGE` in `.env.example`). Broker child suite not re-run: nothing under `gateway/` changed. No `apply_execution` benchmark needed: the order path is untouched.
+- **Open:** the real-backend check above (needs a real Zerodha session and login). Phase 5 (banner) needs the real response from it.
 
 ### Phase 5: operator banner, frontend (O3). Branch base and target: `zerodha_frontend`
 

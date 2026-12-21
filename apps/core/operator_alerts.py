@@ -1,0 +1,123 @@
+"""Operator alerts (O3): things a person must act on, computed from the database only.
+
+No gateway call, no network: the endpoint stays cheap and works while the broker is down. Alerts are returned as
+{code, severity, title, detail, since, links}; the terminal shows them as a banner.
+"""
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.db.models import Q
+from django.utils import timezone
+
+IST = ZoneInfo("Asia/Kolkata")
+STALL_WINDOW = (time(9, 20), time(15, 30))
+LOGIN_STATUSES = ("WAITING_FOR_LOGIN", "DISCONNECTED")
+HELD_STATES = ("ERROR", "BLOCKED", "PAUSED")
+BOARD_OPEN_STATUSES = ("OPEN", "PENDING_ENTRY", "PENDING_EXIT")
+BROKER_LINK = {"label": "Broker Sessions", "path": "/broker-sessions"}
+
+
+def _alert(code, severity, title, detail, since=None, links=None):
+    return {"code": code, "severity": severity, "title": title, "detail": detail,
+            "since": since.isoformat() if since else None, "links": links or []}
+
+
+def _zerodha_sessions():
+    from apps.broker_gateway.models import BrokerGatewaySession
+    return BrokerGatewaySession.objects.filter(broker="ZERODHA", deleted_at__isnull=True)
+
+
+def _login_required():
+    from apps.portfolios.models import PortfolioPosition
+    from apps.strategies.models import StrategyInstance
+    out = []
+    for session in _zerodha_sessions().filter(status__in=LOGIN_STATUSES).only("id", "status", "updated_at"):
+        strategies = StrategyInstance.objects.filter(portfolio__gateway_session=session, enabled=True).count()
+        positions = PortfolioPosition.objects.filter(portfolio__gateway_session=session).exclude(quantity=0).count()
+        if not strategies and not positions:
+            continue
+        out.append(_alert(
+            "BROKER_LOGIN_REQUIRED", "CRITICAL", "Zerodha login required",
+            f"Log in to Zerodha. {strategies} strategies and {positions} open positions are not managed.",
+            session.updated_at, [dict(BROKER_LINK)]))
+    return out
+
+
+def _in_stall_window(now):
+    from config import nse_holidays
+    local = now.astimezone(IST)
+    if local.weekday() >= 5 or local.date() in nse_holidays.configured():
+        return False
+    return STALL_WINDOW[0] <= local.time() < STALL_WINDOW[1]
+
+
+def _market_data_stalled(now):
+    """Whole feed silent: every active KITE subscription with consumers is older than the limit. One quiet strike
+    is normal, so a single old subscription never raises this."""
+    if not _in_stall_window(now):
+        return []
+    from apps.market_streams.models import MarketDataSubscription
+    limit = int(getattr(settings, "MARKET_DATA_STALL_SECONDS", 180))
+    rows = list(MarketDataSubscription.objects.filter(
+        active_provider="KITE", state="ACTIVE", consumer_count__gt=0,
+    ).values_list("last_primary_event_at", "updated_at"))
+    if not rows:
+        return []
+    latest = max((last or updated) for last, updated in rows)
+    age = (now - latest).total_seconds()
+    if age <= limit:
+        return []
+    return [_alert(
+        "MARKET_DATA_STALLED", "CRITICAL", "Market data has stopped",
+        f"No data on any of {len(rows)} active subscriptions for {int(age // 60)} min {int(age % 60)} s "
+        f"(limit {limit} s). Strategies are not receiving bars.", latest)]
+
+
+def _held_not_managed():
+    from apps.strategies.models import StrategyAttributedPosition
+    held = StrategyAttributedPosition.objects.filter(
+        strategy_instance__state__in=HELD_STATES).exclude(quantity=0)
+    names = sorted(set(held.values_list("strategy_instance__name", flat=True)))
+    if not names:
+        return []
+    return [_alert(
+        "HELD_STRATEGY_NOT_MANAGED", "CRITICAL", "Open positions are not managed",
+        f"{len(names)} strategy instance(s) in ERROR, BLOCKED or PAUSED still hold a position: "
+        + ", ".join(names[:5]) + (" ..." if len(names) > 5 else "") + ".")]
+
+
+def _board_engine_disconnected():
+    from apps.strategy_engine.models import EngineAlert, EnginePosition
+    flag = EngineAlert.objects.filter(key="engine:disconnected", active=True).only("first_at").first()
+    if flag is None:
+        return []
+    count = EnginePosition.objects.filter(status__in=BOARD_OPEN_STATUSES).count()
+    if not count:
+        return []
+    return [_alert(
+        "BOARD_ENGINE_DISCONNECTED_WITH_POSITIONS", "CRITICAL", "Board engine has no broker connection",
+        f"The board engine holds {count} open or pending position(s) and its last run was disconnected.",
+        flag.first_at)]
+
+
+def _holidays_out_of_date():
+    out = []
+    for session in _zerodha_sessions().only("id", "last_gateway_state", "updated_at"):
+        warnings = (session.last_gateway_state or {}).get("warnings") or []
+        if any(w.get("code") == "BROKER_HOLIDAYS_OUT_OF_DATE" for w in warnings):
+            out.append(_alert(
+                "BROKER_HOLIDAYS_OUT_OF_DATE", "WARNING", "Broker holiday list is out of date",
+                "Recreate this broker session outside market hours, then log in to Zerodha again.",
+                session.updated_at, [dict(BROKER_LINK)]))
+    return out
+
+
+def compute_alerts(now=None):
+    now = now or timezone.now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=IST)
+    alerts = (_login_required() + _market_data_stalled(now) + _held_not_managed()
+              + _board_engine_disconnected() + _holidays_out_of_date())
+    order = {"CRITICAL": 0, "WARNING": 1}
+    return sorted(alerts, key=lambda a: order.get(a["severity"], 9))
