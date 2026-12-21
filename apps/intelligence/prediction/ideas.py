@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from django.utils import timezone
 
-from apps.intelligence.services.market_day import IST, PLAIN, UNDERLYING
+from apps.intelligence.services.market_day import IST, PLAIN, UNDERLYING, is_underlying
 
 from .fit import DOES_NOT_SUIT, SUITS, table
 
@@ -47,7 +47,7 @@ def _decay(running):
 def _review(running, market_type, fits):
     for instance in running:
         row = fits.get((instance.definition.key, instance.timeframe, market_type))
-        if row and row["verdict"] == DOES_NOT_SUIT and instance.instrument.symbol == UNDERLYING:
+        if row and row["verdict"] == DOES_NOT_SUIT and is_underlying(instance.instrument.symbol):
             yield dict(kind="REVIEW", strategy_key=instance.definition.key, instance_id=instance.pk,
                        title=f"Review {instance.name[:100]} before the open", why=_fit_text(row, PLAIN[market_type]),
                        risk="Past replays do not decide this week. Pausing also means missing a good trade.",

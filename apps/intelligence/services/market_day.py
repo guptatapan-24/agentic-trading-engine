@@ -14,6 +14,14 @@ logger = logging.getLogger(__name__)
 METHOD_VERSION = "1"
 IST = ZoneInfo("Asia/Kolkata")
 UNDERLYING = "NIFTY"
+# The strategies trade the index as "NIFTY50" (strategy_engine.broker_adapter); our market history and replays call it "NIFTY".
+# Same mapping as apps.scorecard.benchmark.UNDERLYING_BY_SYMBOL.
+SAME_INDEX = frozenset({"NIFTY", "NIFTY50", "NIFTY 50"})
+
+
+def is_underlying(symbol):
+    """True when an instrument symbol is the index our market history and replays describe."""
+    return str(symbol or "").strip().upper() in SAME_INDEX
 UPTREND, DOWNTREND, RANGE, QUIET_RANGE, HIGH_VOLATILITY, UNCLEAR = (
     "UPTREND", "DOWNTREND", "RANGE", "QUIET_RANGE", "HIGH_VOLATILITY", "UNCLEAR")
 PLAIN = {UPTREND: "Uptrend", DOWNTREND: "Downtrend", RANGE: "Range", QUIET_RANGE: "Quiet range",

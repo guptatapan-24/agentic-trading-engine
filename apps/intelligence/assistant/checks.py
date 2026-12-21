@@ -20,6 +20,14 @@ PROMISE = re.compile(
     r"(?:rise|fall|go up|go down|drop|rally|crash|make|earn|lose|gain|profit|return|win|beat))\b", re.IGNORECASE)
 LINK = re.compile(r"(?<![\w/])/(?:[a-z0-9-]+)(?:/[a-z0-9-]+)*(?:\?[\w=&.%-]*)?", re.IGNORECASE)
 MAX_BLOCK_WORDS = 90
+NOW_ORDER = re.compile(r"\b(?:clos(?:e|es|ing)|exit(?:s|ing)?|sell(?:s|ing)?|buy(?:s|ing)?|squar(?:e|ing) off|book(?:s|ing)?|roll(?:s|ing)?|"
+                       r"adjust(?:s|ing)?|hedg(?:e|es|ing))\b[^.]{0,40}\b(?:now|today|immediately|right away|"
+                       r"this trade|the open trade|before expiry|tomorrow)\b", re.IGNORECASE)
+
+
+def sanitize_title(value):
+    text = " ".join(str(value or "").split())[:60]
+    return text if text and not LINK.search(text) and not grounding.has_internal_key(text) else ""
 
 
 def readable(value):
@@ -124,7 +132,14 @@ def check(parsed, found, page_links, *, drop_bad_blocks=False):
         text = (block.get("text") or "").strip()
         for p in sentence_problems(text, allowed_for(found, cited) if cited else every):
             problems.append(f"blocks[{i}]: {p}")
-        blocks.append({"text": text, "sources": cited})
+        blocks.append({"title": sanitize_title(block.get("title")), "text": text, "sources": cited})
+    suggestions = []
+    for item in parsed.get("suggestions") or []:
+        text = (item.get("text") or "").strip() if isinstance(item, dict) else ""
+        cited = [s for s in (item.get("sources") or []) if s in found] if isinstance(item, dict) else []
+        # An idea to test, never an order on a live trade: a failing suggestion is dropped, it does not sink the answer.
+        if text and not NOW_ORDER.search(text) and not sentence_problems(text, allowed_for(found, cited) if cited else every, max_words=60):
+            suggestions.append({"text": text, "sources": cited})
     followups = [f.strip() for f in parsed.get("followups") or [] if isinstance(f, str) and f.strip()
                  and not grounding.bad_numbers(f, every) and not ADVICE.search(f) and len(f) <= 120][:3]
     target = parsed.get("open") or None
@@ -138,5 +153,5 @@ def check(parsed, found, page_links, *, drop_bad_blocks=False):
             problems.append("missing: names a number or an internal key")
     if problems:
         return None, problems
-    return {"answer": head, "blocks": blocks, "followups": followups, "missing": missing,
+    return {"answer": head, "blocks": blocks, "suggestions": suggestions[:3], "followups": followups, "missing": missing,
             "open": {"link": target["link"], "label": str(target.get("label") or "Open")[:40]} if target else None}, []
