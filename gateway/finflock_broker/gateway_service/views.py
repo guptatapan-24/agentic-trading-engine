@@ -7,6 +7,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from .diagnostics import collect_gateway_diagnostics, readiness_state
 from .models import GatewayCommand, GatewayEvent, GatewayOrderReference, GatewaySession
+from broker.finflock.market_calendar import configured_holidays
 from .modes import normalize_trading_mode
 from .kite_token import credential_status, store_credential
 from .services import CommandRetryNotAllowed, IdempotencyConflict, enqueue
@@ -80,7 +81,8 @@ def health(request):
         "mode_matches_session":mode_matches,
         "last_callback":session.last_callback_at if session else None,
         "worker":session.connection_owner if session else "",
-        "connection_generation":str(session.connection_generation) if session else ""})
+        "connection_generation":str(session.connection_generation) if session else "",
+        "holidays":sorted(d.isoformat() for d in configured_holidays())})
 @protected
 def diagnostics(request):
     invalid=_method(request,"GET")

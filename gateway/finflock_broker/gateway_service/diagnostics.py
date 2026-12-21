@@ -7,6 +7,8 @@ import socket
 from django.conf import settings
 from django.db import DatabaseError
 
+from broker.finflock.market_calendar import configured_holidays
+
 from .models import GatewayEvent, GatewayHealthSnapshot, GatewaySession
 
 REQUIRED_INTERNAL_PORTS = (8001, 8080)
@@ -82,6 +84,7 @@ def collect_gateway_diagnostics():
         "kite_login": {"present": login.get("present", False), "valid": login.get("valid", False),
                        "expires_at": login.get("expires_at")},
         "mode": settings.FINFLOCK_MODE,
+        "holidays": sorted(d.isoformat() for d in configured_holidays()),
         "latest_broker_error": _latest_broker_error() if database_available else None,
     }
 

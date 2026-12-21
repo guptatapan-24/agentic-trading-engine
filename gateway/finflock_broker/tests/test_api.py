@@ -155,3 +155,10 @@ def test_finflock_reset_refused_with_open_orders(client, make_executor, market):
 def test_paper_only_endpoints_in_live_mode(client, settings):
     settings.FINFLOCK_MODE = "live"
     assert client.get("/api/v1/finflock/account/", **AUTH).json()["error"]["code"] == "PAPER_ONLY"
+
+
+def test_health_and_diagnostics_report_the_holiday_list(client, monkeypatch):
+    monkeypatch.setenv("NSE_TRADING_HOLIDAYS", "2026-12-25,2027-01-26")
+    for path in ("health/", "diagnostics/"):
+        data = client.get(f"/api/v1/{path}", **AUTH).json()["data"]
+        assert data["holidays"] == ["2026-12-25", "2027-01-26"]

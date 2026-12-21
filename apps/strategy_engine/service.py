@@ -42,10 +42,20 @@ def build_engine(gateway=None, scores=None, events=None, store=None):
     from .store import DjangoStore
 
     store = store or DjangoStore()
-    return Engine(store, gateway or TerminalGateway(store), scores or InProcessScores(), events or TerminalEventCalendar(),
-                  desk_settings_path=getattr(settings, "STRATEGY_ENGINE_DESK_SETTINGS", "") or None,
-                  profiles=_profiles(),
-                  exit_gate=ExistingExitGate(nse_calendar, delayed_max_age=getattr(settings, "OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS", None)))
+    built = Engine(store, gateway or TerminalGateway(store), scores or InProcessScores(), events or TerminalEventCalendar(),
+                   desk_settings_path=getattr(settings, "STRATEGY_ENGINE_DESK_SETTINGS", "") or None,
+                   profiles=_profiles(),
+                   exit_gate=ExistingExitGate(nse_calendar, delayed_max_age=getattr(settings, "OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS", None)))
+    _apply_terminal_holidays(built.registry)
+    return built
+
+
+def _apply_terminal_holidays(registry):
+    """O6: the board engine uses the terminal's one NSE holiday list (config.nse_holidays), not a copy in registry.json."""
+    from config import nse_holidays
+    registry["market"]["known_exchange_holidays"] = {
+        "value": [d.isoformat() for d in sorted(nse_holidays.configured())],
+        "status": "TERMINAL_SETTING", "source": "NSE_TRADING_HOLIDAYS"}
 
 
 def engine():
