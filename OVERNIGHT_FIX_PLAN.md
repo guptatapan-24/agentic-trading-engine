@@ -378,10 +378,13 @@ Run these against the deployed system through the owner's session, or through a 
 - [ ] **O12, urgent:** inside every running Zerodha broker child, `printenv NSE_TRADING_HOLIDAYS`. Every child must include `2026-12-25`. Any child without it: the owner recreates it outside market hours **before 25 Dec** and logs in again. Write the result per session.
 - [ ] O1: list enabled option instances with a daily timeframe, and count their ledger rows with ENTRY_WINDOW_CLOSED in the last 30 days.
 - [ ] O2: count option evaluation jobs in WAITING_FOR_INPUT (`input_kind=OPTION_QUOTES`) whose bar is from an earlier session than today. Count entries in the last 30 days whose strategy run came from a bar of the previous session.
-- [ ] O3: name the field that gives "latest data time" per KITE subscription (latest bar `window_end`, or the market-state update time), with file:line evidence.
-- [ ] O4: count `nse_trading_calendar` rows with `session_close = 15:40`, split by source (synced vs manual). Name the source field. List every 15:40 line in `docs/`.
-- [ ] O5: shared with the M1 Phase 0 check in `BROKER_AND_OMS_REVIEW.md`. During market hours, read Kite's REST quote for an ATM and a far OTM NIFTY strike, and write `timestamp`, `last_trade_time` and the current time. Write which field `Quote.exchange_time` is built from. List every reader of `market_data_type` (file:line).
-- [ ] O8/O9: count instances in ERROR or BLOCKED with a non-zero attributed position. Check in code whether re-activation keeps `state_data`, and write the answer with file:line evidence.
+- [x] O3: name the field that gives "latest data time" per KITE subscription (latest bar `window_end`, or the market-state update time), with file:line evidence.
+- [ ] O4: count `nse_trading_calendar` rows with `session_close = 15:40`, split by source (synced vs manual). Waiting for the owner to run the SQL.
+- [x] O4: name the source field (`NseTradingDay.source`) and list every 15:40 line in the code and `docs/` (see results).
+- [ ] O5: shared with the M1 Phase 0 check in `BROKER_AND_OMS_REVIEW.md`. During market hours, read Kite's REST quote for an ATM and a far OTM NIFTY strike, and write `timestamp`, `last_trade_time` and the current time. Waiting for the owner (market hours, Kite client).
+- [x] O5: write which field `Quote.exchange_time` is built from (`timestamp`), and list every reader of `market_data_type` (file:line) (see results).
+- [ ] O8/O9: count instances in ERROR or BLOCKED with a non-zero attributed position. Waiting for the owner to run the SQL.
+- [x] O8/O9: check in code whether re-activation keeps `state_data` (it does; `framework.py:451-476`).
 - [ ] O10: count orders in BROKER_BLOCKED and automatic rebalance runs still EXECUTING from an earlier day.
 - [ ] O11: row count of each child's event table, and rows added in the last 24 hours.
 - [ ] Replay baseline for O2 and O7: save trade count, rejections by reason, net P&L and max drawdown for the last 30 days. Reuse `docs/audit/phase2_replay_baseline.sql` where it fits.
@@ -417,7 +420,7 @@ Nothing in this phase could be run against the deployed system from here: the ba
 - **Table names for the SQL** (resolved from the models): `strategies_strategyinstance`, `..._strategyrun`, `..._strategysignal` (run FK is `run_id`), `..._strategyattributedposition`, `market_streams_strategyevaluationjob`, `..._marketdatasubscription`, `oms_order`, `allocation_rebalancerun` (the model is in `apps/allocation`, not `rebalancing`), `broker_gateway_brokergatewaysession`, `se_positions`, `nse_trading_calendar`. The ENTRY_WINDOW_CLOSED status is stored in `StrategyRun.context_snapshot -> bar -> option_context -> status` (`apps/strategies/reporting.py:305,327`), not in a column.
 - **Plan correction for O10:** the rebalance model is `apps/allocation/models.py:143` (`RebalanceRun`); `apps/rebalancing/services.py:891` is still where `CANCELLABLE_ORDER_STATUSES` lives.
 
-**Not done:** none of the Phase 0 boxes is ticked. The phase stays open until the owner's output is pasted above. Because Phase 1 (O6 and the 2027 dates) does not depend on those counts except O12, it can start in parallel once O12 is answered.
+**Not done:** the code-evidence boxes (O3, O4 field and lines, O5 field and readers, O8/O9 `state_data`) are ticked. The boxes that need real counts (O12, O1, O2, O4 counts, O5 live quote, O8/O9 count, O10, O11, replay baseline) stay unticked. The phase stays open until the owner's output is pasted above. Because Phase 1 (O6 and the 2027 dates) does not depend on those counts except O12, it can start in parallel once O12 is answered.
 
 ### Phase 1: holidays (O6, O12). Deadline: merged by Thu 24 Dec 2026
 
