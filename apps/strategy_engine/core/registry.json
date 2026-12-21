@@ -630,12 +630,9 @@
    "source": "Strategy-to-Index Mapping s2.8: close moved to 15:40 from 3 Aug 2026"
   },
   "known_exchange_holidays": {
-   "value": [
-    "2026-11-10",
-    "2026-11-24"
-   ],
-   "status": "EXISTING_CONFIG",
-   "source": "Holidays confirmed in this project (10 Nov user-confirmed; 24 Nov in the mapping doc). Extend from the NSE circular; IBKR tradingHours overrides for the days it covers"
+   "value": [],
+   "status": "TERMINAL_SETTING",
+   "source": "NSE_TRADING_HOLIDAYS (the terminal fills this list when the engine is built; IBKR tradingHours overrides for the days it covers)"
   },
   "daily_history": {
    "value": "2 Y",
