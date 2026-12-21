@@ -82,6 +82,7 @@ def health(request):
         "last_callback":session.last_callback_at if session else None,
         "worker":session.connection_owner if session else "",
         "connection_generation":str(session.connection_generation) if session else "",
+        "kite_simulator":bool(getattr(settings,"FINFLOCK_KITE_SIMULATOR",False)),
         "holidays":sorted(d.isoformat() for d in configured_holidays())})
 @protected
 def diagnostics(request):
