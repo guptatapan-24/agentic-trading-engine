@@ -780,3 +780,18 @@ Tests: `tests/intelligence/test_answer_quality.py` (10). All intelligence tests 
 Live check with REM AI on a local copy of the same situation: the "test" question now names the right strategy, explains both
 warnings in plain words and lists the legs correctly. REM AI answered HTTP 429 (rate limit for the key) after about 20 test
 questions in a few minutes; the client retries three times. The limit of the key is unknown: ask the REM AI team.
+
+## Session 25 (21 Dec 2026): Assistant explains a trade in numbers; today's range on Insights
+
+Branch `shree-20261221-assistant-trade-explainer` (backend and frontend). Scope: the Assistant and the Insights page only.
+- New lookup `trade_breakdown` (`assistant/breakdown.py`): per leg entry, now/exit price and result; total, charges, result
+  after charges; credit, most it can make and lose, break-evens, shape (iron butterfly / iron condor, worked out from the legs),
+  where the index is against the strikes and an expiry table. All numbers in Python (R3).
+- Answers have titled sections (up to 4) and up to 3 "Consider..." suggestions to test on paper or in a backtest. A suggestion
+  that reads as an order to act now ("close this trade today") is dropped by the checks. Prompt version 5.
+- New chat card "breakdown" (legs table, totals, expiry table).
+- NIFTY / NIFTY50 / NIFTY 50 are treated as the same index (`market_day.is_underlying`), in forecasts, ideas and the morning outlook.
+- Insights: "Today and the week ahead" card with today's NIFTY close range from similar past days (`morning._today`).
+Tests: `tests/intelligence/test_trade_breakdown.py`. All intelligence tests pass (621); frontend features 50.
+Live check with REM AI on a local copy of the iron butterfly: the answer gives the leg results, -3.52 after charges, the index
+below 25,700, -559 if it stays there, and two suggestions to test.

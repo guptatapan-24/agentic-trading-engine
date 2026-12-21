@@ -17,7 +17,7 @@ from apps.intelligence.assistant import facts
 from apps.intelligence.services import grounding
 from apps.intelligence.services.evidence import sanitize_text
 from apps.intelligence.services.explain import signed_money
-from apps.intelligence.services.market_day import IST, UNDERLYING
+from apps.intelligence.services.market_day import IST, UNDERLYING, is_underlying
 
 logger = logging.getLogger(__name__)
 READY_AT, REFRESH_AT, LATEST_AT = time(8, 30), time(9, 5), time(15, 30)
@@ -73,7 +73,7 @@ def outlook(now=None):
     latest = MarketDay.objects.filter(underlying=UNDERLYING).order_by("-day").first()
     out = []
     for instance in rows:
-        cell = cells.get((instance.definition.key, instance.timeframe, latest.market_type)) if latest and instance.instrument.symbol == UNDERLYING else None
+        cell = cells.get((instance.definition.key, instance.timeframe, latest.market_type)) if latest and is_underlying(instance.instrument.symbol) else None
         row = {"id": instance.pk, "name": sanitize_text(instance.name, 80), "type": instance.definition.name, "on": instance.enabled,
                "mode": instance.execution_mode.lower(), "link": f"/strategies/{instance.pk}", "fit": cell["verdict"] if cell else None,
                "fit_text": FIT_WORDS[cell["verdict"]] if cell else "Not tested in this kind of market",
@@ -200,6 +200,23 @@ def _week(now, history=None):
     return {"range": market, "events": events, "text": text}
 
 
+def _today(history=None):
+    """Where NIFTY may close at the end of the next session: the same method as the week ahead, over one session."""
+    from apps.intelligence.prediction import forecasts
+
+    found = forecasts.for_market(horizon=1, history=history)
+    if found["status"] == "RANGE":
+        higher = round(found["chance_positive"] * 100)
+        lean = ("more often higher" if higher >= 55 else "more often lower" if higher <= 45 else "about as often higher as lower")
+        text = (f"Today: in about 8 of 10 similar past days, {UNDERLYING} closed between {_level(found['low'])} and "
+                f"{_level(found['high'])}, around {_level(found['middle'])} in the middle. Such days closed {lean} "
+                f"({higher} of 100 higher). A range from past moves, not a prediction.")
+    else:
+        text = "There is not enough market history for today's range yet."
+    found = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in found.items()}
+    return {"range": found, "text": text}
+
+
 def _headline(market, strategies, open_trades):
     on = [s for s in strategies if s["on"]]
     bad, good = (sum(s["fit"] == verdict for s in on) for verdict in ("DOES_NOT_SUIT", "SUITS"))
@@ -220,10 +237,14 @@ def build(now=None):
 
     now = now or timezone.now()
     day = facts.today(now)
+    from apps.intelligence.prediction import forecasts
+
     market, strategies = facts.market(now)["data"], outlook(now)
-    week, yesterday = _week(now), _yesterday(day)
+    history = forecasts.History()
+    week, today, yesterday = _week(now, history), _today(history), _yesterday(day)
     opened = facts.positions(now)["data"]["count"]
-    return {"day": day.isoformat(), "market": market, "strategies": strategies, "week": week, "yesterday": yesterday, "open_trades": opened,
+    return {"day": day.isoformat(), "market": market, "strategies": strategies, "week": week, "today": today, "yesterday": yesterday,
+            "open_trades": opened,
             "ideas": [{**idea_payload(i), "day": i.day.isoformat()} for i in StrategyIdea.objects.filter(day=day).order_by("pk")],
             "text": {"headline": _headline(market, strategies, opened), "market": _market_text(market), "week": week["text"], "yesterday": yesterday["text"]}}
 

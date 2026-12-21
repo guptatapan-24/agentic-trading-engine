@@ -105,6 +105,28 @@ def _trade(args, now):
                  link=f"/intelligence/episodes/{int(args.get('trade'))}/report", as_of=now)]
 
 
+def _breakdown(args, now):
+    """One trade in numbers, or every open trade of a strategy (its newest finished trade when none is open)."""
+    from apps.intelligence.models import TradeEpisode
+
+    from . import breakdown
+
+    rows = TradeEpisode.objects.prefetch_related("legs")
+    try:
+        trade = int(args.get("trade")) if args.get("trade") not in (None, "") else None
+    except (TypeError, ValueError):
+        trade = None
+    if trade:
+        picked = list(rows.filter(pk=trade)[:1])
+    else:
+        instance = _instance(args.get("strategy"))
+        if instance is None:
+            return []
+        picked = list(rows.filter(instance_id=instance.pk, status="OPEN").order_by("-opened_at")[:3]) or \
+            list(rows.filter(instance_id=instance.pk).exclude(status="OPEN").order_by("-closed_at")[:1])
+    return [breakdown.of_episode(episode, now) for episode in picked]
+
+
 def _orders(args, now):
     return [facts.orders(_day(args.get("day"), now), now)]
 
@@ -169,9 +191,11 @@ def _fit(args, now):
     today_type = market.get("type_code")
     sure = [r for r in rows if r["verdict"] != "not sure"]
     return [fact("Which strategy suits which market", {
-        "market_now": market.get("type"), "cells": len(rows), "clear_verdicts": len(sure), "clear": sure[:20],
+        "market_now": market.get("type"), "groups_with_replays": len(rows), "groups_with_a_clear_answer": len(sure), "clear": sure[:20],
         "for_market_now": [r for r in rows if r["market"] == PLAIN.get(today_type, today_type)][:12],
-        "note": "Based on replays of the past. 'not sure' means the evidence is not strong enough yet."},
+        "note": ("Based on replays of the past, grouped by strategy type, timeframe and kind of market. A group needs at least 15 "
+                 "replayed trades over 8 different weeks and a result that is not luck before it says suits or does not suit; "
+                 "'not sure' means the evidence is not strong enough yet. Say it in these plain words, never 'cells'.")},
         source="Nightly replays", link="/intelligence/insights", as_of=now)]
 
 
@@ -251,6 +275,11 @@ TOOLS = {t.name: t for t in (
     Tool("trades", "Searching finished trades", "Finished trades: totals over all that match and the newest ones",
          {"strategy": "strategy id", "strategy_type": "strategy type key", "mode": "paper or live", "result": "win or loss",
           "from": "closed on or after, YYYY-MM-DD", "to": "closed on or before, YYYY-MM-DD", "limit": "1-20"}, card="trades"),
+    Tool("trade_breakdown", "Working out the trade in numbers",
+         "A trade worked out in full: each leg bought or sold, entry price, price now or exit price, result per leg, charges, "
+         "result after charges, credit, most it can make and lose, break-evens, where the index is against the strikes, and "
+         "the result at expiry at several index levels. Use it for why a trade or strategy made or lost money and what to expect.",
+         {"trade": "trade number (optional)", "strategy": "strategy id: its open trades, or its newest finished one"}, card="breakdown"),
     Tool("trade", "Reading the trade", "One trade in full: legs, story, review, lessons", {"trade": "trade number"}, deep=True, card="trade"),
     Tool("orders", "Checking orders", "Orders of one day by status, with reasons for refusals", {"day": "YYYY-MM-DD, today or yesterday"},
          card="orders"),
@@ -283,7 +312,7 @@ TOOLS = {t.name: t for t in (
 RUNNERS = {
     "broker": lambda a, now: [facts.broker(now)], "system": lambda a, now: [facts.system(now)],
     "data_status": lambda a, now: [facts.data_status(now)], "strategies": _strategies, "positions": _positions, "trades": _trades,
-    "trade": _trade, "orders": _orders, "why_no_trade": _why_no_trade, "market": _market, "market_range": _market_range,
+    "trade": _trade, "trade_breakdown": _breakdown, "orders": _orders, "why_no_trade": _why_no_trade, "market": _market, "market_range": _market_range,
     "forecast": _forecast, "strategy_fit": _fit, "ideas": _ideas, "performance": _performance, "backtests": _backtests,
     "backtest": _backtest, "prepare_backtest": _prepare_backtest, "events": _events, "events_ahead": _events_ahead, "learning": _learning,
     "changes": lambda a, now: [facts.changes(now)],
