@@ -619,15 +619,10 @@
    "status": "EXISTING_CONFIG",
    "source": "session_open 09:15"
   },
-  "session_close_before_2026_08_03": {
+  "session_close": {
    "value": "15:30",
    "status": "EXISTING_CONFIG",
-   "source": "Strategy-to-Index Mapping s2.8: close 15:30 before 3 Aug 2026"
-  },
-  "session_close_from_2026_08_03": {
-   "value": "15:40",
-   "status": "EXISTING_CONFIG",
-   "source": "Strategy-to-Index Mapping s2.8: close moved to 15:40 from 3 Aug 2026"
+   "source": "NSE closes at 15:30 IST (owner decision 21 Dec 2026; replaces the 15:40-from-3-Aug rule)"
   },
   "known_exchange_holidays": {
    "value": [],

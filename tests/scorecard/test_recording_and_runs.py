@@ -175,7 +175,7 @@ def test_engine_strategy_uses_engine_positions(db):
 
 def test_calendar_expected_bars_and_sync(db, monkeypatch, settings):
     cal = Calendar(rows=[])
-    assert cal.expected_bars(date(2026, 7, 31)) == 76 and cal.expected_bars(date(2026, 8, 3)) == 78
+    assert cal.expected_bars(date(2026, 7, 31)) == 76 and cal.expected_bars(date(2026, 8, 3)) == 76
     assert not cal.is_trading_day(date(2026, 11, 24))
     from apps.scorecard import calendar_service as C
     monkeypatch.setattr(C, "_feed_holidays", lambda: {date(2026, 12, 25): "Christmas"})

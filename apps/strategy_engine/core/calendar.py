@@ -22,7 +22,6 @@ from zoneinfo import ZoneInfo
 
 # 8a SESSION CALENDAR (date-aware close, holidays, expiry from the chain - never a hard-coded weekday)
 IST = ZoneInfo("Asia/Kolkata")
-CLOSE_CHANGE_DATE = date(2026, 8, 3)
 
 
 def now_ist() -> datetime:
@@ -46,8 +45,8 @@ def _hhmm(s: str) -> time:
 
 
 def session_close_for(d: date) -> time:
-    """NSE close: 15:30 before 3 Aug 2026, 15:40 from then (mapping doc s2.8)."""
-    return time(15, 40) if d >= CLOSE_CHANGE_DATE else time(15, 30)
+    """NSE closes at 15:30 IST on every date (owner decision 21 Dec 2026; the 15:40 rule was wrong)."""
+    return time(15, 30)
 
 
 class SessionCalendar:
