@@ -78,6 +78,7 @@ export interface InsightContent {
   market: MarketPicture
   strategies: StrategyOutlook[]
   week: {range: MarketRange; events: {at: string; event: string; region: string}[]}
+  today?: {range: MarketRange; text: string}
   open_trades: number
   ideas: Idea[]
   attention: Warning[]

@@ -212,8 +212,44 @@ function Changes({card}: {card: Card}) {
   return <Rows>{lines.map(([label, value]) => <li key={label}><span className="as-muted">{label}</span><span>{value}</span></li>)}</Rows>
 }
 
+const plainMoney = (value: unknown, currency = 'INR') => typeof value === 'number' ? money(value, currency) : <span>{String(value ?? '—')}</span>
+const level = (value: number) => value.toLocaleString('en-IN', {maximumFractionDigits: 2})
+
+/** One trade worked out in code: legs, totals, the shape of the structure and what it is worth at expiry. */
+function Breakdown({card}: {card: Card}) {
+  const d = card.data
+  const cur = d.currency ?? 'INR'
+  const shape = d.structure
+  return <>
+    <table className="as-table">
+      <thead><tr><th>Leg</th><th>Action</th><th>Entry</th><th>{d.status === 'open' ? 'Now' : 'Exit'}</th><th>Result</th></tr></thead>
+      <tbody>{(d.legs ?? []).map((l: any, i: number) => <tr key={i}><td>{l.leg}</td><td>{l.action}</td><td>{l.entry_price}</td>
+        <td>{(d.status === 'open' ? l.price_now : l.exit_price) ?? '—'}</td><td>{money(l.result, cur)}</td></tr>)}</tbody>
+    </table>
+    <div className="as-stats">
+      <span><small>Trade</small>{d.legs_total === null || d.legs_total === undefined ? <b>—</b> : money(d.legs_total, cur)}</span>
+      <span><small>Charges</small><b>{signedMoney(-(d.charges ?? 0), cur)}</b></span>
+      <span><small>After charges</small>{d.result_after_charges === null || d.result_after_charges === undefined ? <b>—</b> : money(d.result_after_charges, cur)}</span>
+    </div>
+    {shape && <ul className="as-rows">
+      {shape.credit_received && <li><span className="as-muted">Credit taken in</span><span>{money(shape.credit_received, cur)}</span></li>}
+      {shape.debit_paid && <li><span className="as-muted">Paid to open</span><span>{money(-shape.debit_paid, cur)}</span></li>}
+      <li><span className="as-muted">Most it can make</span><span>{plainMoney(shape.most_it_can_make, cur)}</span></li>
+      <li><span className="as-muted">Most it can lose</span><span>{typeof shape.most_it_can_lose === 'number' ? money(-shape.most_it_can_lose, cur) : shape.most_it_can_lose}</span></li>
+      {shape.break_even_levels?.length > 0 && <li><span className="as-muted">Break-even</span><span>{shape.break_even_levels.map(level).join(' and ')}</span></li>}
+      {d.index_now && <li><span className="as-muted">Index now</span><span>{level(d.index_now)}{d.index_zone ? `, ${d.index_zone}` : ''}</span></li>}
+    </ul>}
+    {d.expiry_table?.length > 0 && <table className="as-table">
+      <thead><tr><th>Index at expiry</th><th>Result before charges</th></tr></thead>
+      <tbody>{d.expiry_table.map((r: any) => <tr key={r.index_at_expiry} className={r.is_index_now ? 'as-now' : ''}>
+        <td>{level(r.index_at_expiry)}{r.is_index_now ? ' (now)' : ''}</td><td>{money(r.result_before_charges, cur)}</td></tr>)}</tbody>
+    </table>}
+    {d.status === 'open' && <p className="as-muted">{d.prices_as_of ? `Prices ${d.prices === 'fresh' ? 'live' : 'not live'}, as of ${when(d.prices_as_of)}` : 'No prices yet'}</p>}
+  </>
+}
+
 const BODIES: Record<string, (props: {card: Card}) => ReactNode> = {
-  status: Status, strategies: Strategies, positions: Positions, trades: Trades, trade: Trade, orders: Orders, path: Path, market: Market,
+  breakdown: Breakdown, status: Status, strategies: Strategies, positions: Positions, trades: Trades, trade: Trade, orders: Orders, path: Path, market: Market,
   range: Range, fit: Fit, ideas: Ideas, performance: Performance, backtests: Backtests, backtest: Backtest, prepare: Prepare, events: Events, learning: Learning, changes: Changes,
 }
 

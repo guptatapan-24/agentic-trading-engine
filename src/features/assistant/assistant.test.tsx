@@ -228,3 +228,30 @@ test('a second click while an answer is coming does not ask again', async () => 
   expect(asked).toHaveLength(1)
   expect(useAssistant.getState().messages.filter((m) => m.role === 'user')).toHaveLength(1)
 })
+
+test('a trade in numbers: legs, totals, expiry table, titled sections and suggestions to test', async () => {
+  const user = userEvent.setup()
+  const card = {id: 'F1', kind: 'breakdown', lookup: 'trade_breakdown', title: 'test: the trade in numbers', as_of: '2026-12-21T10:31:00Z',
+    source: 'Trade record and live monitor', link: '/intelligence/episodes/41/report', data: {
+      status: 'open', currency: 'INR', prices: 'stale', prices_as_of: '2026-12-21T10:31:00Z', index_now: 25562, index_zone: 'below the lowest strike (25700)',
+      legs: [{leg: '25700 put', action: 'Bought', entry_price: 119, price_now: 161.85, result: 2785.25},
+             {leg: '25800 call', action: 'Sold', entry_price: 212.2, price_now: 15.5, result: 12785.5}],
+      legs_total: 78, charges: 81.52, result_after_charges: -3.52,
+      structure: {credit_received: 5941, most_it_can_make: 5941, most_it_can_lose: 559, break_even_levels: [25708.6, 25891.4], strikes: [25700, 25800, 25900]},
+      expiry_table: [{index_at_expiry: 25562, result_before_charges: -559, is_index_now: true}, {index_at_expiry: 25800, result_before_charges: 5941, is_index_now: false}]}}
+  show([[{type: 'cards', cards: [card]}, answer({answer: 'It is about break-even after charges, and NIFTY sits in its worst zone.',
+    blocks: [{title: 'Why it is not making money', text: 'NIFTY at 25,562 is below the 25,700 bought put.', sources: ['F1']}],
+    suggestions: [{text: 'Consider testing wider wings in a backtest.', sources: ['F1']}]}), {type: 'done'}]])
+  await user.click(await screen.findByRole('button', {name: 'Open the Assistant'}))
+  await user.type(await screen.findByRole('textbox', {name: 'Your question'}), 'Why is test not making money?{Enter}')
+  const region = await screen.findByRole('region', {name: 'test: the trade in numbers'})
+  expect(within(region).getByText('25700 put')).toBeInTheDocument()
+  expect(within(region).getByText('+₹2,785.25')).toBeInTheDocument()
+  expect(within(region).getByText('-₹3.52')).toBeInTheDocument()
+  expect(within(region).getByText('25,708.6 and 25,891.4')).toBeInTheDocument()
+  expect(within(region).getByText('25,562 (now)')).toBeInTheDocument()
+  expect(within(region).getByText(/Prices not live/)).toBeInTheDocument()
+  expect(screen.getByRole('heading', {name: 'Why it is not making money'})).toBeInTheDocument()
+  const ideas = screen.getByRole('region', {name: 'Worth considering'})
+  expect(within(ideas).getByText('Consider testing wider wings in a backtest.')).toBeInTheDocument()
+})

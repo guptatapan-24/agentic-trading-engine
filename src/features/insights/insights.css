@@ -83,3 +83,5 @@
   .ins-bar p { flex-basis: calc(100% - 5rem); }
 }
 .ins-rules { margin: 0 0 4px; padding-left: 18px; color: var(--text-soft); font-size: 13px; line-height: 1.55; }
+/* Sub-heading inside a card (Today / Next 5 trading days) */
+.ins-sub { margin: .4rem 0 0; color: var(--text-muted); font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
