@@ -68,6 +68,10 @@ BROKER_ADAPTER = os.getenv("BROKER_ADAPTER", "finflock").strip()
 if BROKER_ADAPTER not in {"finflock", "mock"}:
     raise ImproperlyConfigured("BROKER_ADAPTER must be exactly finflock or mock")
 FINFLOCK_CACHE_DIR = Path(os.getenv("FINFLOCK_CACHE_DIR", "/data/kite"))
+# Synthetic Kite market (broker/finflock/simulator.py) for testing without Zerodha. PAPER only.
+FINFLOCK_KITE_SIMULATOR = os.getenv("FINFLOCK_KITE_SIMULATOR", "false").strip().lower() in {"1", "true", "yes", "on"}
+if FINFLOCK_KITE_SIMULATOR and FINFLOCK_MODE != "paper":
+    raise ImproperlyConfigured("FINFLOCK_KITE_SIMULATOR is allowed only with FINFLOCK_MODE=paper")
 FINFLOCK_RISK_FREE_RATE = float(os.getenv("FINFLOCK_RISK_FREE_RATE", "0.065"))
 # How long POST session/kite-token/ waits for the worker to reconnect before answering.
 FINFLOCK_TOKEN_CONNECT_WAIT_SECONDS = max(0.0, float(os.getenv("FINFLOCK_TOKEN_CONNECT_WAIT_SECONDS", "5")))
