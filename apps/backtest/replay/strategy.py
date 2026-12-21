@@ -144,7 +144,7 @@ class ReplayStrategy:
     def _entry(self, at: datetime):
         parameters = self.parameters
         event_date = at.date()
-        if not _entry_window_open(parameters, at):
+        if not _entry_window_open(parameters, at, intraday=self.intraday):
             return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
         if _entry_cutoff_passed(parameters, at, intraday=self.intraday):
             return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
