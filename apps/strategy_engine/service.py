@@ -72,6 +72,26 @@ def reset_engine():
         _ENGINE = None
 
 
+DISCONNECTED_KEY = "engine:disconnected"
+
+
+def _held_positions(e):
+    return e.store.positions(statuses=("OPEN", "PENDING_ENTRY", "PENDING_EXIT"))
+
+
+def _flag_disconnect(e, connected):
+    """O3: while the broker is not connected the engine cannot exit or reconcile. Say so (RED) if it holds anything."""
+    if connected:
+        e.store.clear_alert(DISCONNECTED_KEY)
+        return
+    held = _held_positions(e)
+    if held:
+        e.store.raise_alert(DISCONNECTED_KEY, "RED",
+                            f"Broker not connected: {len(held)} open or pending position(s) are not being managed")
+    else:
+        e.store.clear_alert(DISCONNECTED_KEY)
+
+
 def _ctx(e, run, ms, bar=False):
     from .core.calendar import now_ist
     from .core.strategies import EvalContext
@@ -92,6 +112,7 @@ def run_cycle(trigger="scheduled") -> dict:
         run = e.evaluate(trigger)
         ms = e.last_ms
         rec, man, ent = [], [], []
+        _flag_disconnect(e, ms.connected)
         if ms.connected:
             # The existing exit gate decides credit exits once per scheduled 5-minute bar, as in the live engine.
             ctx = _ctx(e, run, ms, bar=(trigger == "scheduled"))
@@ -111,6 +132,8 @@ def run_monitor() -> dict:
                 not e.store.orders(statuses=("SUBMITTED", "PARTIAL", "UNCERTAIN", "CANCEL_REQUESTED"), limit=1):
             e.store.set_setting("scheduler_last_monitor", now_ist().isoformat(timespec="seconds"))
             return {"idle": True}
+        if e.last_ms is not None and not e.last_ms.connected:
+            _flag_disconnect(e, False)
         if e.last_ms is None or not e.last_ms.connected:
             return {"skipped": "No connected evaluation in this worker yet"}
         cfg = e.config()

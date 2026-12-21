@@ -90,7 +90,7 @@ def dashboard_summary(request):
 
     attention = []
     if not gateway or not gateway.get("connected"):
-        attention.append({"id": "gateway", "severity": "CRITICAL", "title": "IBKR Gateway is disconnected", "detail": gateway_error or "Reconnect the selected session and verify broker callbacks."})
+        attention.append({"id": "gateway", "severity": "CRITICAL", "title": "Broker is disconnected", "detail": gateway_error or "Reconnect the selected session and verify broker callbacks."})
     if account and (not account.is_reconciled or material_breaks.exists()):
         attention.append({"id": "reconciliation", "severity": "CRITICAL" if material_breaks.exists() else "WARNING", "title": "Broker state is not reconciled", "detail": f"{material_breaks.count()} unresolved material break(s)."})
     if KillSwitch.objects.filter(enabled=True).exists() or (portfolio and (portfolio.kill_switch or portfolio.account.kill_switch)):
