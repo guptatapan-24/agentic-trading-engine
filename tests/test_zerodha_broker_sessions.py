@@ -746,3 +746,34 @@ def test_reconnect_of_a_zerodha_session_whose_child_is_gone_recreates_it(client,
     assert queued == [str(session.pk)]
     session.refresh_from_db()
     assert session.status == BrokerGatewaySession.Status.STARTING
+
+
+# --- O12: a child with an out-of-date holiday list ------------------------------------------------------------------
+
+def _holiday_warnings(session):
+    session.refresh_from_db()
+    return [w["code"] for w in session.last_gateway_state.get("warnings", [])]
+
+
+def test_a_child_with_a_different_holiday_list_is_flagged(monkeypatch, settings):
+    settings.NSE_TRADING_HOLIDAYS = ["2026-12-25", "2027-01-26"]
+    session = make_zerodha_session(status="CONNECTED", token=ACCESS_TOKEN)
+    _inspectable(monkeypatch, {"connected": True, "mode": "paper", "holidays": ["2026-11-10", "2026-11-24"]})
+    monkeypatch.setattr("apps.broker_gateway.services.synchronize_accounts", lambda *a, **k: None)
+    monkeypatch.setattr("apps.broker_gateway.sync.sync_events", lambda *a, **k: None)
+    container = QCHContainer("child", session.child_container_name, "RUNNING", {})
+    inspect_gateway_session(session, qch_client=FakeQCH(), container=container)
+    assert _holiday_warnings(session) == ["BROKER_HOLIDAYS_OUT_OF_DATE"]
+    message = session.last_gateway_state["warnings"][0]["message"]
+    assert "Recreate this broker session outside market hours" in message and "log in to Zerodha again" in message
+
+
+def test_a_child_with_the_same_holiday_list_is_not_flagged(monkeypatch, settings):
+    settings.NSE_TRADING_HOLIDAYS = ["2026-12-25", "2027-01-26"]
+    session = make_zerodha_session(status="CONNECTED", token=ACCESS_TOKEN)
+    _inspectable(monkeypatch, {"connected": True, "mode": "paper", "holidays": ["2027-01-26", "2026-12-25"]})
+    monkeypatch.setattr("apps.broker_gateway.services.synchronize_accounts", lambda *a, **k: None)
+    monkeypatch.setattr("apps.broker_gateway.sync.sync_events", lambda *a, **k: None)
+    container = QCHContainer("child", session.child_container_name, "RUNNING", {})
+    inspect_gateway_session(session, qch_client=FakeQCH(), container=container)
+    assert _holiday_warnings(session) == []
