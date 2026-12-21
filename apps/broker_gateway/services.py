@@ -542,7 +542,7 @@ def synchronize_local_finflock_broker():
             status = zerodha_unconnected_status(session, state, client)
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
-            locked.mark_checked(status=status, gateway_state=state, qch_state=qch_state)
+            locked.mark_checked(status=status, gateway_state=_with_holiday_warning(session, state), qch_state=qch_state)
             locked.commands_enabled = connected
             if connected:
                 locked.connected_at = locked.connected_at or timezone.now()
@@ -729,6 +729,27 @@ def recover_missing_child(session, *, qch_client=None):
     return locked.status, locked
 
 
+def _with_holiday_warning(session, state):
+    """O12: a Zerodha child keeps the NSE holiday list it was created with. Compare it with the terminal's list and
+    store a warning (never a blocker, never an automatic recreate: that drops the Kite token) in the session state."""
+    if session.broker != session.Broker.ZERODHA:
+        return state
+    from config import nse_holidays
+    state = dict(state)
+    warnings = [w for w in state.get("warnings", []) if w.get("code") != "BROKER_HOLIDAYS_OUT_OF_DATE"]
+    reported = nse_holidays.parse(state.get("holidays"))
+    if state.get("holidays") is None or reported != nse_holidays.configured():
+        warnings.append({
+            "code": "BROKER_HOLIDAYS_OUT_OF_DATE",
+            "message": "This broker session's NSE holiday list differs from the terminal's"
+                       + (" (the child does not report one)" if state.get("holidays") is None else "")
+                       + ". Recreate this broker session outside market hours, then log in to Zerodha again",
+        })
+    if warnings:
+        state["warnings"] = warnings
+    return state
+
+
 def inspect_gateway_session(session, *, qch_client=None, container=None, synchronize=True, recreate_missing=False):
     require_managed_broker_deployment(session.broker)
     qch = qch_client or QCHBrokerClient()
@@ -836,7 +857,8 @@ def inspect_gateway_session(session, *, qch_client=None, container=None, synchro
             )
         with transaction.atomic():
             locked = BrokerGatewaySession.objects.select_for_update().get(pk=session.pk)
-            locked.mark_checked(status=status, gateway_state=state, qch_state=_container_state(container))
+            locked.mark_checked(status=status, gateway_state=_with_holiday_warning(session, state),
+                                qch_state=_container_state(container))
             locked.commands_enabled = connected
             if connected:
                 locked.connected_at = locked.connected_at or timezone.now()
