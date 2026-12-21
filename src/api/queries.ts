@@ -32,6 +32,7 @@ import type {
   StrategyTimelineItem,
   StreamingHealth,
   SystemStatus,
+  OperatorAlert,
   FinnhubProviderStatus,
   NfoIngestionStatus,
   PortfolioUniverse,
@@ -75,6 +76,13 @@ export const queries = {
     queryKey: ['system'],
     queryFn: () => request<SystemStatus>('system/'),
     refetchInterval: POLL_INTERVAL,
+  }),
+  operatorAlerts: () => queryOptions({
+    queryKey: ['operator-alerts'],
+    queryFn: () => request<OperatorAlert[]>('system/operator-alerts/'),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   }),
   gateway: () => queryOptions({
     queryKey: ['gateway'],

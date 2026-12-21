@@ -17,6 +17,15 @@ export interface ApiEnvelope<T> {
   meta: Record<string, unknown>
 }
 
+export interface OperatorAlert {
+  code: string
+  severity: 'CRITICAL' | 'WARNING'
+  title: string
+  detail: string
+  since: string | null
+  links: string[]
+}
+
 export interface SystemStatus {
   mode: 'MULTI_SESSION'
   execution_modes: ExecutionMode[]
