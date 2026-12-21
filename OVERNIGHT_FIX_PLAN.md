@@ -507,12 +507,18 @@ Small and urgent: 25 Dec is a holiday.
 
 Work in the `trading-engine-zf` worktree. Its baseline has 25 known failing vitest tests: compare the failing set before and after instead of expecting green.
 
-- [ ] Banner in `src/layouts/AppShell.tsx` above `<main>`: red for CRITICAL (no dismiss), amber for WARNING; polls every 60 s; a login item links to Broker Sessions.
-- [ ] Component tests: no banner for an empty list; red for CRITICAL; amber for WARNING; link present.
-- [ ] Checked in the browser against the real backend response from Phase 4 (never sample data), with a session logged out.
-- [ ] `tsc` and vitest: failing set unchanged apart from the new tests passing.
+- [x] Banner in `src/layouts/AppShell.tsx` above `<main>`: red for CRITICAL (no dismiss), amber for WARNING; polls every 60 s; a login item links to Broker Sessions.
+- [x] Component tests: no banner for an empty list; red for CRITICAL; amber for WARNING; link present.
+- [ ] Checked in the browser against the real backend response from Phase 4 (never sample data), with a session logged out: **not done: the Phase 4 endpoint is not deployed and the local stack needs a real Zerodha session.** Owner: log out of Zerodha on the local stack, open the terminal, expect the red banner with the Broker Sessions link.
+- [x] `tsc` and vitest: failing set unchanged apart from the new tests passing.
 
-**Phase 5 results:** (write here)
+**Phase 5 results (21 Dec 2026, branch `rachit-20261221-phase5-operator-banner` in the `trading-engine-zf` worktree, NOT merged: one box open):**
+
+- **Tests:** `tests/operatorBanner.test.tsx` (5), committed failing, then passing.
+- **Code:** `src/components/OperatorBanner.tsx`, rendered in `AppShell` above `<main>`; `operatorAlerts` query (60 s poll) in `src/api/queries.ts`; `OperatorAlert` type; banner styles in `src/styles/components.css`. CRITICAL has no dismiss button and clears when the backend stops reporting it. The Broker Sessions link is keyed on the `BROKER_LOGIN_REQUIRED` code, because the backend sends an empty `links` list.
+- **vitest:** before 26 failed | 251 passed (277); after 26 failed | 256 passed (282). Same failing set (6 files); the baseline is 26, not the 25 noted above.
+- **tsc:** same 4 errors before and after.
+
 
 ### Phase 6: keep held positions managed (O8, O9, O10)
 
