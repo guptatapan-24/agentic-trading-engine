@@ -46,6 +46,32 @@ def _decimal(value):
     return D(str(value or 0))
 
 
+def entry_target_is_from_expired_wait(metadata, timeframe, window_start, window_end, now):
+    """A locked option ENTRY target built from a bar whose quote wait has expired (O2). Exits are never rejected."""
+    from apps.strategies.evaluation_jobs import option_entry_wait_expired
+
+    if not metadata.get("lifecycle_locked") or metadata.get("exit"):
+        return False
+    return option_entry_wait_expired(timeframe, window_start, window_end, now)
+
+
+def _target_is_stale_entry(target, instance, now):
+    if not target.metadata.get("lifecycle_locked") or target.metadata.get("exit"):
+        return False
+    job = target.run.evaluation_jobs.select_related("bar").first()
+    if job is None:
+        return False
+    bar = job.bar
+    if not entry_target_is_from_expired_wait(target.metadata, instance.timeframe, bar.window_start, bar.window_end, now):
+        return False
+    # An entry that already holds a position or has orders is in progress; the order lifecycle owns it.
+    from apps.strategies.evaluation_jobs import _entry_order_exists, _holds_position
+
+    return not _holds_position(instance.pk) and not _entry_order_exists(
+        instance, [{"instrument_id": target.instrument_id}], bar.window_start,
+    )
+
+
 def _target_time(target):
     return target.signal_time or target.run.completed_at or target.created_at
 
@@ -540,6 +566,9 @@ def build_portfolio_target_snapshot(portfolio, *, logical_time=None, prices=None
                         "reason":"TARGET_GATEWAY_MODE_MISMATCH","target_mode":target.execution_mode,
                         "gateway_mode":execution_mode,
                     })
+                    continue
+                if _target_is_stale_entry(target, instance, now):
+                    rejected.append({"strategy_instance_id":instance.pk,"target_id":target.pk,"reason":"STALE_TARGET_PREVIOUS_SESSION"})
                     continue
                 if age > max_age and not target.metadata.get("lifecycle_locked"):
                     rejected.append({"strategy_instance_id":instance.pk,"target_id":target.pk,"reason":"STALE_TARGET","age_seconds":age})

@@ -1,5 +1,6 @@
 import hashlib
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import DataError, IntegrityError, InterfaceError, OperationalError, transaction
@@ -380,6 +381,110 @@ def _complete_job(job_id, run_id):
     return job
 
 
+IST = ZoneInfo("Asia/Kolkata")
+MARKET_CLOSE_IST = time(15, 30)
+WAIT_EXPIRED_REASON = "OPTION_ENTRY_WAIT_EXPIRED"
+
+
+def _timeframe_seconds(timeframe):
+    value = str(timeframe).strip().lower()
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    if len(value) < 2 or value[-1] not in units or not value[:-1].isdigit():
+        return None
+    return int(value[:-1]) * units[value[-1]]
+
+
+def option_entry_wait_expired(timeframe, window_start, window_end, now):
+    """Whether an option entry waiting for quotes on this bar is too old to act on (OVERNIGHT_FIX_PLAN O2).
+
+    Intraday bar: expired at the 15:30 IST close of the bar's session, or once more than
+    OPTION_ENTRY_MAX_WAIT_BARS bars have passed since the bar ended. Daily bar: finalised by the next
+    morning's first tick by design, so it expires at the 15:30 IST close of the first trading day after
+    the bar's session date. The selection was made from that bar's spot and quotes; later it is stale.
+    """
+    from apps.strategies.option_analytics import gate_runtime
+
+    session_date = window_start.astimezone(IST).date()
+    if gate_runtime.is_intraday(timeframe):
+        if now >= datetime.combine(session_date, MARKET_CLOSE_IST, IST):
+            return True
+        seconds = _timeframe_seconds(timeframe) or 0
+        maximum = int(getattr(settings, "OPTION_ENTRY_MAX_WAIT_BARS", 2))
+        return seconds > 0 and (now - window_end) > timedelta(seconds=maximum * seconds)
+    next_day = gate_runtime.nse_calendar().next_trading_day(session_date)
+    return now >= datetime.combine(next_day, MARKET_CLOSE_IST, IST)
+
+
+def _holds_position(instance_id):
+    return StrategyAttributedPosition.objects.filter(strategy_instance_id=instance_id).exclude(quantity=0).exists()
+
+
+def option_entry_job_expired(job, now=None):
+    """`option_entry_wait_expired` for a job. A held instance is managing an exit, never an entry, so never expires."""
+    now = now or timezone.now()
+    if _holds_position(job.strategy_instance_id):
+        return False
+    bar = job.bar
+    return option_entry_wait_expired(job.strategy_instance.timeframe, bar.window_start, bar.window_end, now)
+
+
+def _entry_order_exists(instance, legs, since):
+    from apps.oms.models import OrderIntent
+
+    ids = {int(leg["instrument_id"]) for leg in legs or [] if leg.get("instrument_id") is not None}
+    if not ids:
+        return False
+    return OrderIntent.objects.filter(
+        attributions__strategy_instance=instance, instrument_id__in=ids, created_at__gte=since,
+    ).exists()
+
+
+def _clear_entry_lock(job):
+    """Drop the locked selection of an expired entry so the next bar selects again. Kept if an order exists."""
+    instance = StrategyInstance.objects.select_for_update().get(pk=job.strategy_instance_id)
+    data = dict(instance.state_data or {})
+    legs = data.get("legs")
+    if not (legs and data.get("selection_snapshot_id")):
+        return False
+    if _entry_order_exists(instance, legs, job.bar.window_start):
+        return False
+    data.pop("selection_snapshot_id", None)
+    data.pop("legs", None)
+    instance.state_data = data
+    instance.save(update_fields=["state_data", "updated_at"])
+    return True
+
+
+def _expire_option_entry_job(job, now):
+    job.status = "FAILED"
+    job.error_code = "STALE_INPUT"
+    job.error_details = {
+        "message": "Option entry waited too long for quotes; the selection is from an earlier bar",
+        "reason": WAIT_EXPIRED_REASON,
+        "bar_window_end": job.bar.window_end.isoformat(),
+    }
+    job.completed_at = now
+    job.save(update_fields=["status", "error_code", "error_details", "completed_at", "updated_at"])
+    _clear_entry_lock(job)
+
+
+@transaction.atomic
+def expire_waiting_option_entry_jobs(now=None):
+    """Sweep: expire waiting option-quote jobs that no quote update touched."""
+    now = now or timezone.now()
+    expired = 0
+    jobs = (
+        StrategyEvaluationJob.objects.select_for_update()
+        .filter(status="WAITING_FOR_INPUT", error_code="MISSING_INPUT", error_details__input_kind="OPTION_QUOTES")
+        .select_related("strategy_instance", "bar")
+    )
+    for job in jobs:
+        if option_entry_job_expired(job, now):
+            _expire_option_entry_job(job, now)
+            expired += 1
+    return expired
+
+
 def _backoff_seconds(attempt_count):
     base = int(getattr(settings, "STRATEGY_EVALUATION_RETRY_BASE_SECONDS", 5))
     maximum = int(getattr(settings, "STRATEGY_EVALUATION_RETRY_MAX_SECONDS", 300))
@@ -403,15 +508,19 @@ def _option_quote_details_ready(details, execution_mode):
 
 
 @transaction.atomic
-def resume_option_quote_evaluation_jobs(instrument_id):
-    """Promote quote-blocked evaluations when every selected IBKR leg is fresh."""
+def resume_option_quote_evaluation_jobs(instrument_id, now=None):
+    """Promote quote-blocked evaluations when every selected IBKR leg is fresh.
+
+    A job whose entry has waited past the close or the maximum number of bars is failed instead (O2).
+    """
+    now = now or timezone.now()
     jobs = list(
         StrategyEvaluationJob.objects.select_for_update()
         .filter(
             status="WAITING_FOR_INPUT", error_code="MISSING_INPUT",
             error_details__input_kind="OPTION_QUOTES",
         )
-        .select_related("strategy_instance")
+        .select_related("strategy_instance", "bar")
     )
     resumed = 0
     for job in jobs:
@@ -420,6 +529,9 @@ def resume_option_quote_evaluation_jobs(instrument_id):
         if int(instrument_id) not in instrument_ids:
             continue
         if not _option_quote_details_ready(details, job.strategy_instance.execution_mode):
+            continue
+        if option_entry_job_expired(job, now):
+            _expire_option_entry_job(job, now)
             continue
         job.status = "PENDING"
         job.next_attempt_at = timezone.now()
@@ -515,6 +627,13 @@ def execute_strategy_evaluation_job(job_id):
         job, instance, bar, values, previous, payload = _load_evaluation_inputs(job_id)
         plugin = get_plugin(instance.definition)
         if plugin.requires_option_context:
+            if option_entry_job_expired(job):
+                with transaction.atomic():
+                    _clear_entry_lock(job)
+                raise StaleInputError(
+                    "Option entry waited too long; the selection is from an earlier bar",
+                    details={"reason": WAIT_EXPIRED_REASON},
+                )
             from apps.broker_gateway.client import GatewayError
             from apps.market_data.dhan_options import DhanOptionsError
             from apps.market_data.ibkr_options import IBKROptionDataUnavailable
@@ -602,6 +721,7 @@ def process_strategy_evaluation_jobs(limit=None):
 
 def recover_stuck_strategy_evaluation_jobs(now=None):
     now = now or timezone.now()
+    expire_waiting_option_entry_jobs(now)
     timeout = int(getattr(settings, "STRATEGY_EVALUATION_CLAIM_TIMEOUT_SECONDS", 300))
     cutoff = now - timedelta(seconds=timeout)
     maximum_attempts = int(getattr(settings, "STRATEGY_EVALUATION_MAX_ATTEMPTS", 5))
