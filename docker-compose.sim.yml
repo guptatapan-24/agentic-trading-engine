@@ -1,0 +1,183 @@
+name: finflock-sim
+# Local test stack without Zerodha or IBKR: the FinFlock Broker child runs on the Kite simulator
+# (gateway/finflock_broker/broker/finflock/simulator.py, FINFLOCK_KITE_SIMULATOR=true), so the whole engine
+# (Kafka, Flink, both strategy engines, OMS, paper executor) runs on synthetic NSE prices with the real clock.
+#
+#   docker compose -f docker-compose.sim.yml --env-file .env.local-stack up -d
+#
+# Images: finflock-trading-engine:sim-local (repo root, linux/amd64) and finflock-broker:sim-local
+# (gateway/finflock_broker). "Log in" once a day (the token expires at 06:00 IST, like a real Kite token):
+#   docker compose -f docker-compose.sim.yml --env-file .env.local-stack exec backend python manage.py shell -c \
+#   "from apps.broker_gateway.models import BrokerGatewaySession as S; from apps.broker_gateway.zerodha import \
+#   store_kite_token, push_kite_token; s=S.objects.get(child_container_name='finflock-broker'); \
+#   print(push_kite_token(store_kite_token(s.pk, user_id='SIM001', access_token='simaccesstoken01')))"
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "5"}
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: finflock_sim
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
+    volumes: ["sim_postgres:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:15433:5432"]
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d finflock_sim"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${LOCAL_DB_PASSWORD}
+    volumes: ["sim_redis:/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      CLUSTER_ID: U2ltRmluZmxvY2tTdGFjazE
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+    volumes: ["sim_kafka:/var/lib/kafka/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+  flink-jobmanager:
+    image: flink:1.20.1-scala_2.12-java17
+    platform: linux/amd64
+    command: jobmanager
+    entrypoint: ["/bin/bash", "-c", "chown flink:flink /flink-checkpoints && exec /docker-entrypoint.sh \"$$@\"", "--"]
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        parallelism.default: 1
+        execution.checkpointing.interval: 10s
+        jobmanager.memory.process.size: 1024m
+    volumes: ["sim_flink_checkpoints:/flink-checkpoints"]
+    ports: ["127.0.0.1:18091:8081"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      kafka: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/overview >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+  flink-taskmanager:
+    image: flink:1.20.1-scala_2.12-java17
+    platform: linux/amd64
+    command: taskmanager
+    entrypoint: ["/bin/bash", "-c", "chown flink:flink /flink-checkpoints && exec /docker-entrypoint.sh \"$$@\"", "--"]
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        taskmanager.memory.jvm-metaspace.size: 384m
+        taskmanager.memory.process.size: 3072m
+        taskmanager.memory.task.off-heap.size: 256m
+        taskmanager.memory.framework.off-heap.size: 256m
+        parallelism.default: 1
+    volumes: ["sim_flink_checkpoints:/flink-checkpoints"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      flink-jobmanager: {condition: service_healthy}
+  finflock-broker:
+    image: ${FINFLOCK_BROKER_SIM_IMAGE:-finflock-broker:sim-local}
+    environment:
+      DJANGO_SECRET_KEY: ${LOCAL_DJANGO_SECRET:?Set LOCAL_DJANGO_SECRET}
+      GATEWAY_SERVICE_TOKEN: ${LOCAL_GATEWAY_TOKEN:?Set LOCAL_GATEWAY_TOKEN}
+      ALLOWED_HOSTS: "*"
+      BROKER_ADAPTER: finflock
+      FINFLOCK_MODE: paper
+      FINFLOCK_KITE_SIMULATOR: "true"
+      FINFLOCK_SIM_SEED: ${FINFLOCK_SIM_SEED:-finflock-sim-1}
+      FINFLOCK_SIM_VOL_SCALE: ${FINFLOCK_SIM_VOL_SCALE:-1}
+      FINFLOCK_SIM_TICK_SECONDS: ${FINFLOCK_SIM_TICK_SECONDS:-1}
+      FINFLOCK_INITIAL_CAPITAL: "10000000"
+      # Same list the Backend reads from .env.example.
+      NSE_TRADING_HOLIDAYS: "2026-01-15,2026-01-26,2026-03-03,2026-03-26,2026-03-31,2026-04-03,2026-04-14,2026-05-01,2026-05-28,2026-06-26,2026-09-14,2026-10-02,2026-10-20,2026-11-10,2026-11-24,2026-12-25"
+      PORT: 8080
+    ports: ["127.0.0.1:18094:8080"]
+    volumes: ["sim_finflock:/data"]
+    restart: unless-stopped
+    logging: *default-logging
+  backend:
+    image: finflock-trading-engine:sim-local
+    platform: linux/amd64
+    environment:
+      DJANGO_SECRET_KEY: ${LOCAL_DJANGO_SECRET:?Set LOCAL_DJANGO_SECRET}
+      ALLOWED_HOSTS: "*"
+      APP_BASE_PATH: ""
+      API_LOGIN_REQUIRED: "false"
+      DATABASE_URL: postgresql://trading:${LOCAL_DB_PASSWORD}@postgres:5432/finflock_sim
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: finflock_sim
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REDIS_PASSWORD: ${LOCAL_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_ENABLED: "true"
+      KAFKA_TOPIC_PARTITIONS: 1
+      FLINK_REST_URL: http://flink-jobmanager:8081
+      FLINK_CHECKPOINT_DIR: /flink-checkpoints
+      FLINK_JOB_START_TIMEOUT_SECONDS: 120
+      CLEANUP_DATABASE_ON_START: "false"
+      ALLOW_LIVE_TRADING: "false"
+      # Real NIFTY features would not match the simulated prices: RPS uses the persisted daily bars instead.
+      REMOTE_FEATURE_DB_URL: ""
+      NFO_INGEST_SCHEDULE_ENABLED: "false"
+      INTELLIGENCE_CONTEXT_ENABLED: "false"
+      BROKER_SESSION_ENCRYPTION_KEY: ${LOCAL_ENCRYPTION_KEY:?Set LOCAL_ENCRYPTION_KEY}
+      LOCAL_FINFLOCK_BROKER_URL: http://finflock-broker:8080/api/v1
+      LOCAL_FINFLOCK_BROKER_SERVICE_TOKEN: ${LOCAL_GATEWAY_TOKEN}
+      LOCAL_FINFLOCK_BROKER_CONTAINER_NAME: finflock-broker
+      # Pushed to the simulator with the synthetic token; never a real Kite key.
+      KITE_API_KEY: simulatorkey01
+      KITE_API_SECRET: ""
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      flink-jobmanager: {condition: service_healthy}
+      flink-taskmanager: {condition: service_started}
+      finflock-broker: {condition: service_started}
+    ports: ["127.0.0.1:18090:8000"]
+    restart: unless-stopped
+    logging: *default-logging
+volumes:
+  sim_redis:
+  sim_flink_checkpoints:
+  sim_kafka:
+  sim_postgres:
+  sim_finflock:
