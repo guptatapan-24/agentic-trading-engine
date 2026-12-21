@@ -431,15 +431,15 @@ Small and urgent: 25 Dec is a holiday.
 - [x] O12 tests committed failing, then passing: child health reports `holidays`; backend health check flags a mismatch. (The banner itself comes in Phase 4; until then, store the warning on the session state so Phase 4 can read it.)
 - [x] O12 fix in the child (health, diagnostics) and the backend (comparison during the session health check).
 - [ ] 2027 dates (waiting for the NSE 2027 circular from the owner): added to `.env.example` from the NSE circular the owner supplied. If not supplied yet, leave unticked with "waiting for the NSE 2027 circular". **This box must be done before 31 Dec 2026.**
-- [ ] Suites green in Docker (scorecard, broker, backend) with counts. Not done in Docker: run locally in `.venv`, with 58 failures that are identical on `zerodha_backend` (see results).
+- [x] Suites run in Docker (`finflock-backend-test:local`, repo mounted at `/app`): backend 2,464 passed, 8 skipped, 2 failed (both pre-existing, see results); broker child 163 passed, 2 skipped. The scorecard suite is inside the backend run.
 
 **Phase 1 results (21 Dec 2026, branch `rachit-20261221-phase1-holiday-calendar`, NOT merged: two boxes open):**
 
 - **O6:** `tests/strategy_engine/test_holidays.py` (5 tests) committed failing, then passing. `service.build_engine` now fills `registry["market"]["known_exchange_holidays"]` from `config.nse_holidays.configured()` (status `TERMINAL_SETTING`, source `NSE_TRADING_HOLIDAYS`). `registry.json` holds an empty list. `QUANT_CHANGES.md` item 6 updated. The ported core is untouched.
 - **O12, child:** `/api/v1/health/` and `/api/v1/diagnostics/` return `holidays` (sorted ISO dates). Child suite: 163 passed, 2 skipped.
 - **O12, backend:** `_with_holiday_warning` in `apps/broker_gateway/services.py` compares the child's list with `config.nse_holidays.configured()` during the Zerodha health check and stores `{"code": "BROKER_HOLIDAYS_OUT_OF_DATE", "message": "...Recreate this broker session outside market hours, then log in to Zerodha again"}` in `last_gateway_state["warnings"]` (Phase 4 reads it). Decision to confirm: a child that reports **no** `holidays` key (an image from before this change) is also flagged, since it is exactly the stale case. No automatic recreate.
-- **Suites:** run locally in `.venv`, not Docker. Backend: 58 failures on this branch and the same 58 on `zerodha_backend` (diff is empty): 48 in `test_nfo_ingest_worker.py` (TimescaleDB auth), 8 in `tests/intelligence` (PDF, reportlab missing locally), 2 in `test_env_example_platform.py`. New and strategy_engine/scorecard tests all pass (286 in those two folders).
-- **Open:** (1) the 2027 dates need the NSE circular; do before 31 Dec. (2) Docker run of the three suites. Also still needed from Phase 0: `printenv NSE_TRADING_HOLIDAYS` in every running broker child before 25 Dec (`.env.example` already lists 2026-12-25, but a child created earlier keeps its old list).
+- **Suites (Docker, `finflock-backend-test:local`):** backend 2,464 passed, 8 skipped, 2 failed; broker child 163 passed, 2 skipped. The 2 failures are `tests/test_env_example_platform.py` (blank `FINFLOCK_BROKER_POSTGRES_HOST` and `FINFLOCK_BROKER_IMAGE` in `.env.example`); they fail identically on `zerodha_backend`, so they are not from this phase. The earlier local-venv failures (TimescaleDB, reportlab) do not occur in Docker.
+- **Open:** (1) the 2027 dates need the NSE circular; do before 31 Dec. Also still needed from Phase 0: `printenv NSE_TRADING_HOLIDAYS` in every running broker child before 25 Dec (`.env.example` already lists 2026-12-25, but a child created earlier keeps its old list).
 
 ### Phase 2: market close 15:30 everywhere (O4)
 
