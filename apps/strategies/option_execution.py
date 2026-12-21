@@ -673,7 +673,7 @@ def _exit_gate_context(instance, bar, *, gateway=None):
     }
 
 
-def _entry_window_open(parameters, event_stamp):
+def _entry_window_open(parameters, event_stamp, *, intraday=True):
     """The source's entry-window gate (`trading/rps.py`).
 
     A decision is refused until the session has been open for
@@ -682,10 +682,13 @@ def _entry_window_open(parameters, event_stamp):
     runtime records IBKR's `timeZoneId`, so the zone is a parameter defaulting
     to the source's own.
 
-    At a daily timeframe the bar lands after the close and this always passes;
-    it is what lets an intraday timeframe sample the window the way the
-    source's replay does.
+    The delay only applies to intraday bars. A daily bar is decided after the
+    session it covers, but its `window_end` is the UTC-midnight bucket edge
+    (05:30 IST the next day), which is before the open and would always be
+    refused; so a daily bar always passes.
     """
+    if not intraday:
+        return True
     raw = str(parameters.get("rps_market_open_time", "09:15") or "09:15")
     hour, _, minute = raw.partition(":")
     zone = ZoneInfo(str(parameters.get("rps_market_timezone", "Asia/Kolkata") or "Asia/Kolkata"))
@@ -786,9 +789,10 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
     # Refused before the chain is fetched, as in the source, so an intraday
     # timeframe does not spend an IBKR chain request on every bar that precedes
     # the window.
-    if not _entry_window_open(parameters, event_stamp):
+    intraday = gate_runtime.is_intraday(instance.timeframe)
+    if not _entry_window_open(parameters, event_stamp, intraday=intraday):
         return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
-    if _entry_cutoff_passed(parameters, event_stamp, intraday=gate_runtime.is_intraday(instance.timeframe)):
+    if _entry_cutoff_passed(parameters, event_stamp, intraday=intraday):
         return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
     client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
     expiries = [

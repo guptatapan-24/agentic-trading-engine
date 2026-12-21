@@ -462,14 +462,21 @@ Small and urgent: 25 Dec is a holiday.
 
 ### Phase 3: main engine entries at the day boundary (O1, O2)
 
-- [ ] O1 tests committed failing, then passing; the `intraday` flag is passed to `_entry_window_open`; the docstring is fixed.
-- [ ] O2 tests committed failing, then passing (the six cases in O2).
-- [ ] O2 fix: `OPTION_ENTRY_MAX_WAIT_BARS` setting (`config/settings.py`, `.env.example` with a value, never a blank line); `option_entry_job_expired` helper; used in resume, in the claim path and in the `recover_strategy_evaluation_jobs` sweep; selection lock cleared only when no order exists; coordinator rule `STALE_TARGET_PREVIOUS_SESSION` for entry targets only.
-- [ ] Replay before/after on the Phase 0 baseline: trade count, entries dropped by O2, entries added by O1, net P&L, max drawdown. A sharp drop stops the phase and is reported.
-- [ ] `apply_execution` benchmark before/after (the coordinator changed).
-- [ ] Suites green in Docker with counts.
+- [x] O1 tests committed failing, then passing; the `intraday` flag is passed to `_entry_window_open`; the docstring is fixed.
+- [x] O2 tests committed failing, then passing (the six cases in O2, plus holiday/weekend, held instance, lock kept when an order exists).
+- [x] O2 fix: `OPTION_ENTRY_MAX_WAIT_BARS` setting (`config/settings.py`, `.env.example` with a value, never a blank line); `option_entry_job_expired` helper; used in resume, in the claim path and in the `recover_strategy_evaluation_jobs` sweep; selection lock cleared only when no order exists; coordinator rule `STALE_TARGET_PREVIOUS_SESSION` for entry targets only.
+- [ ] Replay before/after on the Phase 0 baseline: trade count, entries dropped by O2, entries added by O1, net P&L, max drawdown. **Not done: needs the Phase 0 baseline from the deployed DB (`phase2_replay_baseline.sql`), which has not been run.**
+- [ ] `apply_execution` benchmark before/after. **Not done: no benchmark script exists in the repo to run. `apply_execution` itself is unchanged; the coordinator change adds one lookup per locked option entry target.**
+- [x] Suites green in Docker with counts (see results).
 
-**Phase 3 results:** (write here)
+**Phase 3 results (21 Dec 2026, branch `rachit-20261221-phase3-day-boundary-entries`, NOT merged: two boxes open):**
+
+- **O1:** `_entry_window_open(parameters, stamp, *, intraday=True)` returns True for a daily bar. The call site in `option_execution.py` and the backtest replay (`apps/backtest/replay/strategy.py`) pass `intraday`. Intraday behaviour is unchanged (tests: 09:20 closed, 09:35 open with a 15-minute delay).
+- **O2:** `option_entry_wait_expired(timeframe, window_start, window_end, now)` in `evaluation_jobs.py`. Intraday: expired at 15:30 IST of the bar's session, or after more than `OPTION_ENTRY_MAX_WAIT_BARS` (default 2) bars. Daily: expired at 15:30 IST of the next trading day (shared holiday list, so 25 Dec and weekends are skipped). An expired job becomes FAILED / `STALE_INPUT` / `reason=OPTION_ENTRY_WAIT_EXPIRED`; the instance does not go to ERROR. The locked selection (`selection_snapshot_id`, `legs`) is cleared only if no OrderIntent exists for those legs since the bar began. A held instance is never expired.
+- **Coordinator:** a locked, non-exit target from an expired wait is rejected as `STALE_TARGET_PREVIOUS_SESSION` only when the instance holds no position and has no order for that instrument since the bar. Without that condition the rule would drop the targets of an entry that is legitimately working at 15:31. Exit targets are never rejected.
+- **Existing tests changed:** two tests in `tests/test_strategy_evaluation_jobs.py` use a July bar with the real clock; they now switch the expiry check off, since they test quote resume only. The expiry has its own tests in `tests/test_day_boundary_entries.py` (13 tests).
+- **Suites (Docker, `finflock-backend-test:local`):** backend 2,491 passed, 8 skipped, 2 failed. The 2 failures are the same pre-existing `tests/test_env_example_platform.py` ones. Broker child suite not re-run: nothing under `gateway/` changed.
+- **Open:** (1) replay before/after on real data. This rule tightens an entry gate, so it is required before merging; if entries drop sharply, stop and report. (2) `apply_execution` benchmark: say which script to use, or accept the code-level argument above.
 
 ### Phase 4: operator alerts, backend (O3)
 

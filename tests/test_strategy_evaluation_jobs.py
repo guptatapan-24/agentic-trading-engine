@@ -209,8 +209,10 @@ def test_bar_before_indicators_promotes_the_same_waiting_job(portfolio, instrume
 
 
 def test_option_quote_quality_resumes_waiting_evaluation_only_after_all_legs_are_fresh(
-    portfolio, instrument,
+    portfolio, instrument, monkeypatch,
 ):
+    # The fixture bar is from July; the wait-expiry rule has its own tests (test_day_boundary_entries).
+    monkeypatch.setattr(evaluation_jobs, "option_entry_job_expired", lambda *a, **k: False)
     _, _, job = schedule_fixed_job(portfolio, instrument)
     second = Instrument.objects.create(symbol="JOBS-OPTION-2", asset_class="OPT", exchange="SMART")
     StrategyEvaluationJob.objects.filter(pk=job.pk).update(
@@ -251,6 +253,7 @@ def test_option_quote_quality_resumes_waiting_evaluation_only_after_all_legs_are
 def test_option_evaluation_waits_without_emitting_a_run_then_resumes(
     portfolio, instrument, monkeypatch,
 ):
+    monkeypatch.setattr(evaluation_jobs, "option_entry_job_expired", lambda *a, **k: False)
     instance, _, job = schedule_fixed_job(portfolio, instrument)
 
     real_plugin = evaluation_jobs.get_plugin(instance.definition)
