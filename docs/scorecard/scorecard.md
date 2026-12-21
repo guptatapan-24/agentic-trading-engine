@@ -81,7 +81,7 @@ Each snapshot stores: `instance_id, ts, running_pnl (= realised_net + unrealised
 
 - **Unrealised P&L** is the cost to close every open leg at the executable price: buy back shorts at the ask, sell longs at the bid. These are the same marks the Strategy Engine uses for exits.
 - If any leg has no fresh two-sided quote, the snapshot is stored with `mark_quality = STALE` and the last good unrealised value, marked as carried. It is never estimated from a model.
-- **The close snapshot is the one that counts for scoring.** Take it at the session close (15:30, or 15:40 from 3 Aug 2026; use the shared session calendar). If there are no fresh quotes at the close, retry until N minutes after the close, then use the official settlement or close prices from IBKR for the open legs, with `mark_source = SETTLEMENT`.
+- **The close snapshot is the one that counts for scoring.** Take it at the session close (15:30; use the shared session calendar). If there are no fresh quotes at the close, retry until N minutes after the close, then use the official settlement or close prices from IBKR for the open legs, with `mark_source = SETTLEMENT`.
 - An instance with no open positions still gets a snapshot at the close (P&L unchanged), so every trading day has a value.
 
 ### 3.4 Backfill (one-off, optional)
@@ -100,7 +100,7 @@ Imported data is tagged with its source and its **data tier** (§5.1). The UI al
 - Add an `nse_trading_calendar` table: `date, is_trading_day, session_open, session_close, kind (NORMAL / HOLIDAY / SPECIAL e.g. Muhurat), source, updated_at`.
 - **Seed it from the official NSE holiday list** (the NSE circular for the year, equity and equity-derivatives segment) for the current and next year. If Claude Code cannot fetch the circular, **ask the user for it**. Do not type dates from memory. 2026-11-10 and 2026-11-24 are already known holidays (both specs use them).
 - Merge it with IBKR's trading-hours data. If the two disagree, raise a data-quality alert, and use the NSE circular unless the user says otherwise.
-- Session close is 15:30 before 2026-08-03 and 15:40 from 2026-08-03.
+- Session close is 15:30 on every date (the spec's 15:40 from 2026-08-03 was wrong; owner decision 21 Dec 2026).
 - Add an admin view to see and edit the calendar.
 - Add a yearly reminder job: in December, if next year's calendar is missing, show a banner on the Scorecard and Strategy Engine screens.
 - All "trading days" logic in this spec uses this calendar. **Remove the notebook's hard-coded `NSE_HOLIDAYS` string.**
@@ -198,7 +198,7 @@ Not rated: absolute return, max drawdown, longest under water, volatility, win r
 
 ### 6.4 Data quality (per instance, per run)
 - **Bar coverage:** evaluated bars / expected bars.
-  - Expected bars per session must come from the calendar: the number of 5-minute bars between open and close (75 for 09:15–15:30, 77 for 09:15–15:40). The notebook hard-codes 76; fix this (§7.1).
+  - Expected bars per session must come from the calendar: the number of 5-minute bars between open and close (76 for 09:15–15:30, both labels included). The notebook hard-codes 76; fix this (§7.1).
 - Not-evaluated bars, duplicate rows.
 - Carried-forward days and STALE marks.
 - Unattributed fills.
@@ -313,7 +313,7 @@ Empty states are explicit: "No trades recorded yet", "Capital not configured", "
 
 ## 12. Tests
 
-- **Formula unit tests:** the ported `self_test` plus edge cases: no losses (profit factor ∞), no drawdown (Calmar NaN), Sharpe ≤ 0 Sortino rules, < 5 weeks CVaR, capital change mid-period, holidays and Friday-holiday weeks, the 15:30 → 15:40 close change.
+- **Formula unit tests:** the ported `self_test` plus edge cases: no losses (profit factor ∞), no drawdown (Calmar NaN), Sharpe ≤ 0 Sortino rules, < 5 weeks CVaR, capital change mid-period, holidays and Friday-holiday weeks, the 15:30 close.
 - **Status and rating tables:** every boundary value in §6.2 and §6.3.
 - **Golden test with real data:** the analyst's RPS Test Instance figures for 6–16 Nov 2026 (5 filled ledger events; snapshots at 2026-11-14 15:34:35 and 2026-11-16 14:54:54) must reproduce realised net −₹111.24, realised gross ₹227.50 and commissions ₹338.74. These are real figures and may live as a fixture **in the test directory only**.
 - **Recording tests** (fake broker in tests only):
@@ -333,7 +333,7 @@ Empty states are explicit: "No trades recorded yet", "Capital not configured", "
 
 - [ ] Strategy Scorecard sidebar item and route; overview + instance detail + admin
 - [ ] Recording for **every** instance: fills with commissions, position-level trades, 5-minute + fill + close P&L snapshots, unrealised P&L at bid/ask, STALE handling, expiry settlement
-- [ ] NSE trading calendar table seeded from the official circular + IBKR hours; 15:30 → 15:40 close; yearly reminder; shared with the Strategy Engine
+- [ ] NSE trading calendar table seeded from the official circular + IBKR hours; 15:30 close; yearly reminder; shared with the Strategy Engine
 - [ ] Capital per instance with history; no silent default
 - [ ] EOD job after the close on trading days; re-run for any date; audit; self-check
 - [ ] All 13 measures, the status rules and the rating rules exactly as §6; data quality incl. reconciliation

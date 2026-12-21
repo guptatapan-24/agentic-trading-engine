@@ -443,14 +443,22 @@ Small and urgent: 25 Dec is a holiday.
 
 ### Phase 2: market close 15:30 everywhere (O4)
 
-- [ ] Tests committed failing, then passing: board `is_open` false at 15:35; `rule_close` 15:30; option time-to-expiry uses 15:30; the data migration changes synced rows and keeps manual rows.
-- [ ] Code: `core/calendar.py`, `registry.json` and `scorecard/calendar_service.py` changed; `CLOSE_CHANGE_DATE` and `CLOSE_CHANGE` deleted; no other 15:40 left (`grep -rn "15, 40\|15:40" apps gateway config`).
-- [ ] Data migration in `apps/scorecard` applied on SQLite and PostgreSQL 16. It changes only rows with `source` exactly `rule` (never `MANUAL`, never rows whose close came from IBKR hours; see Phase 0 results).
-- [ ] Weekly CAGR: one real strategy recomputed before and after; weekly rows diffed. Expect no change; any change stops the phase and is reported. `WEEKLY_CAGR_ALPHA.md` updated only if it states the close.
-- [ ] Docs from the Phase 0 list changed to 15:30.
-- [ ] Suites green in Docker with counts.
+- [x] Tests committed failing, then passing: board `is_open` false at 15:35; `rule_close` 15:30; option time-to-expiry uses 15:30; the data migration changes synced rows and keeps manual rows.
+- [x] Code: `core/calendar.py`, `registry.json` and `scorecard/calendar_service.py` changed; `CLOSE_CHANGE_DATE` and `CLOSE_CHANGE` deleted; no other 15:40 left (`grep -rn "15, 40\|15:40" apps gateway config`).
+- [x] Data migration in `apps/scorecard` applied on SQLite and PostgreSQL 16. It changes only rows with `source` exactly `rule` (never `MANUAL`, never rows whose close came from IBKR hours; see Phase 0 results).
+- [ ] Weekly CAGR: one real strategy recomputed before and after; weekly rows diffed. Expect no change; any change stops the phase and is reported. `WEEKLY_CAGR_ALPHA.md` updated only if it states the close. **Not done: needs the deployed system (login). It does not state the close, so no edit.** Sheet-value tests in `tests/scorecard` pass unchanged.
+- [x] Docs from the Phase 0 list changed to 15:30.
+- [x] Suites green in Docker with counts (see results).
 
-**Phase 2 results:** (write here)
+**Phase 2 results (21 Dec 2026, branch `rachit-20261221-phase2-close-1530`, NOT merged: weekly CAGR box open):**
+
+- **Tests:** `tests/strategy_engine/test_close_1530.py` (4) and `tests/scorecard/test_close_1530.py` (2) committed failing (6 failed), then passing.
+- **Code:** `session_close_for` returns 15:30 for every date; `CLOSE_CHANGE_DATE` and `CLOSE_CHANGE` deleted; `registry.json` has one `session_close` key (no reader of the old two keys existed). `grep` for `15, 40` / `15:40` in `apps gateway config` finds only the migration and explanatory comments.
+- **Old tests that encoded 15:40, updated:** `test_calendar_expected_bars_and_sync` (78 -> 76 for 3 Aug 2026); `fakes.py` fake option clock (15:40 -> 15:30); the board-vs-reference regression test now pins the reference module's `CLOSE_CHANGE_DATE` to `date.max` (the reference file stays unchanged, as planned), otherwise time-to-expiry differs by 10 minutes.
+- **Migration `0006_session_close_1530`:** changes rows with `source == 'rule'`, close 15:40, date >= 2026-08-03. Checked on SQLite (test) and PostgreSQL 16 (`postgres:16-alpine`, migrate to 0005, insert a `rule`, a `MANUAL` and a `rule + IBKR hours` row at 15:40, migrate): only the `rule` row changed to 15:30. Not reversible (noop).
+- **Docs:** `strategyengine.md`, `QUANT_CHANGES.md` (item 1), `reference/README.md`, `scorecard.md`, `CHANGES.md` changed. The reference copy `finflock_strategy_engine.py` is unchanged. `WEEKLY_CAGR_ALPHA.md` does not mention the close.
+- **Suites (Docker, `finflock-backend-test:local`):** backend 2,478 passed, 8 skipped, 2 failed. The 2 failures are the same pre-existing `tests/test_env_example_platform.py` ones as Phase 1. Broker child suite not re-run: nothing under `gateway/` changed.
+- **Open:** weekly CAGR before/after diff on a real strategy. Command for whoever has deployed access: run the weekly CAGR recompute for one strategy on `zerodha_backend` and on this branch and diff every row; expected identical.
 
 ### Phase 3: main engine entries at the day boundary (O1, O2)
 

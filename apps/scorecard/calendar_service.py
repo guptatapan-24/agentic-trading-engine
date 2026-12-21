@@ -4,7 +4,7 @@ Sources, all real: (1) manual admin edits (never overwritten), (2) the NSE holid
 from its calendar feed (Finnhub market holidays, exchange NS, in `intel_context_item`), (3) `NSE_TRADING_HOLIDAYS`,
 (4) IBKR trading hours for the NIFTY index (open / closed days and the actual session close, about a week ahead).
 When the holiday list and IBKR disagree, the holiday list wins and the day carries a conflict note (data quality).
-Session close without an IBKR reading: 15:30 before 2026-08-03, 15:40 from then (both specs).
+Session close without an IBKR reading: 15:30 on every date.
 """
 from __future__ import annotations
 
@@ -16,11 +16,10 @@ from django.db import transaction
 
 LOG = logging.getLogger("scorecard.calendar")
 OPEN = time(9, 15)
-CLOSE_CHANGE = date(2026, 8, 3)
 
 
 def rule_close(d: date) -> time:
-    return time(15, 40) if d >= CLOSE_CHANGE else time(15, 30)
+    return time(15, 30)
 
 
 class Calendar:
@@ -74,7 +73,7 @@ class Calendar:
 
     def expected_bars(self, d: date, minutes: int = 5) -> int:
         """Bars per session on the engine's grid: every bar label from the open to the close, both included (the
-        analyst's 76 at 09:15-15:30; 78 at 09:15-15:40). From the calendar, not a constant (spec 7.1)."""
+        analyst's 76 at 09:15-15:30). From the calendar, not a constant (spec 7.1)."""
         o, c = self.session_open(d), self.session_close(d)
         span = (datetime.combine(d, c) - datetime.combine(d, o)).total_seconds() / 60
         return int(span // minutes) + 1

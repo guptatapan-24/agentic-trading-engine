@@ -78,7 +78,7 @@ The reference engine **preserves** the old board's PCS / CCS / Iron Condor pipel
 
 Before deleting the old board:
 1. Diff the old board's source against these copies. List every difference.
-2. The analysts state that the **only** intended difference is the session close: 15:40 from 3 Aug 2026 (15:30 before).
+2. The analysts stated that the **only** intended difference was a session close of 15:40 from 3 Aug 2026. The owner confirmed on 21 Dec 2026 that NSE closes at 15:30, so the engine uses 15:30 on every date.
 3. Record the old board's decisions for a set of captured real inputs, so the regression test in §11.2 can prove that the new engine's PCS / CCS / IC decisions are identical. If you cannot capture real inputs, write the regression test against frozen fixtures **in the test directory only**.
 
 ### 2.3 Remove everything
@@ -115,7 +115,7 @@ strategy_engine/
                      # Opportunity, EvalContext, OrderSpec
   config.py          # Param, Config (rollout stage -> ENFORCED / SHADOW / RETIRED), DEFAULT_REGISTRY, desk settings
   registry.json      # DEFAULT_REGISTRY extracted verbatim (every value keeps value / status / source / phase / retire_at_stage)
-  calendar.py        # IST, SessionCalendar, session_close_for (15:30 -> 15:40 from 2026-08-03), holidays + IBKR hours
+  calendar.py        # IST, SessionCalendar, session_close_for (15:30 on every date), holidays + IBKR hours
   indicators.py      # sma, atr (Wilder), rsi (Wilder), adx/DI, donchian, realised_vol, bollinger width, efficiency ratio, percentile_rank
   pricing.py         # norm_cdf, bs_delta, bs_price, settlement_grid, payoff stats, breach_probabilities (seeded MC), breakevens
   costs.py           # fill_cost (per-leg statutory), futures_costs, equity costs
@@ -193,7 +193,7 @@ Key values (the reference file is the source of truth; this list is for orientat
 |---|---|
 | Capital policy | policy capital ₹6,00,000 (budget = **min(IBKR NLV, ₹6 lakh)**); max 3 positions; 1 lot per position; **defined-risk only**; close expiring positions by **15:00 on the session before expiry**; max loss per position 6% of budget; combined 20%; one-sided 18%; margin use ≤ 40% of NLV; daily loss limit 3% |
 | Data | quote age ≤ 300 s at evaluation, ≤ **15 s at submit**; bid-ask ≤ 4% of mid at evaluation, ≤ **5% at submit**; legs quoted within **15 s** of each other; delayed or frozen data (`market_data_type ≠ 1`) blocks execution |
-| Market | NSE, INR, Asia/Kolkata; open 09:15; close 15:30 (15:40 from 2026-08-03); holidays 2026-11-10 and 2026-11-24, merged with IBKR trading hours; ≈2 Y daily history; daily bar ≤ 1 session stale |
+| Market | NSE, INR, Asia/Kolkata; open 09:15; close 15:30; holidays 2026-11-10 and 2026-11-24, merged with IBKR trading hours; ≈2 Y daily history; daily bar ≤ 1 session stale |
 | Execution | mode DISABLED by default; 5-minute entry cycle; 60 s monitoring; 1 new entry per cycle; order timeout 60 s; natural limit price; entry window ends **14:30** |
 | Regime engine | ADX 14 (strong ≥ 25, none < 18); SMA 20/50; Donchian 20; vol percentile window 252 (high ≥ 0.8, low ≤ 0.2, extreme ≥ 0.9); Bollinger 20 (squeeze ≤ 0.2 pct); efficiency ratio 10 (range ≤ 0.3); RSI 14; ≥ 60 sessions of history; **2 confirmations**; min confidence 0.55; shock > 1.5 ATR; two-session trend threshold 1.25 ATR |
 | Old-board structures | target delta 0.20, width 100, 21-strike universe, horizon-scaled strikes at stage 3 (k = 1.0, widths 100/150/200), DTE 1–45 existing / spreads ≥ 2 / IC ≥ 3 / cap 12, breach caps (spread 0.5; IC per-side 0.5, two-sided touch 0.75 / ITM 0.40; existing 0.80 retired at stage 2), POP floors (spread 0.55, IC 0.45), TQS floor 45, credit/width (spread 0.08, IC 0.25), credit/cost ≥ 2, net EV ≥ 0, decision times 09:45 / 11:30 / 13:30 |
@@ -612,7 +612,7 @@ Rows: stage, strategy, instrument, regime fit, net EV, max loss, EV per ₹ at r
 **Risk and policy**
 - [ ] R0–R8; policies (₹6 L budget, 3 positions, 1 lot, defined-risk only, 15:00 pre-expiry close, 6% / 20% / 18% / 40% / 3%)
 - [ ] Rollout stage 0–3 → ENFORCED / SHADOW / RETIRED
-- [ ] Data integrity: IBKR lot and strike step, 15 s leg skew, freshness, delayed-data block, holidays + IBKR hours, 15:30 → 15:40 close
+- [ ] Data integrity: IBKR lot and strike step, 15 s leg skew, freshness, delayed-data block, holidays + IBKR hours, 15:30 close
 
 **Execution**
 - [ ] DISABLED / PAPER / LIVE with every LIVE gate; amber banner for an inactive requested mode

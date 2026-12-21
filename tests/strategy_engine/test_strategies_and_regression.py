@@ -18,6 +18,9 @@ def reference():
     mod = importlib.util.module_from_spec(spec)
     sys.modules["finflock_reference"] = mod
     spec.loader.exec_module(mod)
+    # The analysts' file still has the 15:40-from-3-Aug rule. NSE closes at 15:30 (O4), so the reference is compared
+    # with its close pinned to 15:30; the reference file itself stays unchanged.
+    mod.CLOSE_CHANGE_DATE = mod.date.max
     return mod
 
 

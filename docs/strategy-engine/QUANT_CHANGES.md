@@ -63,7 +63,7 @@ The board regression test (`test_board_pcs_ccs_ic_decisions_equal_the_reference`
 
 ## 5. Open for the desk (not changed)
 
-1. **Session close 15:30 vs 15:40.** The analysts state that NSE closes at 15:40 from 3 Aug 2026; the engine's calendar and time-to-expiry use that. The terminal's existing exit gate still uses 15:30. One of them is wrong.
+1. **Session close is 15:30 (fixed 21 Dec 2026).** The analysts' file moves the close to 15:40 from 3 Aug 2026. The owner confirmed NSE closes at 15:30, so `session_close_for` returns 15:30 for every date, `registry.json` has one `session_close` key (15:30), and the scorecard calendar uses 15:30. The reference copy `docs/strategy-engine/reference/finflock_strategy_engine.py` is left unchanged (it still has the 15:40 rule); the regression test pins its close to 15:30 before comparing.
 2. **Q6:** the Long ATM Straddle is unsuitable in weak trends (in neither list), as delivered.
 3. **Q8 precedence:** the selector wins ties. Please confirm.
 4. **Delayed data on the paper session.** A PAPER gateway session without live NSE subscriptions reads delayed data (type 3). The engine then evaluates (on delayed data) but the "Market data not live" gate blocks every entry, per the spec. A paper login with live subscriptions is needed for step 5.

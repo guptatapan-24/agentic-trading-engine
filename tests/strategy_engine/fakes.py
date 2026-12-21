@@ -131,7 +131,7 @@ class FakeBroker(BrokerGateway):
                 "multiplier": self.multiplier, "lot_size": self.lot, "trading_class": "NIFTY", "exchange": "NSE"}
 
     def _quote(self, e, r, k):
-        T = max((datetime.combine(e, time(15, 40)) - self.now).total_seconds(), 0) / (365 * 86400)
+        T = max((datetime.combine(e, time(15, 30)) - self.now).total_seconds(), 0) / (365 * 86400)
         px = bs_price(self.spot, k, T, self.price_iv, 0.068, 0.012, r)
         if (e, r, k) in self.quote_overrides:
             bid, ask = self.quote_overrides[(e, r, k)]
