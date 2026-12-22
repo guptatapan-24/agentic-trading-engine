@@ -11,6 +11,9 @@ from gateway_service.models import (
 from gateway_service.services import enqueue, recover_expired_commands
 
 from .test_kite_adapter import Cred, connected, kite  # noqa: F401 -- fixtures
+from django.test import override_settings
+from django.utils import timezone as TZ
+from gateway_service.services import compact_gateway_operational_records
 
 pytestmark = pytest.mark.django_db
 
@@ -157,3 +160,22 @@ def test_transient_error_while_connected_is_not_a_disconnect(loop):
     loop.step()
     assert loop.adapter.connected and GatewaySession.objects.get(pk=1).state == "CONNECTED"
     assert not GatewayEvent.objects.filter(event_type="session.disconnected").exists()
+
+
+@override_settings(GATEWAY_SNAPSHOT_RETENTION_HOURS=6,GATEWAY_EVENT_RETENTION_DAYS=7,GATEWAY_COMPACTION_BATCH_SIZE=100)
+def test_gateway_compaction_drops_old_snapshots_but_keeps_newest_and_unacknowledged():
+    now=TZ.now()
+    def make(key,event_type,age,acknowledged=True):
+        item=GatewayEvent.objects.create(event_key=key,event_type=event_type,acknowledged=acknowledged)
+        GatewayEvent.objects.filter(pk=item.pk).update(created_at=now-age); return item.pk
+    stale=make("pos-1","snapshot.positions_all",timedelta(hours=30))
+    newest=make("pos-2","snapshot.positions_all",timedelta(hours=20))
+    fresh=make("acct-1","snapshot.accounts",timedelta(hours=1))
+    newer_acct=make("acct-2","snapshot.accounts",timedelta(minutes=1))
+    unacked=make("orders-1","snapshot.open_orders",timedelta(hours=30),acknowledged=False)
+    newer_orders=make("orders-2","snapshot.open_orders",timedelta(minutes=1))
+    command=make("cmd-1","command.option_quotes.completed",timedelta(days=2))
+    deleted=compact_gateway_operational_records(now=now)
+    left=set(GatewayEvent.objects.values_list("pk",flat=True))
+    assert stale not in left and deleted["acknowledged_snapshots"]==1
+    assert {newest,fresh,newer_acct,unacked,newer_orders,command} <= left

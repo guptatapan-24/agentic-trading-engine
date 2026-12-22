@@ -74,7 +74,12 @@ if IBC_TRADING_MODE != "paper" and IBKR_MARKET_DATA_TYPE == "DELAYED":
 BROKER_REFRESH_SECONDS = max(2, int(os.getenv("BROKER_REFRESH_SECONDS", "5")))
 GATEWAY_EVENT_RETENTION_DAYS = int(os.getenv("GATEWAY_EVENT_RETENTION_DAYS", "7"))
 GATEWAY_HEALTH_RETENTION_DAYS = int(os.getenv("GATEWAY_HEALTH_RETENTION_DAYS", "7"))
-GATEWAY_COMPACTION_SECONDS = max(300, int(os.getenv("GATEWAY_COMPACTION_SECONDS", "3600")))
+# Acknowledged snapshot.* events (one of each per refresh, ~112k rows a day) are kept this long; the newest of each
+# type is always kept. Other acknowledged events keep GATEWAY_EVENT_RETENTION_DAYS.
+GATEWAY_SNAPSHOT_RETENTION_HOURS = max(1, int(os.getenv("GATEWAY_SNAPSHOT_RETENTION_HOURS", "6")))
+# Compaction runs inside the broker worker loop, so it stays small (GATEWAY_COMPACTION_BATCH_SIZE) and frequent:
+# 1000 rows every 5 minutes is ~288k a day, well above what the refresh writes.
+GATEWAY_COMPACTION_SECONDS = max(300, int(os.getenv("GATEWAY_COMPACTION_SECONDS", "300")))
 GATEWAY_COMPACTION_BATCH_SIZE = int(os.getenv("GATEWAY_COMPACTION_BATCH_SIZE", "1000"))
 GATEWAY_CONTRACT_SEARCH_MAX_RESULTS = max(
     1, min(50, int(os.getenv("GATEWAY_CONTRACT_SEARCH_MAX_RESULTS", "12")))

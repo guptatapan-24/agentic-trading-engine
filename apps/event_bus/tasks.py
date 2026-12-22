@@ -30,20 +30,41 @@ def publish_outbox_events():
         raise
 
 
-@shared_task
-def compact_operational_records():
+def latest_broker_snapshot_ids():
+    """Each account's newest completed position snapshot. Never compacted, however old: rebalancing, books cleanup and
+    the intelligence layer read it as the broker's current positions."""
+    from apps.broker_gateway.models import BrokerPositionSnapshot
+    ids=[]
+    accounts=BrokerPositionSnapshot.objects.filter(status="COMPLETED").values_list("broker_account_id",flat=True).distinct()
+    for account_id in accounts:
+        latest=(BrokerPositionSnapshot.objects.filter(broker_account_id=account_id,status="COMPLETED")
+                .order_by("-completed_at","-pk").values_list("pk",flat=True).first())
+        if latest is not None:
+            ids.append(latest)
+    return ids
+
+
+def operational_compaction_rules(now=None):
+    """What compaction may delete: only records past their retention that nothing reads again."""
     from apps.audit.models import OutboxEvent
     from apps.broker_gateway.models import BrokerPositionSnapshot
     from apps.event_bus.models import StreamHealthMetric
-    now=timezone.now();limit=settings.OPERATIONAL_COMPACTION_BATCH_SIZE
-    rules=[
+    now=now or timezone.now()
+    return [
         ("published_outbox",OutboxEvent.objects.filter(status="PUBLISHED",
             published_at__lt=now-timedelta(days=settings.OUTBOX_RETENTION_DAYS))),
         ("completed_broker_snapshots",BrokerPositionSnapshot.objects.filter(status="COMPLETED",
-            completed_at__lt=now-timedelta(days=settings.BROKER_SNAPSHOT_RETENTION_DAYS))),
+            completed_at__lt=now-timedelta(days=settings.BROKER_SNAPSHOT_RETENTION_DAYS))
+            .exclude(pk__in=latest_broker_snapshot_ids())),
         ("stale_stream_health",StreamHealthMetric.objects.filter(
             observed_at__lt=now-timedelta(days=settings.STREAM_HEALTH_RETENTION_DAYS))),
     ]
+
+
+@shared_task
+def compact_operational_records():
+    limit=settings.OPERATIONAL_COMPACTION_BATCH_SIZE
+    rules=operational_compaction_rules()
     deleted={}
     for name,query in rules:
         ids=list(query.order_by("pk").values_list("pk",flat=True)[:limit])

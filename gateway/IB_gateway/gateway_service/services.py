@@ -39,12 +39,36 @@ CLAIM_TIER = Case(
 ABANDONABLE_COMMANDS = {"OPTION_QUOTES"}
 
 
+# Every refresh (BROKER_REFRESH_SECONDS) writes one row of each of these, so they are most of the event table. Only
+# the newest row of each type is ever read again (the /accounts, /positions, /orders ... views); the Backend has
+# consumed every acknowledged one.
+SNAPSHOT_EVENT_PREFIX = "snapshot."
+SNAPSHOT_EVENT_TYPES = (
+    "snapshot.accounts", "snapshot.account_summary", "snapshot.open_orders", "snapshot.completed_orders",
+    "snapshot.executions", "snapshot.positions_all", "snapshot.positions",
+)
+
+
+def latest_snapshot_event_ids():
+    """The newest event of each snapshot type. Never compacted, however old: the views serve it as current state."""
+    ids = []
+    for event_type in SNAPSHOT_EVENT_TYPES:
+        latest = GatewayEvent.objects.filter(event_type=event_type).order_by("-id").values_list("id", flat=True).first()
+        if latest is not None:
+            ids.append(latest)
+    return ids
+
+
 def compact_gateway_operational_records(now=None):
     from django.conf import settings
     now=now or timezone.now();limit=settings.GATEWAY_COMPACTION_BATCH_SIZE
+    keep=latest_snapshot_event_ids()
     rules=[
+        ("acknowledged_snapshots",GatewayEvent.objects.filter(acknowledged=True,
+            event_type__startswith=SNAPSHOT_EVENT_PREFIX,
+            created_at__lt=now-timedelta(hours=settings.GATEWAY_SNAPSHOT_RETENTION_HOURS)).exclude(pk__in=keep)),
         ("acknowledged_events",GatewayEvent.objects.filter(acknowledged=True,
-            created_at__lt=now-timedelta(days=settings.GATEWAY_EVENT_RETENTION_DAYS))),
+            created_at__lt=now-timedelta(days=settings.GATEWAY_EVENT_RETENTION_DAYS)).exclude(pk__in=keep)),
         ("health_snapshots",GatewayHealthSnapshot.objects.filter(
             created_at__lt=now-timedelta(days=settings.GATEWAY_HEALTH_RETENTION_DAYS))),
     ]
