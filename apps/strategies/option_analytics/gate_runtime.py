@@ -31,6 +31,10 @@ The band-break exit and the profit target of the ``BAND`` profile (ATR band plan
 added by ``evaluate_exit_with_band``, around the analyst's gate. The vendored gate is not edited; its reason codes stay as
 they are and the new ones live in ``BandExitReason``.
 
+The condor profit lock (analyst, "Nifty iron condor: what went wrong with the exits", 22 Dec 2026) is the same kind of
+step, for iron condors on every timeframe (``condor_lock_applies``): arms at 50% of the credit captured at tradable
+prices, exits when capture falls 20 points below its best. Code ``CONDOR_PROFIT_LOCK``, state in ``saved["condor_lock"]``.
+
 The iron guard (analyst, 22 Dec 2026: spot guard on the short strikes, credit loss limit, profit target, profit lock,
 pre-expiry carry; ``iron_guard``) is added the same way, for iron butterflies and condors on 1-minute bars
 (``iron_guard_applies``). Its codes live in ``GuardExitReason`` and its state in ``saved["guard"]``; with it off the
@@ -326,6 +330,45 @@ class GuardExitReason(str, Enum):
     PRE_EXPIRY_CARRY = iron_guard.PRE_EXPIRY_CARRY
 
 
+class CondorLockReason(str, Enum):
+    """Reason code of the condor profit lock (`iron_guard.condor_profit_lock`)."""
+
+    CONDOR_PROFIT_LOCK = iron_guard.CONDOR_PROFIT_LOCK
+
+
+def condor_lock_applies(parameters, position) -> bool:
+    """On (`condor_profit_lock_enabled`, default true) for an iron condor only: a short put strike below the short call
+    strike, both wings held. An iron butterfly (one short strike), a credit spread or anything else is never locked."""
+    if position is None or not boolean((parameters or {}).get("condor_profit_lock_enabled", True)):
+        return False
+    shorts = position.short_strikes()
+    if Right.PUT not in shorts or Right.CALL not in shorts or not shorts[Right.PUT] < shorts[Right.CALL]:
+        return False
+    return len(position.legs) == 4
+
+
+def exec_capture_pct(metrics):
+    """Capture in percent of the credit at tradable prices (shorts at the ask, wings at the bid), from the gate's own
+    `cost_to_close_exec`. None when the gate had no fresh quotes this bar."""
+    cost, credit = (metrics or {}).get("cost_to_close_exec"), (metrics or {}).get("entry_credit")
+    if cost is None or not credit:
+        return None
+    return (float(credit) - float(cost)) / float(credit) * 100.0
+
+
+def _run_condor_lock(snapshot, decision, prior, *, parameters):
+    """One bar of the condor profit lock, idempotent like `evaluate_exit`."""
+    prior = prior if isinstance(prior, dict) else {}
+    bar_key = snapshot.ts.isoformat()
+    state = iron_guard.CondorLockState.from_dict(prior.get("before") if prior.get("bar") == bar_key else prior.get("after"))
+    before = state.to_dict()
+    verdict = iron_guard.condor_profit_lock(
+        now=snapshot.ts.astimezone(IST), capture_pct=exec_capture_pct(decision.metrics), state=state,
+        cfg=iron_guard.CondorLockConfig.from_parameters(parameters),
+    )
+    return verdict, {"bar": bar_key, "before": before, "after": state.to_dict()}
+
+
 IRON_GUARD_MODES = ("AUTO", "ON", "OFF")
 IRON_GUARD_AUTO_TIMEFRAMES = frozenset({"1m"})
 
@@ -402,6 +445,8 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
     spot rules (SPOT_GUARD, PRE_EXPIRY_CARRY) exit on a hold or a stale-quote deferral and skip the marks check, like the
     band break; its P&L rules (LOSS_LIMIT, PROFIT_TARGET, PROFIT_LOCK) turn only a plain hold into an exit and go through
     the marks check. An exit the gate already decided is kept. A hold's text gets the guard line appended.
+    The condor profit lock (`condor_lock_applies`: iron condors, any timeframe) runs next: it turns only a plain hold into
+    a normal exit (`CONDOR_PROFIT_LOCK`) and goes through the marks check; a bar without fresh quotes is skipped.
     `timeframe` is the strategy's bar timeframe; `atr_today` is today's ATR14 (the session band's), None if unknown.
 
     With the switches off and a profile other than `BAND` the decision returned is the gate's own, untouched.
@@ -415,6 +460,9 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
     guard_on = iron_guard_applies(parameters, timeframe, position)
     if guard_on:   # carried unchanged through bars the guard does not run on (outside the session)
         state = {**state, "guard": (saved or {}).get("guard")}
+    lock_on = condor_lock_applies(parameters, position)
+    if lock_on:    # likewise for the condor profit lock
+        state = {**state, "condor_lock": (saved or {}).get("condor_lock")}
     if decision.reason in _KEPT_AS_DECIDED:
         return decision, state
     if boolean(parameters.get("band_exit_enabled", False)) and entry_band is not None:
@@ -455,6 +503,16 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
             decision = guarded
         elif plain_hold:
             decision = replace(decision, detail=f"{decision.detail}; {verdict.detail}")
+    if lock_on:
+        verdict, state["condor_lock"] = _run_condor_lock(snapshot, decision, (saved or {}).get("condor_lock"),
+                                                         parameters=parameters)
+        decision = replace(decision, metrics={**decision.metrics, **verdict.metrics})
+        if decision.action == ExitAction.HOLD and decision.reason == ExitReason.HOLD:
+            if verdict.fired:   # a normal (not protective) close of all four legs, shorts first; marks check below
+                decision = gate._exit(position, snapshot, CondorLockReason(verdict.code), verdict.detail,
+                                      protective=False, alert=False, allow_abandon=False, metrics=decision.metrics)
+            elif verdict.metrics:
+                decision = replace(decision, detail=f"{decision.detail}; {verdict.detail}")
     if str(parameters.get("exit_profile") or "").upper() == "BAND" and decision.reason == ExitReason.HOLD:
         target = _number(parameters, "band_profit_target_capture", 0.70)
         capture = decision.metrics.get("capture")

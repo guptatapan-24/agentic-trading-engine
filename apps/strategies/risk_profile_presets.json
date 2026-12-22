@@ -74,6 +74,9 @@
     "rps_selection_a3_uses_shorts": false,
     "band_anchor": "DAILY_BAR",
     "iron_guard_mode": "AUTO",
+    "condor_profit_lock_enabled": true,
+    "condor_lock_arm_pct": 50,
+    "condor_lock_giveback_pct": 20,
     "dhan_security_id": null,
     "dhan_segment": null
   },
