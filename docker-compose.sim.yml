@@ -6,7 +6,7 @@ name: finflock-sim
 #   docker compose -f docker-compose.sim.yml --env-file .env.local-stack up -d
 #
 # Images: finflock-trading-engine:sim-local (repo root, linux/amd64) and finflock-broker:sim-local
-# (gateway/finflock_broker). "Log in" once a day (the token expires at 06:00 IST, like a real Kite token):
+# (gateway/finflock_broker, the normal image: the simulator is not in it and is mounted below). "Log in" once a day (the token expires at 06:00 IST, like a real Kite token):
 #   docker compose -f docker-compose.sim.yml --env-file .env.local-stack exec backend python manage.py shell -c \
 #   "from apps.broker_gateway.models import BrokerGatewaySession as S; from apps.broker_gateway.zerodha import \
 #   store_kite_token, push_kite_token; s=S.objects.get(child_container_name='finflock-broker'); \
@@ -126,7 +126,10 @@ services:
       NSE_TRADING_HOLIDAYS: "2026-01-15,2026-01-26,2026-03-03,2026-03-26,2026-03-31,2026-04-03,2026-04-14,2026-05-01,2026-05-28,2026-06-26,2026-09-14,2026-10-02,2026-10-20,2026-11-10,2026-11-24,2026-12-25"
       PORT: 8080
     ports: ["127.0.0.1:18094:8080"]
-    volumes: ["sim_finflock:/data"]
+    # The simulator is test-only and left out of the image (gateway/finflock_broker/.dockerignore): mount it here.
+    volumes:
+      - sim_finflock:/data
+      - ./gateway/finflock_broker/broker/finflock/simulator.py:/app/broker/finflock/simulator.py:ro
     restart: unless-stopped
     logging: *default-logging
   backend:
