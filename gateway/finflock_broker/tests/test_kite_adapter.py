@@ -294,3 +294,25 @@ def test_yesterdays_day_candle_counts_as_closed_after_the_session_close():
     assert day(ist(22, 2, 0)) == [date(2026, 12, 18), date(2026, 12, 21)]
     assert day(ist(22, 15, 29)) == [date(2026, 12, 18), date(2026, 12, 21)]
     assert day(ist(22, 15, 30)) == [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]
+
+
+CONTFUT = {"symbol": "NIFTY50", "asset_class": "CONTFUT", "exchange": "NSE", "currency": "INR"}
+
+
+def test_contfut_qualifies_as_the_front_month_future_and_rolls_after_expiry(connected):
+    """F2: the board engine asks for the front-month future as IBKR's CONTFUT."""
+    row = connected.qualify_contract(CONTFUT)
+    assert (row["local_symbol"], row["expiration"], row["lot_size"]) == ("NIFTY26DECFUT", "20261229", 65)
+    # After the 15:30 IST close of the expiry day the next month is the front month.
+    connected.test_clock.now = datetime(2026, 12, 29, 15, 30, tzinfo=cal.IST).astimezone(timezone.utc)
+    assert connected.qualify_contract(CONTFUT)["local_symbol"] == "NIFTY27JANFUT"
+
+
+def test_contfut_daily_history_uses_kites_continuous_candles(connected, kite):
+    payload = {**CONTFUT, "bar_size": "1 day", "duration": "2 Y", "what_to_show": "TRADES", "use_rth": True}
+    result = connected.historical_bars(payload)
+    calls = [c for c in kite.calls if c[1].startswith("/instruments/historical/")]
+    assert calls and all(c[1] == "/instruments/historical/13245602/day" and c[2]["continuous"] == 1 for c in calls)
+    assert len(result["bars"]) > 400
+    with pytest.raises(ValueError):
+        connected.historical_bars({**payload, "bar_size": "5 mins", "duration": "2 D"})
