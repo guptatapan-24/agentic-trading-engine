@@ -272,6 +272,58 @@ def _own_market_data_staleness(blocker, instance):
     return bool(stale) and all(row.get("strategy_id") == instance.pk for row in stale)
 
 
+#: States in which a strategy has asked for market data but cannot have received any yet.
+_WARMING_UP_STATES = frozenset({"ACTIVATING", "SUBSCRIBING", "WARMING_UP"})
+#: Exchanges that follow the shared NSE trading calendar (09:15-15:30 IST, NSE holidays).
+_NSE_CALENDAR_EXCHANGES = frozenset({"NSE", "NFO", "BSE", "BFO"})
+
+
+def _nse_session_open(now):
+    from zoneinfo import ZoneInfo
+    from apps.scorecard.calendar_service import Calendar
+    return Calendar().is_open(now.astimezone(ZoneInfo("Asia/Kolkata")))
+
+
+def _excused_activation_blocker(blocker, instance, peers, now):
+    """Whether an enable may go ahead despite this readiness blocker.
+
+    `peers` maps every other enabled execution strategy to (state, instrument exchange). Missing market data blocks an
+    enable only when it comes from a strategy that could have data now: not one still warming up, and not one whose
+    NSE/BSE session is closed (no ticks arrive then). This applies to the enable preflight only; nothing is excused for
+    a running strategy on an open market, and every other blocker still blocks.
+    """
+    code = blocker.get("code")
+    if code not in {"MARKET_DATA_STALE", "MARKET_RAW_PRODUCER_HEARTBEAT_STALE"}:
+        return False
+    if code == "MARKET_DATA_STALE":
+        if _own_market_data_staleness(blocker, instance):
+            return True
+        stale = (blocker.get("details") or {}).get("strategies") or []
+        if not stale:
+            return False
+        others = {row.get("strategy_id") for row in stale} - {instance.pk}
+    else:
+        others = set(peers) - {instance.pk}
+    session_open = None
+    for pk in others:
+        state, exchange = peers.get(pk, (None, None))
+        if state in _WARMING_UP_STATES:
+            continue
+        if str(exchange or "").upper() not in _NSE_CALENDAR_EXCHANGES:
+            return False
+        if session_open is None:
+            session_open = _nse_session_open(now)
+        if session_open:
+            return False
+    return True
+
+
+def _activation_peers(instance):
+    rows = (StrategyInstance.objects.filter(enabled=True, execution_mode__in=["PAPER", "LIVE"])
+            .exclude(pk=instance.pk).values_list("pk", "state", "instrument__exchange"))
+    return {pk: (state, exchange) for pk, state, exchange in rows}
+
+
 def _validate_activation(instance):
     mode=require_portfolio_execution_mode(instance.portfolio,instance.execution_mode)
     require_live_trading_allowed(mode)
@@ -281,9 +333,11 @@ def _validate_activation(instance):
     if preflight_enabled:
         from apps.execution.readiness import collect_execution_readiness
         readiness=collect_execution_readiness()
+        peers=_activation_peers(instance)
+        now=timezone.now()
         blockers=[
             item for item in readiness["blockers"]
-            if not _own_market_data_staleness(item, instance)
+            if not _excused_activation_blocker(item, instance, peers, now)
         ]
         if blockers:
             codes=",".join(sorted({item["code"] for item in blockers}))
