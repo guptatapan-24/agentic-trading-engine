@@ -30,6 +30,11 @@ Engine adaptations (each one is listed in hard_exits.md, section 4):
 The band-break exit and the profit target of the ``BAND`` profile (ATR band plan, phase 4) and the mark check (phase 6) are
 added by ``evaluate_exit_with_band``, around the analyst's gate. The vendored gate is not edited; its reason codes stay as
 they are and the new ones live in ``BandExitReason``.
+
+The iron guard (analyst, 22 Dec 2026: spot guard on the short strikes, credit loss limit, profit target, profit lock,
+pre-expiry carry; ``iron_guard``) is added the same way, for iron butterflies and condors on 1-minute bars
+(``iron_guard_applies``). Its codes live in ``GuardExitReason`` and its state in ``saved["guard"]``; with it off the
+decision and the saved state are exactly what they were.
 """
 
 from __future__ import annotations
@@ -37,11 +42,11 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import asdict, replace
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 
-from . import band_engine
+from . import band_engine, iron_guard
 from .finflock_options import (
     DEFAULT_HOLIDAYS_2026, IST, ExitAction, ExitDecision, ExitGate, ExitPolicyConfig, ExitReason, Leg, LegQuote,
     MarketSnapshot, NseCalendar, Position, PositionState, Right, Side, Structure,
@@ -310,7 +315,75 @@ def exec_locked_profit_rs(position, snapshot, metrics):
         return None
 
 
-def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_band, bar_close, bar_end, parameters):
+# ------------------------------------------------------------------------------------------------- iron guard
+class GuardExitReason(str, Enum):
+    """Reason codes of the iron guard (`iron_guard`). The vendored `ExitReason` is not extended."""
+
+    LOSS_LIMIT = iron_guard.LOSS_LIMIT
+    SPOT_GUARD = iron_guard.SPOT_GUARD
+    PROFIT_TARGET = iron_guard.PROFIT_TARGET
+    PROFIT_LOCK = iron_guard.PROFIT_LOCK
+    PRE_EXPIRY_CARRY = iron_guard.PRE_EXPIRY_CARRY
+
+
+IRON_GUARD_MODES = ("AUTO", "ON", "OFF")
+IRON_GUARD_AUTO_TIMEFRAMES = frozenset({"1m"})
+
+
+def iron_guard_mode(parameters) -> str:
+    raw = str((parameters or {}).get("iron_guard_mode") or "AUTO").strip().upper()
+    return raw if raw in IRON_GUARD_MODES else "AUTO"
+
+
+def iron_guard_applies(parameters, timeframe, position) -> bool:
+    """AUTO (the default): on for 1-minute strategies only, so 5-minute and slower strategies keep exactly today's exits.
+    ON / OFF force it. Only a two-sided structure (a short put and a short call: iron butterfly, iron condor) is guarded;
+    a one-sided credit spread never is."""
+    mode = iron_guard_mode(parameters)
+    if mode == "OFF" or position is None:
+        return False
+    shorts = position.short_strikes()
+    if Right.PUT not in shorts or Right.CALL not in shorts:
+        return False
+    return mode == "ON" or str(timeframe) in IRON_GUARD_AUTO_TIMEFRAMES
+
+
+def atr_from_band_id(band_id, session_date):
+    """Today's ATR14 from a session band id (`YYYYMMDD:prior_close:atr14`), or None when the id is not today's."""
+    try:
+        day, _, atr = str(band_id).split(":")
+        if datetime.strptime(day, "%Y%m%d").date() != session_date:
+            return None
+        value = float(atr)
+        return value if value > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_iron_guard(gate: ExitGate, position, snapshot, decision, prior, *, atr_today, parameters):
+    """One bar of the iron guard, idempotent like `evaluate_exit`: a retried bar starts from the state before it."""
+    prior = prior if isinstance(prior, dict) else {}
+    bar_key = snapshot.ts.isoformat()
+    state = iron_guard.GuardState.from_dict(prior.get("before") if prior.get("bar") == bar_key else prior.get("after"))
+    before = state.to_dict()
+    if atr_today:
+        atr, source = float(atr_today), "TODAY"
+    elif snapshot.atr14:
+        atr, source = float(snapshot.atr14), "ENTRY"
+    else:
+        atr, source = None, "NONE"
+    shorts = position.short_strikes()
+    verdict = iron_guard.evaluate(
+        now=snapshot.ts.astimezone(IST), spot=float(snapshot.spot), capture=decision.metrics.get("capture"),
+        short_put=shorts[Right.PUT], short_call=shorts[Right.CALL], credit=position.entry_credit, atr=atr,
+        atr_source=source, expiry=position.expiry, next_trading_day=gate.cal.next_trading_day, state=state,
+        cfg=iron_guard.GuardConfig.from_parameters(parameters),
+    )
+    return verdict, {"bar": bar_key, "before": before, "after": state.to_dict()}
+
+
+def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_band, bar_close, bar_end, parameters,
+                            timeframe=None, atr_today=None):
     """The analyst's gate, plus the band-break exit and the `BAND` profile's profit target.
 
     The gate always runs first (`evaluate_exit`), so its state moves exactly as it does today. Then, in the reference
@@ -325,6 +398,12 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
     that fail `check_marks` becomes a DEFER with reason `MARKS_INVALID` and an alert, unless the band is broken (above) or
     it is a time exit or the emergency exit (returned first). A hold stays a hold; it carries `marks_valid` in its metrics.
 
+    The iron guard (`iron_guard_applies`: iron butterflies and condors on 1-minute bars) runs after the band break. Its
+    spot rules (SPOT_GUARD, PRE_EXPIRY_CARRY) exit on a hold or a stale-quote deferral and skip the marks check, like the
+    band break; its P&L rules (LOSS_LIMIT, PROFIT_TARGET, PROFIT_LOCK) turn only a plain hold into an exit and go through
+    the marks check. An exit the gate already decided is kept. A hold's text gets the guard line appended.
+    `timeframe` is the strategy's bar timeframe; `atr_today` is today's ATR14 (the session band's), None if unknown.
+
     With the switches off and a profile other than `BAND` the decision returned is the gate's own, untouched.
     Returns (decision, saved) like `evaluate_exit`. `entry_band` is the band the trade was opened in (frozen at entry).
     """
@@ -332,9 +411,12 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
     locked_exec = exec_locked_profit_rs(position, snapshot, decision.metrics)
     if locked_exec is not None:
         decision = replace(decision, metrics={**decision.metrics, "locked_profit_exec_rs": locked_exec})
+    parameters = parameters or {}
+    guard_on = iron_guard_applies(parameters, timeframe, position)
+    if guard_on:   # carried unchanged through bars the guard does not run on (outside the session)
+        state = {**state, "guard": (saved or {}).get("guard")}
     if decision.reason in _KEPT_AS_DECIDED:
         return decision, state
-    parameters = parameters or {}
     if boolean(parameters.get("band_exit_enabled", False)) and entry_band is not None:
         lower, upper, buffer = band_triggers(position, entry_band, _number(parameters, "band_exit_buffer_atr", 0.10))
         close = None if bar_close in (None, "") else float(bar_close)
@@ -359,6 +441,20 @@ def evaluate_exit_with_band(gate: ExitGate, position, snapshot, saved, *, entry_
             return gate._exit(position, snapshot, broke[0], broke[1], protective=True, alert=True,
                               allow_abandon=False, metrics=metrics), state
         decision = replace(decision, metrics=metrics)
+    if guard_on:
+        verdict, state["guard"] = _run_iron_guard(gate, position, snapshot, decision, (saved or {}).get("guard"),
+                                                  atr_today=atr_today, parameters=parameters)
+        decision = replace(decision, metrics={**decision.metrics, **verdict.metrics})
+        plain_hold = decision.action == ExitAction.HOLD and decision.reason == ExitReason.HOLD
+        if verdict.fired and (plain_hold or (verdict.spot_based and decision.action == ExitAction.DEFER)):
+            guarded = gate._exit(position, snapshot, GuardExitReason(verdict.code), verdict.detail,
+                                 protective=verdict.protective, alert=verdict.protective, allow_abandon=False,
+                                 metrics=decision.metrics)
+            if verdict.spot_based:
+                return guarded, state
+            decision = guarded
+        elif plain_hold:
+            decision = replace(decision, detail=f"{decision.detail}; {verdict.detail}")
     if str(parameters.get("exit_profile") or "").upper() == "BAND" and decision.reason == ExitReason.HOLD:
         target = _number(parameters, "band_profit_target_capture", 0.70)
         capture = decision.metrics.get("capture")

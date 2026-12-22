@@ -653,16 +653,19 @@ def _exit_gate_context(instance, bar, *, gateway=None):
     entry_band = session_band.entry_band_context(
         instance.instrument, state_data.get("entry_band_id"), session_band.band_k(parameters),
     ) if gate_runtime.boolean(parameters.get("band_exit_enabled", False)) else None
+    # Read before the decision (it was read just after it): the iron guard sizes its guard on today's ATR14, which is in
+    # today's session band id. The view itself is display only and never raises.
+    live_view = _live_hold_view(instance, bar, legs, quotes, spot)
     decision, saved = gate_runtime.evaluate_exit_with_band(
         gate, position, snapshot, state_data.get("exit_gate_state"), entry_band=entry_band,
-        bar_close=bar.get("close"), bar_end=bar_end, parameters=parameters,
+        bar_close=bar.get("close"), bar_end=bar_end, parameters=parameters, timeframe=instance.timeframe,
+        atr_today=gate_runtime.atr_from_band_id(live_view.get("band_id"), bar_end.astimezone(ZoneInfo("Asia/Kolkata")).date()),
     )
     payload = gate_runtime.decision_payload(decision, profile=profile, stop_level=gate.stop_cost_to_close(position))
     if quote_error:
         payload["quote_error"] = quote_error
     if decision.alert:
         _record_exit_alert(instance, bar_end, payload)
-    live_view = _live_hold_view(instance, bar, legs, quotes, spot)
     payload["band_id"], payload["entry_band_id"] = live_view.get("band_id"), live_view.get("entry_band_id")
     return {
         "status": "EXIT_GATE_EXIT" if decision.is_exit else "HOLDING",

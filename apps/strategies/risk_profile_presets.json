@@ -73,6 +73,7 @@
     "band_wing_points": null,
     "rps_selection_a3_uses_shorts": false,
     "band_anchor": "DAILY_BAR",
+    "iron_guard_mode": "AUTO",
     "dhan_security_id": null,
     "dhan_segment": null
   },

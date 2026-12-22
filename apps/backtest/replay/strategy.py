@@ -354,7 +354,9 @@ class ReplayStrategy:
         # The replay's spot at a bar end is that minute's close, which is the bar's close.
         decision, saved = gate_runtime.evaluate_exit_with_band(
             gate, gate_position, snapshot, position["gate_state"], entry_band=entry_band, bar_close=spot, bar_end=at,
-            parameters=parameters,
+            parameters=parameters, timeframe=self.timeframe,
+            # Today's ATR14 for the iron guard: the session's band, built in begin_session (not the frozen entry band).
+            atr_today=gate_runtime.atr_from_band_id(getattr(self.band, "band_id", None), at.astimezone(IST).date()),
         )
         position["gate_state"] = saved
         return gate_runtime.decision_payload(decision, profile=profile, stop_level=gate.stop_cost_to_close(gate_position))

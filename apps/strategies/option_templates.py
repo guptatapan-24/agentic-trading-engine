@@ -205,6 +205,10 @@ COMMON_DEFAULTS = {
     # Band centre (ATR band plan, phase 8). DAILY_BAR is today's: the last daily bar's close. OFFICIAL_CLOSE (NIFTY 50
     # only) uses the previous trading day's close from the benchmark table, falling back to the bar with an alert.
     "band_anchor": "DAILY_BAR",
+    # Iron guard (analyst, 22 Dec 2026): spot guard on the short strikes, credit loss limit, profit target and lock, and no
+    # carry of a breached position into expiry, for iron butterflies and condors. AUTO turns it on for 1-minute strategies
+    # only; every other timeframe keeps today's exits. Thresholds: `iron_guard_<field>` overrides of `iron_guard.GuardConfig`.
+    "iron_guard_mode": "AUTO",
 }
 
 
@@ -293,6 +297,7 @@ def option_parameter_schema():
             "band_wing_points": {"type": ["number", "null"], "exclusiveMinimum": 0, "title": "Band strikes: wing width in points (empty: the template's wing)", "default": None},
             "rps_selection_a3_uses_shorts": {"type": "boolean", "title": "A3_BANDFIT: measure the distance between the shorts, not the wing width", "default": False},
             "band_anchor": {"type": "string", "enum": ["DAILY_BAR", "OFFICIAL_CLOSE"], "title": "Band centre: the last daily bar's close, or NSE's official close of the previous trading day (NIFTY 50)", "default": "DAILY_BAR"},
+            "iron_guard_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Iron guard for iron butterflies and condors (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },
