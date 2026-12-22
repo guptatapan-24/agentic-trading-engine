@@ -23,6 +23,9 @@ EXPIRY = date(2026, 12, 22)
 BAND = band_engine.BandContext(date(2026, 12, 15), 25885.85, 320.43, 0.75)   # 25,645.53 to 26,126.17
 BUFFER = 0.10 * 320.43
 ON = {"band_exit_enabled": True}
+# The condor profit lock (22 Dec 2026) adds its own metrics and state to every condor bar. Tests that compare the band
+# wrapper with the plain gate byte for byte turn it off; tests/test_condor_profit_lock.py covers the lock itself.
+NO_LOCK = {"condor_profit_lock_enabled": False}
 
 # conid, strike, right, side sign, entry price. Credit 100 - 70 + 59.65 - 49.65 = 40.00; width 50; max loss 10.
 LEGS = (("LP", 25800, "P", 1, 70.00), ("SP", 25850, "P", -1, 100.00), ("SC", 26050, "C", -1, 59.65), ("LC", 26100, "C", 1, 49.65))
@@ -165,7 +168,7 @@ def test_a_single_sided_spread_watches_only_the_side_it_sold():
 
 def test_no_entry_band_means_no_band_exit_and_the_gate_decision_is_unchanged():
     plain = gate().evaluate(position(), snapshot(ist(17, 10, 0), 38.0), gate_runtime.PositionState.from_dict(None))
-    decision, _ = run(ist(17, 10, 0), cost=38.0, close=25791.15, band=None)
+    decision, _ = run(ist(17, 10, 0), cost=38.0, close=25791.15, band=None, parameters=NO_LOCK)
     assert without_exec_profit(decision) == plain
 
 
@@ -241,7 +244,7 @@ def without_exec_profit(decision):
 @pytest.mark.parametrize("profile", ["FAVOURABLE", "MAX_EV"])
 @pytest.mark.parametrize("when,cost,close", SCENARIOS)
 def test_with_the_switch_off_decisions_and_gate_state_equal_the_plain_gate(profile, when, cost, close):
-    parameters = {"exit_profile": profile}
+    parameters = {"exit_profile": profile, **NO_LOCK}
     plain_gate, plain_position = gate(parameters), position()
     plain = [gate_runtime.evaluate_exit(plain_gate, plain_position, snapshot(when, cost), None)]
     wrapped = [gate_runtime.evaluate_exit_with_band(
@@ -255,7 +258,7 @@ def test_the_gate_state_moves_the_same_with_the_switch_on():
     """The wrapper always runs the gate first, so the state after a band exit is the state the plain gate leaves."""
     when = ist(17, 10, 0)
     plain_decision, plain_saved = gate_runtime.evaluate_exit(gate(), position(), snapshot(when, 38.0), None)
-    decision, saved = run(when, cost=38.0, close=25791.15)
+    decision, saved = run(when, cost=38.0, close=25791.15, parameters=NO_LOCK)
     assert decision.reason.value == "BAND_BREAK_DOWN" and saved == plain_saved
 
 

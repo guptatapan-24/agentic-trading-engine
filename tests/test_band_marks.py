@@ -126,8 +126,11 @@ def test_a_missing_marks_decision_never_defers_a_stale_quote_deferral_twice():
                                                 (46.0, 25791.15, None), (3.6, 25950.0, None)])
 def test_with_the_switch_off_invalid_marks_change_nothing(cost, close, profile):
     when = ist(17, 10, 0)
-    off, saved_off = run(when, cost, close, {"band_exit_enabled": True}, profile=profile, wide=("SC",))
-    plain, saved_plain = run(when, cost, close, {"band_exit_enabled": True}, profile=profile)
+    # The condor profit lock (22 Dec 2026) reads tradable prices, so a wide book moves its numbers; it is off here so the
+    # test still isolates the marks switch. tests/test_condor_profit_lock.py covers the lock.
+    base = {"band_exit_enabled": True, "condor_profit_lock_enabled": False}
+    off, saved_off = run(when, cost, close, base, profile=profile, wide=("SC",))
+    plain, saved_plain = run(when, cost, close, base, profile=profile)
     assert (off.action, off.reason, off.detail, off.orders) == (plain.action, plain.reason, plain.detail, plain.orders)
     assert "marks_valid" not in off.metrics
     assert saved_off == saved_plain

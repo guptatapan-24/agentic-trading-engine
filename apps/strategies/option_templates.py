@@ -209,6 +209,11 @@ COMMON_DEFAULTS = {
     # carry of a breached position into expiry, for iron butterflies and condors. AUTO turns it on for 1-minute strategies
     # only; every other timeframe keeps today's exits. Thresholds: `iron_guard_<field>` overrides of `iron_guard.GuardConfig`.
     "iron_guard_mode": "AUTO",
+    # Condor profit lock (analyst, 22 Dec 2026): iron condors only. Arms once 50% of the credit is captured at tradable
+    # prices, then closes all four legs if capture falls 20 percentage points below its best.
+    "condor_profit_lock_enabled": True,
+    "condor_lock_arm_pct": 50,
+    "condor_lock_giveback_pct": 20,
 }
 
 
@@ -298,6 +303,9 @@ def option_parameter_schema():
             "rps_selection_a3_uses_shorts": {"type": "boolean", "title": "A3_BANDFIT: measure the distance between the shorts, not the wing width", "default": False},
             "band_anchor": {"type": "string", "enum": ["DAILY_BAR", "OFFICIAL_CLOSE"], "title": "Band centre: the last daily bar's close, or NSE's official close of the previous trading day (NIFTY 50)", "default": "DAILY_BAR"},
             "iron_guard_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Iron guard for iron butterflies and condors (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
+            "condor_profit_lock_enabled": {"type": "boolean", "title": "Condor profit lock (iron condors only)", "default": True},
+            "condor_lock_arm_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: arms at this % of the credit captured", "default": 50},
+            "condor_lock_giveback_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: exit after giving back this many points of capture", "default": 20},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },

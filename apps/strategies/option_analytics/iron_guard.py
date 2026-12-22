@@ -219,7 +219,91 @@ def evaluate(*, now: datetime, spot: float, capture: Optional[float], short_put:
                               f"{stale}", metrics)
 
 
+# =========================================================================================== condor profit lock
+# From the analyst's "Nifty iron condor: what went wrong with the exits" (22 Dec 2026) and his `iron_condor_engine.py`
+# (`profit_lock`). Trade 3 captured 65% of its credit on 22 Dec, nothing protected it, and it fell through zero to the
+# stop. The rule, for iron condors only (short put strike below short call strike), on every timeframe:
+#
+#   capture  = share of the credit kept if all four legs were closed NOW at tradable prices (shorts bought at the ask,
+#              wings sold at the bid), in percent of the credit
+#   best     = highest capture seen so far (every bar the gate had fresh quotes for)
+#   armed    = best has reached `arm_pct` (50)
+#   exit     = armed and capture <= best - `giveback_pct` (20 percentage points)
+#
+# Bars without fresh quotes (the gate defers) are skipped, as in his engine: stale prices never move `best` or trigger it.
+CONDOR_PROFIT_LOCK = "CONDOR_PROFIT_LOCK"
+LOCK_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class CondorLockConfig:
+    arm_pct: float = 50.0          # arms once the best capture reaches this share of the credit (percent)
+    giveback_pct: float = 20.0     # then exits when capture falls this many percentage points below the best
+
+    @classmethod
+    def from_parameters(cls, parameters) -> "CondorLockConfig":
+        """`condor_lock_arm_pct` / `condor_lock_giveback_pct` overrides. An unreadable or impossible pair keeps the defaults
+        (his engine refuses anything but 0 < giveback <= arm <= 100)."""
+        parameters = parameters or {}
+        try:
+            arm = float(parameters.get("condor_lock_arm_pct") if parameters.get("condor_lock_arm_pct") not in (None, "")
+                        else cls.arm_pct)
+            giveback = float(parameters.get("condor_lock_giveback_pct")
+                             if parameters.get("condor_lock_giveback_pct") not in (None, "") else cls.giveback_pct)
+        except (TypeError, ValueError):
+            return cls()
+        if not 0 < giveback <= arm <= 100:
+            return cls()
+        return cls(arm, giveback)
+
+
+@dataclass
+class CondorLockState:
+    best: Optional[float] = None       # best capture so far, percent of the credit
+    best_at: Optional[str] = None      # ISO time of that bar
+    armed: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data) -> "CondorLockState":
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            best = data.get("best")
+            return cls(None if best is None else float(best), data.get("best_at"), bool(data.get("armed")))
+        except (TypeError, ValueError):
+            return cls()
+
+
+def condor_profit_lock(*, now: datetime, capture_pct: Optional[float], state: CondorLockState,
+                       cfg: Optional[CondorLockConfig] = None) -> GuardVerdict:
+    """One bar of the lock. `capture_pct` is the capture at tradable prices in percent, None when the gate had no fresh
+    quotes (then nothing moves and nothing fires). Mutates `state`. The same arithmetic as his `profit_lock`."""
+    cfg = cfg or CondorLockConfig()
+    if capture_pct is None:
+        return GuardVerdict(None, "condor profit lock skipped: no fresh prices", {})
+    capture = float(capture_pct)
+    if state.best is None or capture > state.best:
+        state.best, state.best_at = capture, now.isoformat()
+    state.armed = state.armed or state.best >= cfg.arm_pct - LOCK_EPS
+    floor = state.best - cfg.giveback_pct if state.armed else None
+    metrics = {"condor_lock_capture_pct": round(capture, 2), "condor_lock_best_pct": round(state.best, 2),
+               "condor_lock_armed": 1.0 if state.armed else 0.0}
+    if floor is not None:
+        metrics["condor_lock_floor_pct"] = round(floor, 2)
+    if floor is not None and capture <= floor + LOCK_EPS:
+        when = (state.best_at or "")[:16].replace("T", " ")
+        return GuardVerdict(CONDOR_PROFIT_LOCK, f"capture {capture:.0f}% <= floor {floor:.0f}% (best {state.best:.0f}% at "
+                                                f"{when} less {cfg.giveback_pct:g} points)", metrics)
+    text = (f"condor lock: capture {capture:.0f}%, best {state.best:.0f}%, "
+            + (f"floor {floor:.0f}%" if floor is not None else f"not armed (arms at {cfg.arm_pct:g}%)"))
+    return GuardVerdict(None, text, metrics)
+
+
 __all__ = [
     "GuardConfig", "GuardState", "GuardVerdict", "evaluate", "guard_points",
     "LOSS_LIMIT", "SPOT_GUARD", "PROFIT_TARGET", "PROFIT_LOCK", "PRE_EXPIRY_CARRY",
+    "CONDOR_PROFIT_LOCK", "CondorLockConfig", "CondorLockState", "condor_profit_lock",
 ]
