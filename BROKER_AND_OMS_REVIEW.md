@@ -2,7 +2,7 @@
 
 Date: 18 Dec 2026. Branch `zerodha_backend` at `a003497`.
 
-Updated 22 Dec 2026: findings E1 to E9 and Phase 6 added. They come from the first stress test on the Kite simulator (`KITE_SIMULATOR_PLAN.md`, Phase 1). Their line numbers are for branch `rachit-20261222-sim-phase1-stress-test` at `7523cd9`.
+Updated 22 Dec 2026: findings E1 to E9 and Phase 5 added. They come from the first stress test on the Kite simulator (`KITE_SIMULATOR_PLAN.md`, Phase 1). Their line numbers are for branch `rachit-20261222-sim-phase1-stress-test` at `7523cd9`.
 
 This file has two parts:
 
@@ -56,11 +56,11 @@ Line numbers are for commit `a003497`. If a line has moved, find the quoted code
 | H5 | Low | OMS sync | Two portfolios for the same account and session can be created; positions are then doubled |
 | H6 | Low | Bars | An out-of-order tick lowers the volume baseline; volume is counted twice |
 | H7 | Low | Paper broker | What-if without legs accepts a negative quantity |
-| E1 | High | Board engine | The board engine treats only `DU...` accounts as paper, so it cannot paper-trade on a Zerodha (`FFP-...`) session. **Fixed on the Phase 6 branch** |
-| E2 | Medium | Board engine / broker | The board engine asks for the front-month future as `CONTFUT`; the FinFlock broker refused it. **Fixed on the Phase 6 branch** |
-| E3 | Medium | Strategy enable | Enabling a strategy is refused while any other strategy has no data yet (warming up, or market closed). **Fixed on the Phase 6 branch** |
-| E4 | Low | Broker history | A day candle counts as still forming until 05:30 IST the next morning. **Fixed on the Phase 6 branch** |
-| E5 | Medium | Operator alerts | A strategy refused at enable stays BLOCKED and disabled; nothing retries it and no alert fires. **Alert added on the Phase 6 branch** |
+| E1 | High | Board engine | The board engine treats only `DU...` accounts as paper, so it cannot paper-trade on a Zerodha (`FFP-...`) session. **Fixed on the Phase 5 branch** |
+| E2 | Medium | Board engine / broker | The board engine asks for the front-month future as `CONTFUT`; the FinFlock broker refused it. **Fixed on the Phase 5 branch** |
+| E3 | Medium | Strategy enable | Enabling a strategy is refused while any other strategy has no data yet (warming up, or market closed). **Fixed on the Phase 5 branch** |
+| E4 | Low | Broker history | A day candle counts as still forming until 05:30 IST the next morning. **Fixed on the Phase 5 branch** |
+| E5 | Medium | Operator alerts | A strategy refused at enable stays BLOCKED and disabled; nothing retries it and no alert fires. **Alert added on the Phase 5 branch** |
 | E6 | High | Rebalancing | A steady target is rejected as `STALE_TARGET` after 15 minutes although the strategy re-confirms it every bar; its instrument is then frozen for every strategy |
 | E7 | Medium | Rebalancing | A strategy whose target weight is below the instrument drift threshold (default 1%) can never open a position, and nothing says so |
 | E8 | Medium (unverified) | Strategy warm-up | Three strategies were blocked by a warm-up timeout during the stress test; cause not confirmed |
@@ -97,7 +97,7 @@ Line numbers are for commit `a003497`. If a line has moved, find the quoted code
   2. Staff only for broker-session changes: one helper in `apps/broker_gateway/views.py` that returns 403 `{"code":"FORBIDDEN"}` unless `request.user.is_staff`. Use it on every state-changing broker-session endpoint (create, delete, credentials, reconnect, capital/reset/deposit, Zerodha login URL). `novnc_url` is only included in `serialize_session` for staff users. Plain GET of the session list stays open to logged-in users, without `novnc_url`.
   3. Before deploying, the owner marks the operator accounts as staff (`is_staff=True`).
 
-  If the owner chooses differently, write the decision under the Phase 1 results and implement that instead.
+  If the owner chooses differently, write the decision in the results of the phase that fixes A2 and implement that instead.
 - **Tests (first, failing):** `tests/test_broker_session_permissions.py`: a non-staff user gets 403 on each state-changing endpoint and no `novnc_url` in the list; a staff user gets the current behaviour; sign-up returns 403 when the setting is off and works when it is on. Existing tests that call these endpoints with a non-staff user must be updated to use a staff user. List them in the results.
 - **Out of scope:** the frontend may need to hide buttons for non-staff users; CSRF (`csrf_exempt` with SameSite=Lax cookies) is not changed here.
 
@@ -249,7 +249,7 @@ Line numbers are for commit `a003497`. If a line has moved, find the quoted code
 
 ### M. Margin, funds and price gates
 
-These change what the broker or the risk checks accept. Per the project rules they need a before/after replay (Phase 4).
+These change what the broker or the risk checks accept. Per the project rules they need a before/after replay (Phase 3).
 
 #### M1 (Medium-High): a REST quote is used whatever its age (B1 fix bypassed)
 
@@ -470,6 +470,8 @@ Found by running the whole stack on the Kite simulator (`docker-compose.sim.yml`
 
 ## Part 2: Fix plan
 
+The security findings (A1 to A3) are not in this plan for now (owner's decision, 22 Dec 2026). They stay in Part 1.
+
 ### Rules for every phase
 
 Follow these exactly. They come from the project's working rules.
@@ -491,7 +493,7 @@ Follow these exactly. They come from the project's working rules.
    ```
    Report the real counts. Any failure that is not in the baseline must be fixed or explained before the merge.
 8. **Order-path timing:** for phases that change `apps/oms`, `apps/execution/dispatch.py` or `apps/broker_gateway/sync.py`, compare timings before and after with `pytest tests/test_broker_command_dispatch.py tests/test_broker_sync.py -q --durations=15` (in the same container). No benchmark script for `apply_execution` exists in the repository. Nothing in the order path may get slower beyond noise; write both lists in the results.
-9. **Gate changes (Phase 4)** need the before/after replay described in that phase. If trades drop sharply, stop and report; do not merge.
+9. **Gate changes (Phase 3)** need the before/after replay described in that phase. If trades drop sharply, stop and report; do not merge.
 10. **Real data:** if a step needs the deployed database, Kite, or logs and they cannot be reached, do not guess. Leave the box unticked, write "Open: needs real data" with the exact command for the owner, and continue with the rest.
 11. **Close the phase:** tick only the boxes that were actually done and verified. Leave any other box unticked with the reason beside it. Write a "Phase N results" section under the phase (tests added, failing-then-passing counts, suite counts, timings, decisions, deviations). Commit that on the phase branch. A phase with unticked boxes is not merged unless the owner accepts the open items in writing (note it in the results).
 12. **Merge:** `git checkout zerodha_backend && git merge --no-ff <branch>`, then `git branch -d <branch>`. Delete the remote branch only if it was pushed. Never push and never open a pull request unless asked. Never delete `zerodha_backend`, `zerodha_frontend` or `main`.
@@ -503,7 +505,6 @@ Follow these exactly. They come from the project's working rules.
 
 No branch. Results go into this file on the Phase 1 branch, under "Phase 0 results". Run only SELECT statements. Replace nothing in the database.
 
-- [ ] Secrets: owner confirms which of `KITE_API_KEY`, `KITE_API_SECRET`, `BROKER_SESSION_ENCRYPTION_KEY`, `DJANGO_SECRET_KEY` the platform secret store sets in production. Check that the deployed `DJANGO_SECRET_KEY` is not the placeholder without printing it: `python -c "import os; print(os.environ.get('DJANGO_SECRET_KEY','') == 'replace-with-a-long-random-secret')"` in the backend container (expect `False`).
 - [ ] Stuck orders and held reservations (L1, L2, L3, M4), on the platform DB:
   ```sql
   SELECT status, COUNT(*) FROM oms_order WHERE status IN ('UNKNOWN','BROKER_BLOCKED') GROUP BY 1;
@@ -523,32 +524,13 @@ No branch. Results go into this file on the Phase 1 branch, under "Phase 0 resul
 - [ ] K1 evidence: in the backend logs since the last redeploy, count `zerodha_login stage=token_push_failed` and Zerodha sessions that went DISCONNECTED right after a child restart while holding an unexpired token.
 - [ ] M1 input: on a trading day during market hours, read Kite's REST quote for a far out-of-the-money NIFTY strike (owner runs it with their own access token; never paste the token here). Record the gap between now and both `timestamp` and `last_trade_time`. Record which field `Quote.exchange_time` is built from (read `quotes.py` and `kite_client.py`).
 - [ ] H1 input: on the next NIFTY expiry day, read the NIFTY 50 day candle (instrument token 256265) from Kite at about 15:31, 15:40 and 16:00 IST, and NSE's official close. Record all four numbers.
-- [ ] Replay baseline for Phase 4: run `docs/audit/phase2_replay_baseline.sql` on the deployed DB (replace `ffb_PREFIX_` with the session's prefix) and save the output. It gives orders by outcome and reason, fills and net P&L by day, and max drawdown.
+- [ ] Replay baseline for Phase 3: run `docs/audit/phase2_replay_baseline.sql` on the deployed DB (replace `ffb_PREFIX_` with the session's prefix) and save the output. It gives orders by outcome and reason, fills and net P&L by day, and max drawdown.
 
 ---
 
-### Phase 1: Security and Kite login (A1, A2, A3)
+### Phase 1: Kite session and market data (K1 to K5)
 
-Branch example: `rachit-20261218-phase1-broker-security`.
-
-- [ ] Baseline suite counts recorded.
-- [ ] A1 owner steps done before merge: Kite secret regenerated; new Fernet key generated; the store holds `KITE_API_KEY`, `KITE_API_SECRET`, new `BROKER_SESSION_ENCRYPTION_KEY`, old key as `BROKER_SESSION_ENCRYPTION_KEY_PREVIOUS`, real `DJANGO_SECRET_KEY`.
-- [ ] A1 test `tests/test_broker_secret_rotation.py` committed failing, then passing.
-- [ ] A1 `MultiFernet` in `crypto.py`; `rotate_broker_secrets` command; leaked key refused by hash in `configuration.py`.
-- [ ] A1 `.env.example`: the three values replaced by commented lines; `BROKER_SESSION_ENCRYPTION_KEY_PREVIOUS` documented as a commented line; no blank `KEY=` line.
-- [ ] A1 `tests/test_env_example_platform.py` passes on `KITE_API_KEY` and `KITE_API_SECRET`.
-- [ ] A2 owner decision recorded in the results (recommended: sign-up off by default, staff only for broker-session changes and noVNC links).
-- [ ] A2 test `tests/test_broker_session_permissions.py` committed failing, then passing; existing tests switched to a staff user where needed, listed in the results.
-- [ ] A2 `AUTH_SIGNUP_ENABLED=false` in `.env.example`; staff check on every state-changing broker-session endpoint; `novnc_url` for staff only.
-- [ ] A2 owner has marked the operator accounts as staff before deploy.
-- [ ] A3 tests committed failing, then passing; callback refuses a different Zerodha user and restores the previous token on `KITE_USER_MISMATCH`.
-- [ ] Both suites in Docker, counts recorded. Expected change from the baseline: the `KITE_API_SECRET` failure is gone.
-- [ ] After deploy: owner runs `python manage.py rotate_broker_secrets` once, checks a Zerodha session still connects, then removes `BROKER_SESSION_ENCRYPTION_KEY_PREVIOUS` from the store.
-- [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
-
-### Phase 2: Kite session and market data (K1 to K5)
-
-Branch example: `rachit-20261219-phase2-kite-session`.
+Branch example: `rachit-20261219-phase1-kite-session`.
 
 - [ ] Baseline suite counts recorded.
 - [ ] K1 test with the real `readyz` body committed failing, then passing; `child_waiting_for_login` reads `error.details`; old test mocks changed to the real shape.
@@ -560,9 +542,9 @@ Branch example: `rachit-20261219-phase2-kite-session`.
 - [ ] Live check after deploy (owner, during market hours): redeploy, confirm the Zerodha session returns to CONNECTED without a manual Kite login, and that 5-second bars keep arriving after pressing Reconnect. If not reachable, leave unticked with "Open: needs deployed check".
 - [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
 
-### Phase 3: Order lifecycle (L1 to L8)
+### Phase 2: Order lifecycle (L1 to L8)
 
-Branch example: `rachit-20261221-phase3-order-lifecycle`.
+Branch example: `rachit-20261221-phase2-order-lifecycle`.
 
 Do them in this order: L1, L3, L2 (L2's test checks the reservation release from L3), L4, L5, L6, L7, L8.
 
@@ -579,9 +561,9 @@ Do them in this order: L1, L3, L2 (L2's test checks the reservation release from
 - [ ] Phase 0 counts of stuck UNKNOWN / BROKER_BLOCKED orders and held reservations written in the results. If any exist on the deployed DB, write the owner's decision on how to clear them (this phase does not change existing rows).
 - [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
 
-### Phase 4: Margin, funds and price gates (M1 to M6)
+### Phase 3: Margin, funds and price gates (M1 to M6)
 
-Branch example: `rachit-20261222-phase4-margin-gates`.
+Branch example: `rachit-20261222-phase3-margin-gates`.
 
 M1, M3, M4 and M6 tighten a gate; M2 and M5 loosen one. All need the replay.
 
@@ -597,9 +579,9 @@ M1, M3, M4 and M6 tighten a gate; M2 and M5 loosen one. All need the replay.
 - [ ] Replay after: deploy to paper only after the owner agrees; run `docs/audit/phase2_replay_baseline.sql` again over a comparable window. Table in the results: trade count, rejections by reason (especially `FFP_INSUFFICIENT_FUNDS`, `FFP_NO_QUOTE` or the stale-quote reason, and the backend's HELD and REJECTED counts), net P&L, max drawdown, before and after. **If trades drop sharply, stop and report; do not merge.** If the replay cannot be run, leave this box unticked with "Open: needs deployed DB" and do not merge without the owner's written OK.
 - [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
 
-### Phase 5: Lower priority (H1 to H7)
+### Phase 4: Lower priority (H1 to H7)
 
-Branch example: `rachit-20261223-phase5-broker-hygiene`.
+Branch example: `rachit-20261223-phase4-broker-hygiene`.
 
 - [ ] Baseline suite counts recorded.
 - [ ] H1: Phase 0 expiry-day numbers available. If Kite's 15:31 close equals NSE's official close, write "not a defect" and close H1 without code. Otherwise test committed failing, then passing, and the settle-after time added (documented in the broker README).
@@ -612,9 +594,9 @@ Branch example: `rachit-20261223-phase5-broker-hygiene`.
 - [ ] Both suites in Docker, counts recorded; order-path timings for H4 and H5.
 - [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
 
-### Phase 6: Engine findings from the Kite simulator stress test (E1 to E9)
+### Phase 5: Engine findings from the Kite simulator stress test (E1 to E9)
 
-Started 22 Dec 2026 on branch `rachit-20261222-sim-phase1-stress-test`, as Phase 1 of `KITE_SIMULATOR_PLAN.md`. This is an exception to "do the phases in order": Phases 1 to 5 are not merged yet. Base and target are still `zerodha_backend`.
+Started 22 Dec 2026 on branch `rachit-20261222-sim-phase1-stress-test`, as Phase 1 of `KITE_SIMULATOR_PLAN.md`. This is an exception to "do the phases in order": Phases 1 to 4 are not merged yet. Base and target are still `zerodha_backend`.
 
 - [x] Branch created from `zerodha_backend` in sync with `origin/zerodha_backend` (`f1608d9`).
 - [ ] Baseline suite counts recorded. Not done before the first change. Last recorded before this branch: broker 171 passed, 2 skipped (`KITE_SIMULATOR_PLAN.md`).
@@ -641,7 +623,7 @@ Started 22 Dec 2026 on branch `rachit-20261222-sim-phase1-stress-test`, as Phase
 - [ ] Full suites in Docker, counts recorded. So far: broker 175 passed, 2 skipped. Backend run so far only for the touched files: `tests/strategy_engine` 115 passed, `tests/test_activation_recovery.py` 13 passed, `tests/test_operator_alerts.py` 22 passed. Full backend not run yet.
 - [ ] Results written, boxes ticked, merged with `--no-ff`, branch deleted.
 
-#### Phase 6 results so far (22 Dec 2026, 15:25 IST)
+#### Phase 5 results so far (22 Dec 2026, 15:25 IST)
 
 - **Commits on the branch:** each finding's test first, then its fix.
   - Tests: simulator out of the image, FFP accounts as paper, daily candle at 15:30, CONTFUT front month, enable not waiting on strategies without data, alert for refused enables.
