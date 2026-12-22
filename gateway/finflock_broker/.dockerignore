@@ -4,3 +4,4 @@ tests/
 *.sqlite3-*
 .env
 .pytest_cache/
+broker/finflock/simulator.py
