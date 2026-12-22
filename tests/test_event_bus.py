@@ -217,6 +217,8 @@ def test_compaction_deletes_only_expired_operational_records():
     account=BrokerAccount.objects.create(account_id="DU-COMPACT")
     snapshot=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="compact",status="COMPLETED",complete=True)
     BrokerPositionSnapshot.objects.filter(pk=snapshot.pk).update(completed_at=old)
+    newest=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="compact-newest",status="COMPLETED",
+        complete=True,completed_at=timezone.now())
     audit=AuditEvent.objects.create(event_type="immutable",actor="test",aggregate_type="test",aggregate_id="1",
         idempotency_key="audit-immutable")
     metric=StreamHealthMetric.objects.create(component="retired-worker",metric="heartbeat",status="STALE")
@@ -227,3 +229,34 @@ def test_compaction_deletes_only_expired_operational_records():
     assert OutboxEvent.objects.filter(pk=failed.pk).exists()
     assert not StreamHealthMetric.objects.filter(pk=metric.pk).exists()
     assert AuditEvent.objects.filter(pk=audit.pk).exists()
+    assert BrokerPositionSnapshot.objects.filter(pk=newest.pk).exists()
+
+
+@override_settings(BROKER_SNAPSHOT_RETENTION_DAYS=1,OPERATIONAL_COMPACTION_BATCH_SIZE=100)
+def test_compaction_keeps_each_accounts_newest_snapshot_however_old():
+    old=timezone.now()-timedelta(days=10)
+    account=BrokerAccount.objects.create(account_id="DU-QUIET")
+    older=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="quiet-1",status="COMPLETED",complete=True)
+    latest=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="quiet-2",status="COMPLETED",complete=True)
+    BrokerPositionSnapshot.objects.filter(pk=older.pk).update(completed_at=old-timedelta(days=1))
+    BrokerPositionSnapshot.objects.filter(pk=latest.pk).update(completed_at=old)
+    compact_operational_records()
+    assert not BrokerPositionSnapshot.objects.filter(pk=older.pk).exists()
+    assert BrokerPositionSnapshot.objects.filter(pk=latest.pk).exists()
+
+
+@override_settings(OUTBOX_RETENTION_DAYS=1,BROKER_SNAPSHOT_RETENTION_DAYS=1)
+def test_compact_backlog_dry_run_changes_nothing_and_apply_stops_at_retention():
+    old=timezone.now()-timedelta(days=2)
+    expired=[]
+    for n in range(5):
+        item=event(f"backlog-old-{n}");expired.append(item.pk)
+    OutboxEvent.objects.filter(pk__in=expired).update(status="PUBLISHED",published_at=old)
+    recent=event("backlog-recent");OutboxEvent.objects.filter(pk=recent.pk).update(status="PUBLISHED",published_at=timezone.now())
+    pending=event("backlog-pending");OutboxEvent.objects.filter(pk=pending.pk).update(created_at=old)
+    call_command("compact_backlog","--sleep","0","--batch-size","2","--skip-gateway")
+    assert OutboxEvent.objects.filter(pk__in=expired).count()==5
+    call_command("compact_backlog","--apply","--sleep","0","--batch-size","2","--skip-gateway")
+    assert not OutboxEvent.objects.filter(pk__in=expired).exists()
+    assert OutboxEvent.objects.filter(pk=recent.pk).exists()
+    assert OutboxEvent.objects.filter(pk=pending.pk).exists()
