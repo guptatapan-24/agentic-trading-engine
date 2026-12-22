@@ -21,7 +21,7 @@ from .conids import (
     DERIVATIVE_EXCHANGE, EQUITY_EXCHANGES, FNO_EXCHANGES, UNDERLYING_EXCHANGE, engine_symbol_for_index,
     engine_underlying_for_fno_name, fno_name_for_engine, kite_conid, kite_index_for_engine,
 )
-from .market_calendar import IST
+from .market_calendar import IST, expiry_close
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,7 @@ class InstrumentMaster:
                 break
         return results
 
-    def qualify(self, payload):
+    def qualify(self, payload, now=None):
         """Resolve an exact instrument for a contract request, or raise ValueError."""
         if payload.get("conid"):
             inst = self.by_conid_or_none(payload["conid"])
@@ -296,6 +296,15 @@ class InstrumentMaster:
                 if inst is not None and not inst.is_index:
                     return inst
             raise ValueError(f"Stock {symbol} is not in the Kite instrument master")
+        if asset == "CONTFUT":
+            # IBKR's continuous future: here the front month, the nearest future not yet past its expiry close.
+            name = str(payload.get("trading_class") or "").upper() or fno_name_for_engine(symbol)
+            fno_exchange = exchange if exchange in FNO_EXCHANGES else DERIVATIVE_EXCHANGE.get(exchange, "NFO")
+            now = now or datetime.now(timezone.utc)
+            live = [inst for inst in self.futures(name, fno_exchange) if inst.expiry and expiry_close(inst.expiry) > now]
+            if not live:
+                raise ValueError(f"No unexpired {name} future in the Kite instrument master")
+            return live[0]
         if asset in {"OPT", "FUT"}:
             if payload.get("local_symbol"):
                 for candidate in ([exchange] if exchange in FNO_EXCHANGES else []) + ["NFO", "BFO"]:

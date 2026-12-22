@@ -58,7 +58,7 @@ def _ist_naive(moment):
     return moment.astimezone(IST).replace(tzinfo=None)
 
 
-def fetch_candles(client, inst, seconds, start, end, *, now=None):
+def fetch_candles(client, inst, seconds, start, end, *, now=None, continuous=False):
     """Closed candles (start_utc, o, h, l, c, v) for `seconds` windows between start and end (aware datetimes)."""
     now = now or datetime.now(timezone.utc)
     interval = NATIVE_INTERVALS.get(seconds, "minute" if seconds == 3600 else None)
@@ -68,7 +68,8 @@ def fetch_candles(client, inst, seconds, start, end, *, now=None):
     candles, cursor = {}, start
     while cursor < end:
         chunk_end = min(end, cursor + span)
-        for row in client.historical(inst.token, interval, _ist_naive(cursor), _ist_naive(chunk_end)):
+        extra = {"continuous": True} if continuous else {}
+        for row in client.historical(inst.token, interval, _ist_naive(cursor), _ist_naive(chunk_end), **extra):
             stamp = row[0]
             if interval == "day":
                 local = stamp.astimezone(IST) if stamp.tzinfo else stamp
