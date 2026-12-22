@@ -279,3 +279,18 @@ def test_orders_through_adapter_and_what_if(connected, kite):
     assert state["open_orders"][0]["internal_id"] == "leg-1" and state["accounts"] == [{"account_id": "FFP-AB1234"}]
     events = connected.drain_order_events()
     assert events and events[0]["broker_status"] == "Submitted"
+
+
+def test_yesterdays_day_candle_counts_as_closed_after_the_session_close():
+    """F4: a day candle is closed at 15:30 IST of its date, not at 00:00 UTC of the next date (05:30 IST)."""
+    class DayKite:
+        def historical(self, token, interval, start, end):
+            return [(datetime(2026, 12, d, tzinfo=cal.IST), D(100), D(101), D(99), D(100), 1000) for d in (18, 21, 22)]
+
+    inst = type("Inst", (), {"token": 256265})()
+    day = lambda now: [row[0].date() for row in fetch_candles(DayKite(), inst, 86400, now - timedelta(days=10), now, now=now)]
+    ist = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=cal.IST).astimezone(timezone.utc)
+    assert day(ist(21, 20, 0)) == [date(2026, 12, 18), date(2026, 12, 21)]
+    assert day(ist(22, 2, 0)) == [date(2026, 12, 18), date(2026, 12, 21)]
+    assert day(ist(22, 15, 29)) == [date(2026, 12, 18), date(2026, 12, 21)]
+    assert day(ist(22, 15, 30)) == [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]
