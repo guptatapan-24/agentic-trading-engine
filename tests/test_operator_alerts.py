@@ -217,3 +217,30 @@ def test_endpoint_requires_login_and_is_get_only(client, settings):
     assert client.post("/api/v1/system/operator-alerts/").status_code == 405
     settings.API_LOGIN_REQUIRED = True
     assert client.get("/api/v1/system/operator-alerts/").status_code == 401
+
+
+def _refused(instance, *, retryable=True, reason="Execution readiness preflight failed: MARKET_DATA_STALE"):
+    from apps.strategies.models import StrategyAction
+    type(instance).objects.filter(pk=instance.pk).update(enabled=False, state="BLOCKED", block_reason=reason)
+    StrategyAction.objects.create(strategy_instance=instance, action="enable", idempotency_key=f"k-{instance.pk}",
+                                  request_hash="h", status="FAILED", retryable=retryable, last_error=reason,
+                                  completed_at=IN_SESSION)
+
+
+def test_a_strategy_refused_at_enable_for_a_reason_that_can_clear_raises_an_alert():
+    """F5 (KITE_SIMULATOR_PLAN.md): nothing retries a refused enable, so a person must enable it again."""
+    _, instance, _ = _book(_session("CONNECTED"), enabled=True, state="ACTIVATING")
+    _refused(instance)
+    alert = _codes(AFTER_HOURS)["STRATEGY_ENABLE_REFUSED"]
+    assert alert["severity"] == "WARNING"
+    assert instance.name in alert["detail"] and "MARKET_DATA_STALE" in alert["detail"]
+
+
+def test_no_enable_refused_alert_for_a_permanent_refusal_or_once_running():
+    s = _session("CONNECTED")
+    _, permanent, _ = _book(s, name="Permanent")
+    _refused(permanent, retryable=False, reason="Instrument does not have a qualified broker contract")
+    _, recovered, _ = _book(s, name="Recovered")
+    _refused(recovered)
+    type(recovered).objects.filter(pk=recovered.pk).update(enabled=True, state="FLAT", block_reason="")
+    assert "STRATEGY_ENABLE_REFUSED" not in _codes()
