@@ -8,7 +8,7 @@ from decimal import Decimal
 from .bars import resample
 from .kite_client import KiteError, KiteTokenError, parse_kite_time
 from .executor import MarketAccess
-from .market_calendar import IST
+from .market_calendar import IST, session_bounds
 from .quotes import Quote
 
 logger = logging.getLogger(__name__)
@@ -80,7 +80,10 @@ def fetch_candles(client, inst, seconds, start, end, *, now=None):
     rows = sorted(candles.values(), key=lambda row: row[0])
     if seconds == 3600:
         rows = resample(rows, 3600)
-    # A candle still forming is not a closed bar.
+    # A candle still forming is not a closed bar. A day candle (stamped 00:00 UTC of its IST date) closes at
+    # 15:30 IST of that date, not 24h after its stamp.
+    if interval == "day":
+        return [row for row in rows if session_bounds(row[0].date())[1] <= now]
     width = timedelta(seconds=seconds)
     return [row for row in rows if row[0] + width <= now]
 
