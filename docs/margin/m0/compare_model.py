@@ -3,8 +3,7 @@
 Needs numpy, pandas and scipy (the notebook's own imports); the gateway port in Phase M1 will not.
 
     python3 docs/margin/m0/compare_model.py \
-        --capture gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json \
-        --notebook ~/Downloads/Finflock_Zerodha_Margin_Calculator.ipynb
+        --capture gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
 
 Model inputs, all taken from the capture itself: spot = NIFTY 50 last price, previous close = its
 quote's ohlc.close, price scan range = the one-lot short futures SPAN / 65, leg premiums = last prices.
@@ -47,7 +46,7 @@ def legs_from_orders(m, orders, quotes):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--capture", required=True)
-    ap.add_argument("--notebook", required=True)
+    ap.add_argument("--notebook", default="docs/margin/Finflock_Zerodha_Margin_Calculator.ipynb")
     args = ap.parse_args(argv)
     m = load_model(args.notebook)
     cap = json.load(open(args.capture))

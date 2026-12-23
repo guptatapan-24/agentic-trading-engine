@@ -1,6 +1,6 @@
 # Margin calculator: options backtest and paper trading
 
-Status: draft, 23 December 2026. Source model: `Finflock_Zerodha_Margin_Calculator.ipynb` (scenario SPAN + NSE exposure + Zerodha account rules, within 3% of Zerodha's calculator on 14 baskets checked on 23 Dec 2026, never more than 0.7% below it).
+Status: draft, 23 December 2026. Source model: `docs/margin/Finflock_Zerodha_Margin_Calculator.ipynb` (scenario SPAN + NSE exposure + Zerodha account rules, within 3% of Zerodha's calculator on 14 baskets checked on 23 Dec 2026, never more than 0.7% below it).
 
 Goal: answer one question everywhere a strategy runs: **how much money must be in the account so this strategy never hits a margin shortfall**, at entry, while held, and on expiry day.
 
@@ -68,7 +68,7 @@ One branch per phase, as in the local workflow. Backend phases from `zerodha_bac
 #### Phase M0 results (branch `rachit-20261223-margin-m0-real-data`)
 
 - **Charges:** wrong in the code. `zerodha.com/charges` (fetched 23 Dec 2026) lists "NSE: 0.03553% (on premium)" for options and states no effective date. Raised as **S6** in `docs/audit/weekly_CAGR_and_broker_fix_plan.md` (Phase 6). Not changed here.
-- **Notebook reproduced** in a scratch venv from `~/Downloads/Finflock_Zerodha_Margin_Calculator.ipynb` (the notebook is not in the repo): §11 gives mean |error| 1.24%, worst 2.96%, lowest −0.71%, the same as its saved output.
+- **Notebook reproduced** in a scratch venv from `docs/margin/Finflock_Zerodha_Margin_Calculator.ipynb` (committed on this branch, unchanged from the user's copy): §11 gives mean |error| 1.24%, worst 2.96%, lowest −0.71%, the same as its saved output.
 - **Scripts** (in `docs/margin/m0/`):
   - `kite_basket_check.py`: standard library only. Sends the 4 baskets plus one short futures lot (only to get the price scan range, as §11 did) to `POST /margins/basket?consider_positions=false`, with the same order shape the broker sends (`market.py:basket_margin`). Also records the `NSE:NIFTY 50` quote (spot and previous close) and each leg's last price. Places nothing. Reads `KITE_API_KEY` / `KITE_ACCESS_TOKEN` or asks for them with a hidden prompt, and refuses to write a file that contains either one.
   - `compare_model.py`: runs the notebook's model on the capture with `exposure_notional` set to `prev_close`, `fixed` (23,997.35) and `spot`, and prints the exposure base Kite used per short order (exposure ÷ (rate × qty)). That base settles D1 on its own.
@@ -77,7 +77,7 @@ One branch per phase, as in the local workflow. Backend phases from `zerodha_bac
 
   ```bash
   python3 docs/margin/m0/kite_basket_check.py --out gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
-  python3 docs/margin/m0/compare_model.py --capture <that file> --notebook ~/Downloads/Finflock_Zerodha_Margin_Calculator.ipynb
+  python3 docs/margin/m0/compare_model.py --capture <that file>
   ```
 
   The first three boxes stay unticked until this has run. D1 is not settled.
