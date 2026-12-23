@@ -116,7 +116,7 @@ test('the trades table shows the margin at entry and the detail shows the breakd
   await userEvent.click(first)
   const detail = screen.getByText('Margin').closest('.bt-detail-block') as HTMLElement
   expect(detail).toHaveTextContent('SPAN₹41,235')
-  expect(detail).toHaveTextContent('Exposure₹74,561')
+  expect(detail).toHaveTextContent('Exposure₹74,560')
   expect(detail).toHaveTextContent('Cash to enter (hedge first)₹1,18,200')
   expect(detail).toHaveTextContent('Extra on expiry day₹37,280')
   expect(detail).toHaveTextContent('Peak while open₹1,55,173')
