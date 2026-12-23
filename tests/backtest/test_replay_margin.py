@@ -166,6 +166,7 @@ def test_required_deposit_and_binding_moment(run):
     assert capital["sessions_short"] == 2
     assert capital["lots_fit_starting_capital"] == 0
     assert capital["starting_capital"] == "100000.00"
+    assert capital["sessions_without_previous_close"] == 0
 
 
 def test_equity_points_carry_the_margin_of_each_session(run):
@@ -194,6 +195,21 @@ def test_no_trades_needs_no_capital(monkeypatch, stubbed_scoring):
     report = tape.report(strategy, equity, capital=CAPITAL, lots=1)
     assert report["summary"]["required_deposit"] == "0.00" and report["summary"]["sessions_short"] == 0
     assert report["trades"] == {} and all(row["deposit_needed"] == "0.00" for row in report["equity"].values())
+
+
+class HistoryStartsTodayReader(FlatReader):
+    """The first session is the first day of history: no index close before it (as on 3 Sep 2025 in the real data)."""
+
+    def daily_bars(self, symbol, start, end):
+        return [row for row in super().daily_bars(symbol, start, end) if row["session"] >= S1]
+
+
+def test_the_first_day_of_history_uses_its_open_as_the_previous_close(stubbed_scoring):
+    tape = MarginTape("NIFTY")
+    strategy, equity = replay(_config(), HistoryStartsTodayReader(), SESSIONS, margin_tape=tape)
+    report = tape.report(strategy, equity, capital=CAPITAL, lots=1)
+    assert report["summary"]["sessions_without_previous_close"] == 1
+    assert report["summary"]["binding_at"] == at(S3, 9, 15).isoformat()
 
 
 def test_assumptions_report_margin_and_keep_rejections_unmodelled():
