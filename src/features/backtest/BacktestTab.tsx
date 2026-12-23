@@ -240,9 +240,9 @@ function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: num
     {step && <p className="bt-legend"><span className="bt-legend-equity">Account value</span><span className="bt-legend-deposit">Deposit needed</span><span className="bt-muted">money the account had to start with to meet that session's margin after the losses so far (model estimate)</span></p>}
     <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Equity from ${rupees(start)} to ${rupees(last)} over ${points.length} sessions`} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
       <line x1={0} x2={w} y1={base} y2={base} className="bt-chart-base" />
-      <text x={w - 8} y={base - 6} textAnchor="end" className="bt-chart-note">start {rupees(start)}</text>
       {step && <path d={step} className="bt-chart-step" data-testid="bt-deposit-line" />}
       <path d={path} className="bt-chart-line" />
+      <text x={w - 8} y={base - 6} textAnchor="end" className={`bt-chart-note ${step ? 'bt-chart-halo' : ''}`}>start {rupees(start)}</text>
       <text x={8} y={h - 6} className="bt-chart-note">{day(points[0].session_date)}</text>
       <text x={w - 8} y={h - 6} textAnchor="end" className="bt-chart-note">{day(points[points.length - 1].session_date)}</text>
       {index !== null && <>
@@ -254,7 +254,7 @@ function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: num
       <strong>{rupees(points[index].equity)}</strong>
       <span>{day(points[index].session_date)}</span>
       <span>Realised {rupees(points[index].realised_net, true)}{Number(points[index].open_pnl) !== 0 ? ` · open ${rupees(points[index].open_pnl, true)}` : ''}</span>
-      {step && <span>Deposit needed {rupees(points[index].deposit_needed)} · margin {rupees(points[index].margin_blocked)}</span>}
+      {step && <><span>Deposit needed {rupees(points[index].deposit_needed)}</span><span>Margin blocked {rupees(points[index].margin_blocked)}</span></>}
     </div>}
   </div>
 }

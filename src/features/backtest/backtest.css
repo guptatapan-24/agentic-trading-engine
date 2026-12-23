@@ -259,3 +259,4 @@ tr.open .bt-icon svg { transform: rotate(180deg); }
 .bt-legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1.1rem; margin: 0 0 0.75rem !important; font-size: 0.8rem; }
 .bt-legend-equity::before, .bt-legend-deposit::before { content: ''; display: inline-block; width: 14px; height: 2px; margin-right: 0.45rem; vertical-align: middle; background: var(--chart-1); }
 .bt-legend-deposit::before { background: var(--chart-2); }
+.bt-chart-halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
