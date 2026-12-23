@@ -76,7 +76,7 @@ class ExecutionEngine:
         if st.get("readonly"):
             problems.append("The IBKR gateway session does not accept orders (commands disabled / read-only)")
         if want == "PAPER" and st.get("connected") and not (st.get("paper_account") and st.get("paper_session")):
-            problems.append("PAPER mode requires a paper account (DU...) on a paper gateway session")
+            problems.append("PAPER mode requires a paper account (DU... on IBKR, FFP-... on Zerodha) on a paper gateway session")
         if want == "LIVE":
             if os.environ.get("FINFLOCK_ALLOW_LIVE") != "YES":
                 problems.append("LIVE requires FINFLOCK_ALLOW_LIVE=YES")

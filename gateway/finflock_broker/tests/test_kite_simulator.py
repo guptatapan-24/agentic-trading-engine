@@ -191,3 +191,14 @@ def test_real_adapter_and_paper_executor_trade_on_the_simulator(db, sim, tmp_pat
         adapter.pump()
     executions = adapter.refresh_state()["executions"]
     assert [(e["side"], e["quantity"]) for e in executions] == [("BOT", "10")]
+
+
+def test_simulator_is_left_out_of_the_broker_image():
+    """The simulator is test-only: the image build skips it and only docker-compose.sim.yml mounts it in."""
+    from pathlib import Path
+
+    base = Path(__file__).resolve().parent.parent
+    ignored = {line.strip() for line in (base / ".dockerignore").read_text().splitlines()}
+    assert "broker/finflock/simulator.py" in ignored
+    compose = (base.parent.parent / "docker-compose.sim.yml").read_text()
+    assert "broker/finflock/simulator.py:/app/broker/finflock/simulator.py:ro" in compose

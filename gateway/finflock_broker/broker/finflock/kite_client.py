@@ -104,9 +104,9 @@ class KiteClient:
             result.update(data or {})
         return result
 
-    def historical(self, token, interval, start, end, *, oi=False):
+    def historical(self, token, interval, start, end, *, oi=False, continuous=False):
         params = {"from": start.strftime("%Y-%m-%d %H:%M:%S"), "to": end.strftime("%Y-%m-%d %H:%M:%S"),
-                  "continuous": 0, "oi": 1 if oi else 0}
+                  "continuous": 1 if continuous else 0, "oi": 1 if oi else 0}
         data = self._request("GET", f"/instruments/historical/{int(token)}/{interval}", limiter="historical",
                              params=params, timeout=30)
         candles = []

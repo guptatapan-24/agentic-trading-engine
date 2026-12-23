@@ -62,6 +62,11 @@ def _exp(value) -> date:
     return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
 
 
+def _paper_prefix(session) -> str:
+    """IBKR paper accounts are DU...; the FinFlock Broker child (Zerodha) names its paper account FFP-<user id>."""
+    return "FFP-" if str(session.broker).upper() == "ZERODHA" else "DU"
+
+
 class TerminalGateway(BrokerGateway):
     def __init__(self, store, client_factory=None):
         self.store = store
@@ -132,7 +137,7 @@ class TerminalGateway(BrokerGateway):
         acct = self._account() or ""
         return {"connected": connected and session.commands_enabled, "session_id": str(session.pk),
                 "session_name": session.display_name, "mode": str(session.mode).upper(), "account": acct,
-                "paper_account": acct.startswith("DU") if acct else None,
+                "paper_account": acct.startswith(_paper_prefix(session)) if acct else None,
                 "paper_session": str(session.mode).lower() == "paper", "readonly": not session.commands_enabled,
                 "market_data_type": 1 if str(session.market_data_type).upper() == "LIVE" else 3,
                 "declared_market_data": str(session.market_data_type), "status": session.status,

@@ -593,7 +593,8 @@ class SimKiteClient:
                 result[key] = self.sim.rest_quote(inst, now)
         return result
 
-    def historical(self, token, interval, start, end, *, oi=False):
+    def historical(self, token, interval, start, end, *, oi=False, continuous=False):
+        # Simulated futures are spot x e^(rT) every day, so their history is already continuous.
         inst = self.sim.by_token(token)
         if inst is None:
             raise KiteError("invalid token", status=400, error_type="InputException")

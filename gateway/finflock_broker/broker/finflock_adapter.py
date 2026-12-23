@@ -249,7 +249,7 @@ class FinFlockBrokerAdapter(BrokerAdapter):
             if inst is None:
                 raise ValueError("Unknown or expired contract identifier")
             return inst
-        return self.master.qualify(payload)
+        return self.master.qualify(payload, now=self.clock())
 
     def search_contracts(self, query, asset_classes=None):
         self._require()
@@ -271,14 +271,16 @@ class FinFlockBrokerAdapter(BrokerAdapter):
     # ------------------------------------------------------------- history
     def historical_bars(self, payload):
         self._require()
-        if str(payload.get("asset_class") or "").upper() == "CONTFUT":
-            raise ValueError("Continuous futures history is not supported by FinFlock")
+        continuous = str(payload.get("asset_class") or "").upper() == "CONTFUT"
         if str(payload.get("what_to_show") or "TRADES").upper() == "OPTION_IMPLIED_VOLATILITY":
             raise ValueError("Kite has no implied-volatility history")
-        inst = self._instrument({"conid": payload["conid"]})
+        inst = self._instrument(payload if continuous else {"conid": payload["conid"]})
         seconds = BAR_SIZES.get(payload.get("bar_size", "1 day"))
         if seconds is None:
             raise ValueError("Unsupported bar_size")
+        if continuous and seconds != 86400:
+            # TODO-verify: Kite documents continuous candles for day bars only.
+            raise ValueError("Continuous futures history is daily only")
         match = re.fullmatch(r"([1-9][0-9]*)\s+([DWMY])", str(payload.get("duration") or "").strip().upper())
         if not match:
             raise ValueError("duration must use D, W, M or Y units")
@@ -288,7 +290,8 @@ class FinFlockBrokerAdapter(BrokerAdapter):
             end = datetime.fromisoformat(str(payload["end_time"]).replace("Z", "+00:00"))
             if end.tzinfo is None:
                 end = end.replace(tzinfo=timezone.utc)
-        rows = fetch_candles(self.client, inst, seconds, end - timedelta(days=days), end, now=self.clock())
+        rows = fetch_candles(self.client, inst, seconds, end - timedelta(days=days), end, now=self.clock(),
+                             continuous=continuous)
         bars = [{"date": start.date().isoformat() if seconds == 86400 else start.isoformat(),
                  "open": str(o), "high": str(h), "low": str(l), "close": str(c), "volume": str(v),
                  "bar_count": 0, "average": str(c)} for start, o, h, l, c, v in rows]

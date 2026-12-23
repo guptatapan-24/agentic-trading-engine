@@ -113,11 +113,32 @@ def _holidays_out_of_date():
     return out
 
 
+def _enable_refused():
+    """An enable refused for a reason that can clear (retryable) leaves the strategy BLOCKED and disabled, and nothing
+    retries it: a person enables it again once the reason has cleared."""
+    from django.db.models import OuterRef, Subquery
+    from apps.strategies.models import StrategyAction, StrategyInstance
+    latest = StrategyAction.objects.filter(strategy_instance_id=OuterRef("pk"), action="enable").order_by("-created_at", "-pk")
+    rows = list(StrategyInstance.objects.filter(state="BLOCKED", enabled=False).annotate(
+        last_status=Subquery(latest.values("status")[:1]), last_retryable=Subquery(latest.values("retryable")[:1]),
+        last_at=Subquery(latest.values("completed_at")[:1]),
+    ).filter(last_status="FAILED", last_retryable=True).order_by("pk").values_list("name", "block_reason", "last_at"))
+    if not rows:
+        return []
+    names = [name for name, _reason, _at in rows]
+    return [_alert(
+        "STRATEGY_ENABLE_REFUSED", "WARNING", "Strategies did not start",
+        f"{len(rows)} strategy instance(s) were refused at enable and will not start on their own: "
+        + ", ".join(names[:5]) + (" ..." if len(names) > 5 else "")
+        + f". Enable them again once the reason has cleared ({rows[0][1]}).",
+        min((at for _n, _r, at in rows if at), default=None))]
+
+
 def compute_alerts(now=None):
     now = now or timezone.now()
     if now.tzinfo is None:
         now = now.replace(tzinfo=IST)
     alerts = (_login_required() + _market_data_stalled(now) + _held_not_managed()
-              + _board_engine_disconnected() + _holidays_out_of_date())
+              + _board_engine_disconnected() + _holidays_out_of_date() + _enable_refused())
     order = {"CRITICAL": 0, "WARNING": 1}
     return sorted(alerts, key=lambda a: order.get(a["severity"], 9))

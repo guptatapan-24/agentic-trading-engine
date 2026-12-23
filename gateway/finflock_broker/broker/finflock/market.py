@@ -8,7 +8,7 @@ from decimal import Decimal
 from .bars import resample
 from .kite_client import KiteError, KiteTokenError, parse_kite_time
 from .executor import MarketAccess
-from .market_calendar import IST
+from .market_calendar import IST, session_bounds
 from .quotes import Quote
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def _ist_naive(moment):
     return moment.astimezone(IST).replace(tzinfo=None)
 
 
-def fetch_candles(client, inst, seconds, start, end, *, now=None):
+def fetch_candles(client, inst, seconds, start, end, *, now=None, continuous=False):
     """Closed candles (start_utc, o, h, l, c, v) for `seconds` windows between start and end (aware datetimes)."""
     now = now or datetime.now(timezone.utc)
     interval = NATIVE_INTERVALS.get(seconds, "minute" if seconds == 3600 else None)
@@ -68,7 +68,8 @@ def fetch_candles(client, inst, seconds, start, end, *, now=None):
     candles, cursor = {}, start
     while cursor < end:
         chunk_end = min(end, cursor + span)
-        for row in client.historical(inst.token, interval, _ist_naive(cursor), _ist_naive(chunk_end)):
+        extra = {"continuous": True} if continuous else {}
+        for row in client.historical(inst.token, interval, _ist_naive(cursor), _ist_naive(chunk_end), **extra):
             stamp = row[0]
             if interval == "day":
                 local = stamp.astimezone(IST) if stamp.tzinfo else stamp
@@ -80,7 +81,10 @@ def fetch_candles(client, inst, seconds, start, end, *, now=None):
     rows = sorted(candles.values(), key=lambda row: row[0])
     if seconds == 3600:
         rows = resample(rows, 3600)
-    # A candle still forming is not a closed bar.
+    # A candle still forming is not a closed bar. A day candle (stamped 00:00 UTC of its IST date) closes at
+    # 15:30 IST of that date, not 24h after its stamp.
+    if interval == "day":
+        return [row for row in rows if session_bounds(row[0].date())[1] <= now]
     width = timedelta(seconds=seconds)
     return [row for row in rows if row[0] + width <= now]
 
