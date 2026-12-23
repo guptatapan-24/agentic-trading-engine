@@ -15,6 +15,7 @@ from .broker import ReplayBroker
 from .chain import ReplayChain, SpreadModel
 from .charges import DatedCharges
 from .data import IST, SESSION_CLOSE, SESSION_OPEN, TimescaleReader, chain_features_before, load_session
+from .margin import MarginConfig, describe as describe_margin
 from .strategy import ReplayStrategy
 
 TIMEFRAME_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
@@ -68,8 +69,11 @@ class DailyFeatureWindow:
 
 
 def replay(config: ReplayConfig, reader: TimescaleReader, sessions: list[date], *, times_for=None,
-           seed_entered_expiries=(), keep_decisions=False, on_session=None):
-    """Replay `sessions` in order. Returns the strategy (trades, funnel, warnings, decisions) and the equity rows."""
+           seed_entered_expiries=(), keep_decisions=False, on_session=None, margin_tape=None):
+    """Replay `sessions` in order. Returns the strategy (trades, funnel, warnings, decisions) and the equity rows.
+
+    `margin_tape` (a `MarginTape`) only watches: after each session it records what the capital report needs.
+    """
     spread = SpreadModel(half_spread=Decimal(str(config.half_spread)), thin_volume=int(config.thin_volume))
     broker = ReplayBroker(DatedCharges(cost_multiplier=config.cost_multiplier), max_wait=config.fill_wait)
     strategy = ReplayStrategy(
@@ -114,6 +118,8 @@ def replay(config: ReplayConfig, reader: TimescaleReader, sessions: list[date], 
                     strategy.warnings["SPOT_REPAIRED_FROM_OPTIONS_MINUTES"] = (
                         strategy.warnings.get("SPOT_REPAIRED_FROM_OPTIONS_MINUTES", 0) + data.repaired_minutes)
                     strategy.warnings["SESSIONS_WITH_FROZEN_SPOT"] = strategy.warnings.get("SESSIONS_WITH_FROZEN_SPOT", 0) + 1
+                if margin_tape is not None:
+                    margin_tape.observe(data, strategy, features.rows)
             if on_session:
                 on_session(index, len(sessions))
     return strategy, equity
@@ -158,7 +164,8 @@ def summarise(strategy: ReplayStrategy, equity: list[dict], capital: Decimal) ->
     }
 
 
-def assumptions(config: ReplayConfig, spread: SpreadModel | None = None, charges: DatedCharges | None = None) -> dict:
+def assumptions(config: ReplayConfig, spread: SpreadModel | None = None, charges: DatedCharges | None = None,
+                margin: MarginConfig | None = None) -> dict:
     spread = spread or SpreadModel(half_spread=Decimal(str(config.half_spread)), thin_volume=int(config.thin_volume))
     charges = charges or DatedCharges(cost_multiplier=config.cost_multiplier)
     return {
@@ -180,7 +187,8 @@ def assumptions(config: ReplayConfig, spread: SpreadModel | None = None, charges
         "capital": str(config.capital),
         "charges": charges.describe(),
         "decision_logic": "the live entry, ranking and exit functions, called unchanged",
+        "margin": describe_margin(margin or MarginConfig.from_env()),
         "not_modelled": ["queue position and partial fills", "price impact of our own orders",
                          "event-risk factor (its source table is empty, live scores it 0 too)",
-                         "margin calls and broker-side rejections"],
+                         "broker-side rejections, margin shortfalls included: the capital needed is reported, never enforced"],
     }
