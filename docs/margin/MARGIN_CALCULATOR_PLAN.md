@@ -75,7 +75,7 @@ One branch per phase, as in the local workflow. Backend phases from `zerodha_bac
   - Dry run against a fake Kite answering with §11's figures: both scripts work end to end, hedges are sent first, no credential reaches the output, and fixed mode gives the notebook's own errors (+2.56, +0.67, +0.84, +1.94%). This tests the scripts only. **It is not a result.**
 - **Open, needs the user's Kite session** (Claude does not handle Kite credentials): run the capture, then the comparison:
 
-  ```
+  ```bash
   python3 docs/margin/m0/kite_basket_check.py --out gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
   python3 docs/margin/m0/compare_model.py --capture <that file> --notebook ~/Downloads/Finflock_Zerodha_Margin_Calculator.ipynb
   ```
