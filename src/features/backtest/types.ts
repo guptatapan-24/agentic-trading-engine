@@ -34,6 +34,40 @@ export interface BacktestSummary extends BacktestHeadline {
   decision_funnel: Record<string, number>
   sessions_replayed: number
   open_at_end: boolean
+  // Capital the run needed, from the margin model (report only). Absent on older runs and when it could not be computed.
+  capital?: BacktestCapital
+}
+
+export interface BacktestCapital {
+  source: string
+  required_deposit: string
+  recommended_deposit: string
+  binding_at: string | null
+  binding_reason: string | null
+  peak_blocked: string
+  return_on_recommended_pct: number | null
+  starting_capital: string
+  lots: string
+  lots_fit_starting_capital: number | null
+  sessions_short: number
+  planner_net_pnl: string
+  sessions_without_previous_close: number
+}
+
+// Margin of one trade at entry and its peak while open; an empty object when it was not computed.
+export interface BacktestTradeMargin {
+  source?: string
+  at?: string | null
+  span?: number | string
+  exposure?: number | string
+  expiry_day_elm?: number | string
+  blocked?: number | string
+  premium_paid?: number | string
+  premium_received?: number | string
+  entry_cash_hedge_first?: number | string
+  expiry_day_addon?: number | string
+  peak_blocked_while_open?: number | string | null
+  peak_at?: string | null
 }
 
 export interface BacktestRun {
@@ -85,6 +119,7 @@ export interface BacktestTrade {
   gross_pnl: string
   charges: string
   net_pnl: string
+  margin?: BacktestTradeMargin
 }
 
 export interface BacktestEquityPoint {
@@ -93,6 +128,9 @@ export interface BacktestEquityPoint {
   realised_net: string
   open_pnl: string
   charges: string
+  // The session's highest blocked margin and deposit needed; null when the margin was not computed.
+  margin_blocked?: string | null
+  deposit_needed?: string | null
 }
 
 export interface NightlyCheck {
