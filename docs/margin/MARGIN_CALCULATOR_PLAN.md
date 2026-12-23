@@ -46,7 +46,7 @@ So Kite's basket margin **is** shown, but only as one account total, refreshed b
 
 | # | Question | Recommended |
 |---|---|---|
-| D1 | Exposure base: 2% of previous close (NSE rule) or Zerodha's public 23,997.35? | Settle with one real Kite basket call in Phase M0. Use whichever Kite agrees with. |
+| D1 | Exposure base: 2% of previous close (NSE rule) or Zerodha's public 23,997.35? | **Previous close for now** (decided 23 Dec 2026; Kite was not reachable in M0). It is the safe side: if Kite uses the fixed figure, the model reads about 4–6% high; the other way round it would read about 5% low, below the 1% limit. Settled for good in Phase M4 from Kite's own answers. A change is a setting (`FINFLOCK_MARGIN_EXPOSURE_NOTIONAL`), not code. |
 | D2 | Backtest: report the capital needed, or also skip trades the deposit could not fund? | **Report only.** Trades, P&L and every existing number stay identical. Enforcement can be a later toggle, with its own replay. |
 | D3 | Paper: add a pre-trade margin skip to the option strategies? | **No, not in this plan.** It tightens a gate. The broker's `FFP_INSUFFICIENT_FUNDS` check stays the only gate. |
 | D4 | Replace the paper broker's fallback margin with the model? | Yes, in Phase M4, with the before/after replay. |
@@ -60,9 +60,10 @@ One branch per phase, as in the local workflow. Backend phases from `zerodha_bac
 
 ### Phase M0: Confirm on real data (no code)
 
-- [ ] Send 4 baskets to Kite `POST /margins/basket` with the user's session (naked short CE, bear call spread, iron condor, short strangle), same strikes as the notebook's §11. Record the full JSON response.
-- [ ] Run the same baskets through the model with `exposure_notional='prev_close'` and `'fixed'`. Settle D1 from the difference.
-- [ ] Keep the responses as test fixtures (they also confirm the response shape the live code reads: `final.span`, `final.exposure`, `final.additional`).
+The three Kite checks (send 4 baskets to Kite, run them through the model to settle D1, keep the answers as fixtures) **moved to Phase M4** on 23 Dec 2026: no Kite session or deployed access was available, and D1 is a setting with a safe default (see D1).
+
+- [x] Capture and comparison scripts for the Kite check, so it can be run by anyone with a Kite session (`docs/margin/m0/`).
+- [x] Source notebook in the repo and its §11 validation reproduced.
 - [x] Note only, not fixed here: options `exchange_pct` is 0.03503 in both `charges_default.json` files; the notebook says 0.03553 since 1-Apr-2026. Check Zerodha's charges page and raise it in the broker fix plan if it is wrong.
 
 #### Phase M0 results (branch `rachit-20261223-margin-m0-real-data`)
@@ -73,14 +74,13 @@ One branch per phase, as in the local workflow. Backend phases from `zerodha_bac
   - `kite_basket_check.py`: standard library only. Sends the 4 baskets plus one short futures lot (only to get the price scan range, as §11 did) to `POST /margins/basket?consider_positions=false`, with the same order shape the broker sends (`market.py:basket_margin`). Also records the `NSE:NIFTY 50` quote (spot and previous close) and each leg's last price. Places nothing. Reads `KITE_API_KEY` / `KITE_ACCESS_TOKEN` or asks for them with a hidden prompt, and refuses to write a file that contains either one.
   - `compare_model.py`: runs the notebook's model on the capture with `exposure_notional` set to `prev_close`, `fixed` (23,997.35) and `spot`, and prints the exposure base Kite used per short order (exposure ÷ (rate × qty)). That base settles D1 on its own.
   - Dry run against a fake Kite answering with §11's figures: both scripts work end to end, hedges are sent first, no credential reaches the output, and fixed mode gives the notebook's own errors (+2.56, +0.67, +0.84, +1.94%). This tests the scripts only. **It is not a result.**
-- **Open, needs the user's Kite session** (Claude does not handle Kite credentials): run the capture, then the comparison:
+  - `kite_basket_check.py --request-token` logs in with a fresh `request_token` instead of an access token and exchanges it in memory (`POST /session/token`, as `apps/broker_gateway/zerodha.py` does). Dry-run tested the same way.
+- **Kite not reached.** Claude does not handle Kite credentials, the user could not do the manual Kite login, and the Chrome extension was not connected, so the deployed account could not be read either. The Kite checks moved to M4 and D1 defaults to previous close (see D1). Anyone with a Kite session can still run, at any time:
 
   ```bash
-  python3 docs/margin/m0/kite_basket_check.py --out gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
+  python3 docs/margin/m0/kite_basket_check.py [--request-token] --out gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
   python3 docs/margin/m0/compare_model.py --capture <that file>
   ```
-
-  The first three boxes stay unticked until this has run. D1 is not settled.
 
 ### Phase M1: Margin model module (backend)
 
@@ -139,6 +139,10 @@ Branch `rachit-YYYYMMDD-margin-m4-paper`.
   Route: `strategy-instances/<id>/capital/`. Account roll-up: sum over strategies vs account cash.
 - [ ] Replace `_fallback_margin` with the model (D4), and make the Kite simulator's `basket_margins` answer from the model instead of failing with 503. Gate change: before/after paper replay with trade count, rejections by reason, net P&L and max drawdown. Stop and report if trades drop sharply.
 - [ ] Drift log: every Kite basket answer stored next to the model's figure for the same basket; a weekly summary of the gap. Alert if the model goes more than 1% below Kite.
+- [ ] Kite checks moved from M0. They use the broker's own Kite session, so nobody handles a token:
+  - send the 4 M0 baskets (naked short CE, bear call spread, iron condor, short strangle; one lot each, nearest monthly, strikes around the money as in the notebook's §11) through the new `margins/basket/` endpoint, plus one short futures lot for the price scan range;
+  - settle D1: exposure ÷ (rate × qty) per short order is the base Kite uses (`docs/margin/m0/compare_model.py` does this on a capture); also read it from the first days of the drift log. If it is not the previous close, set `FINFLOCK_MARGIN_EXPOSURE_NOTIONAL` in `.env.example` and update D1;
+  - keep the answers as test fixtures; they also confirm the response shape the live code reads (`final.span`, `final.exposure`, `final.additional`).
 - [ ] Tests first for each item; full suites and the `apply_execution` benchmark (order path) green in Docker.
 
 ### Phase M5: Money needed on the paper pages (frontend)
@@ -160,8 +164,8 @@ Branch off `zerodha_frontend`.
 
 | Order | Phase | What the user gets |
 |---|---|---|
-| 1 | M0 | The exposure question settled on Zerodha's own numbers |
+| 1 | M0 | Kite check scripts, the notebook in the repo, a safe exposure default; the charges mismatch raised (Kite check itself moved to M4) |
 | 2 | M1 | One tested margin model, shared by broker and backtest |
 | 3 | M2 + M3 | Every backtest says how much capital the strategy really needed, and when |
-| 4 | M4 + M5 | Paper trading shows margin per strategy, whether it is exact, and how much money to keep |
+| 4 | M4 + M5 | Paper trading shows margin per strategy, whether it is exact, and how much money to keep; the exposure question settled on Kite's own numbers |
 | 5 | M6 | Exact SPAN in backtests |
