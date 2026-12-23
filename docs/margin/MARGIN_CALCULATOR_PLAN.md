@@ -86,17 +86,36 @@ The three Kite checks (send 4 baskets to Kite, run them through the model to set
 
 Branch `rachit-YYYYMMDD-margin-m1-model`.
 
-- [ ] Tests first (`gateway/finflock_broker/tests/test_margin_model.py`), failing before the module exists:
+- [x] Tests first (`gateway/finflock_broker/tests/test_margin_model.py`), failing before the module exists:
   - the 14 Zerodha baskets of 23 Dec 2026: total within 3.5%, never more than 1% below Zerodha;
   - exposure matches to the paisa (2% per short lot, 3% beyond 10% OTM);
   - two lots = 2 × one lot; a long option has no SPAN and no exposure;
   - expiry day adds 2% × notional per short option, and expiring legs get no calendar offset;
   - hedge-first entry cash < short-first for every hedged structure;
-  - recommended deposit = max(entry cash, stress peak + expiry add-on + charges) × 1.10.
-- [ ] `gateway/finflock_broker/broker/finflock/margin_model.py`: pure-Python port of the notebook's `MarginConfig`, `ScenarioSpanEngine`, `ExposureEngine`, `entry_paths`, `plan_capital` and the replay planner. Uses `black76.py`. Settings overridable by `FINFLOCK_MARGIN_*` env vars (none needed in `.env.example` while defaults hold).
-- [ ] Not ported: the notebook's `KiteMarginEngine` (the broker already calls Kite), the SPAN-file engine (Phase M6), plots.
-- [ ] Vendor into `apps/backtest/zerodha_margin/` unchanged; extend the parity test to cover it.
-- [ ] Full gateway and backend suites green in Docker.
+  - recommended deposit = max(entry cash, stress peak + expiry add-on + charges) × 1.10 (exact form in the results below).
+- [x] `gateway/finflock_broker/broker/finflock/margin_model.py`: pure-Python port of the notebook's `MarginConfig`, `ScenarioSpanEngine`, `ExposureEngine`, `entry_paths`, `plan_capital` and the replay planner. Uses `black76.py`. Settings overridable by `FINFLOCK_MARGIN_*` env vars (none needed in `.env.example` while defaults hold).
+- [x] Not ported: the notebook's `KiteMarginEngine` (the broker already calls Kite), the SPAN-file engine (Phase M6), plots.
+- [x] Vendor into `apps/backtest/zerodha_margin/` unchanged; extend the parity test to cover it.
+- [x] Full gateway and backend suites green in Docker.
+
+#### Phase M1 results (branch `rachit-20261223-margin-m1-model`)
+
+- **Tests:** 38 cases in `test_margin_model.py`, committed first; collection failed with the module missing, then all pass. On top of the list above: the notebook's §11 figures pinned (mean |error| 1.24%, worst 2.96%, lowest −0.71%), the §12 recommended deposits pinned, the §13 backtest planner pinned on the notebook's synthetic market (`tests/fixtures/margin_model_notebook_backtest.json`), the planner's funding rules, `FINFLOCK_MARGIN_*` overrides, and aware times read in IST.
+- **Recommended deposit, exact form** (as in the notebook): `max(hedge-first entry cash + opening charges, stress peak + expiry add-on + premium paid − premium received + round-trip charges) × 1.10`. The plan's one-line version left out the premium terms and the opening charges.
+- **Same numbers as the notebook.** The notebook's own code was run (numpy, scipy, pandas) in a scratch venv, with its charges swapped for the gateway's `ChargesCalculator`, and every output was compared with the port: the 14 baskets, margin and entry paths per basket under both exposure settings, all 20 capital plans, and the backtest planner's 6 strategies row by row. With the same order of legs, the largest difference anywhere is ₹0.01 (exercise STT rounded to the paisa by the calculator).
+- **Where the port differs from the notebook, on purpose:**
+  - Charges come from the caller (`charges(side, price, quantity, when, exercise=False)`; `calculator_charges()` wraps a `ChargesCalculator`), not from the notebook's own rate table. The charges file stays the only source of rates, so the S6 fix will reach the margin model on its own. The `when` argument lets the backtest pass its dated STT (M2).
+  - Lot size comes from the leg (from the instrument), not from a hard-coded table. It is only used for lots and labels; the margin maths is in units.
+  - A naive time is read as IST and an aware one is converted to IST. Contracts expire at 15:30 IST.
+  - An IV that cannot be solved raises an error; the notebook carried NaN into the margin.
+  - An unknown `exposure_notional`, or `fixed` without a value, is refused; the notebook silently used the previous close.
+  - The planner refuses futures orders: the notebook books futures cash like option premium, which is wrong. No option strategy trades futures.
+  - Inside one basket the planner keeps the input order (buys first). The notebook sorts with pandas' default quicksort, which is not stable and reshuffles legs that share a time. Every planner summary (required deposit, peak, binding moment, P&L, charges) is the same either way; only rows inside a basket differ.
+- **One known gap in the planner test, explained in the test:** on the synthetic 1 Feb 2027 exit, a worthless call is priced −0.0 by `black76.py` (erf) and a rounding-level positive by scipy. `ChargesCalculator` charges the ₹20 brokerage only on positive turnover, so the notebook pays ₹23.60 more on that one fill. A real order cannot fill below the ₹0.05 tick.
+- **Stress label:** on credit spreads, several stress cases tie at the spread width, so the reported worst case can name a different tied case than the notebook; the stress peak itself is the same.
+- **Not ported either** (not needed by M2 or M4): the notebook's strategy builders, Kite tradingsymbol helper, `margin_api` and its own `order_charges`.
+- **Suites (Docker, `finflock-backend-test:local`), 23 Dec:** gateway 214 passed, 2 skipped (was 176 passed, 2 skipped on `zerodha_backend`: +38, the new file). Full backend 2,600 passed, 8 skipped, 2 failed (was 2,598 passed, 8 skipped, 2 failed: +2, the parity tests). The 2 failures are the known `tests/test_env_example_platform.py` ones and fail the same on `zerodha_backend`. No `apply_execution` benchmark: nothing in the order path changed (the model is not called by any code yet).
+- **Backtest copy:** `apps/backtest/zerodha_margin/` holds byte-identical `margin_model.py` and `black76.py` (relative import, so the copy works unchanged). `tests/backtest/test_replay.py` has two new tests: the files match the gateway's, and the copy prices with the backtest's own `ChargesCalculator`. Both failed before the copy existed.
 
 ### Phase M2: Capital needed in the options backtest (backend)
 
