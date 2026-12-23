@@ -153,11 +153,32 @@ Branch `rachit-YYYYMMDD-margin-m2-backtest`. Report only (D2).
 
 Branch off `zerodha_frontend`.
 
-- [ ] Result section: a "Capital needed" metric (recommended deposit, with required deposit and the binding moment as its note) beside Net P&L; return on that capital next to return on starting capital.
-- [ ] A clear line when the starting capital was too small: "Your ₹X would have run short on N sessions; the binding moment was 19 Jan 09:15, expiry-day margin."
-- [ ] Equity chart: deposit needed as a second step line (expiry-day spikes visible).
-- [ ] Trades table: "Margin at entry" column.
-- [ ] Verified against a real backend run, not sample data.
+- [x] Result section: a "Capital needed" metric (recommended deposit, with required deposit and the binding moment as its note) beside Net P&L; return on that capital next to return on starting capital.
+- [x] A clear line when the starting capital was too small: "Your ₹X would have run short on N sessions; the binding moment was 19 Jan 09:15, expiry-day margin."
+- [x] Equity chart: deposit needed as a second step line (expiry-day spikes visible).
+- [x] Trades table: "Margin at entry" column.
+- [x] Verified against a real backend run, not sample data.
+
+#### Phase M3 results (branch `rachit-20261223-margin-m3-backtest-tab`, from `zerodha_frontend`)
+
+- **Where:** `src/features/backtest/BacktestTab.tsx`, `types.ts`, `backtest.css`. No new request: it reads the fields M2 added to `runs/<id>/`, `trades/` and `equity/`.
+- **What shows:**
+  - "Capital needed" metric beside Net P&L: the recommended deposit, with `needs ₹{required} at the peak, {binding moment}` as its note. Its tooltip says it is a model estimate with a 10% buffer and is never enforced.
+  - Net P&L note: return on starting capital, then return on the capital needed.
+  - Amber line in the headline when `sessions_short > 0`: "Your ₹1,00,000 would have run short on 112 of 322 sessions; the binding moment was 15 Dec 2026, 09:15, expiry-day margin at the open." Moments are shown in IST whatever the browser's zone. The planner's reasons are put in plain words (expiry-day open, end-of-day margin, end of day with no position open, or `order {label}`).
+  - Equity chart: deposit needed as a step line (one flat run per session, the session's highest) on the same rupee scale, with a legend; the tooltip adds deposit needed and margin blocked.
+  - Trades table: "Margin at entry" column (blocked margin at entry). The trade's detail has a "Margin" block: blocked at entry, SPAN, exposure, cash to enter (hedge first), extra on expiry day, peak while open and when.
+  - "How this was tested" gets a "Capital needed" line: margin model, reported only, buffer %.
+  - Older runs, and runs with `MARGIN_NOT_COMPUTED`, have no `summary.capital` and null deposits: nothing new is shown and the page looks as before.
+- **Tests:** `tests/backtestCapital.test.tsx`, 7 cases, committed first: 6 failed before the change (the "no capital report" case passes before and after, as it should). All 7 pass after. The fixture uses the served shape (trade margin values are JSON numbers).
+- **Real backend run:** `zerodha_backend` (2582f59) in Docker (`finflock-backend-test:local`), throwaway SQLite, read-only market DB, instance 26's live parameters read from the deployed app, NIFTY 3 Sep 2025 – 22 Dec 2026, ₹1,00,000. 309 s, DONE. The capital summary matches M2's recorded run exactly (required ₹1,81,801.62, recommended ₹1,99,981.78, binding 15 Dec 2026 09:15 expiry-day open, 112 of 322 sessions short, −24.15%). The tab was mounted on its own (temporary harness, removed) against that backend's API, opened by `?run=`. Only the run form's defaults were answered in the harness, because the local DB has the run and not the strategy instance. The screen checked against the API:
+  - headline, shortfall line and metrics;
+  - chart tooltip on 15 Dec 2026: deposit ₹1,81,802 (API 181,801.62);
+  - all 127 trades carry margin;
+  - trade 1's margin block: ₹82,055 blocked, SPAN ₹7,494, exposure ₹74,560, entry cash ₹89,142, peak ₹82,055 at 3 Oct 2025 15:30, each equal to the API rounded.
+  - Found on real data and fixed: the step line ran through the "start ₹1,00,000" label (now drawn on top with a halo), and the longer tooltip line spilled past the card (split into two lines).
+- **The deployed backend does not have M2 yet** (its only run, on instance 23, has no margin fields), so a check on the deployed app waits for the M2 deploy.
+- **Suites (worktree `trading-engine-zf`, vitest):** branch 262 passed, 27 failed (289). `zerodha_frontend` 255 passed, 27 failed (282). The failing set is identical: the app-shell tests that need the missing `@assistant-ui/react`. One wizard test in `tests/app.test.tsx` is flaky (it passed in one branch run and failed in another). `tsc -b` shows only the 4 known `AssistantPanel.tsx` lines. A production build cannot run here for the same missing package.
 
 ### Phase M4: Money needed in paper trading (backend and broker)
 
