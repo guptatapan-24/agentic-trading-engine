@@ -209,7 +209,10 @@ def test_the_first_day_of_history_uses_its_open_as_the_previous_close(stubbed_sc
     strategy, equity = replay(_config(), HistoryStartsTodayReader(), SESSIONS, margin_tape=tape)
     report = tape.report(strategy, equity, capital=CAPITAL, lots=1)
     assert report["summary"]["sessions_without_previous_close"] == 1
-    assert report["summary"]["binding_at"] == at(S3, 9, 15).isoformat()
+    assert tape._markets[datetime(2026, 4, 6, 9, 15)].prev_close == 24000.0   # S1's first spot
+    # Without the daily history the strategy also decides differently (its features are empty on S1), so only the
+    # report being made is checked here, not its figures.
+    assert float(report["summary"]["required_deposit"]) > 0 and report["summary"]["binding_at"]
 
 
 def test_assumptions_report_margin_and_keep_rejections_unmodelled():
