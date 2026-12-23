@@ -249,3 +249,13 @@ tr.open .bt-icon svg { transform: rotate(180deg); }
 @media (max-width: 1100px) {
   .bt-detail { grid-template-columns: 1fr; gap: 1.75rem; }
 }
+
+/* Capital needed (margin model, report only) */
+.bt-metrics.bt-metrics-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .bt-metrics.bt-metrics-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 960px) { .bt-metrics.bt-metrics-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.bt-shortfall { color: var(--warning); }
+.bt-chart-step { fill: none; stroke: var(--chart-2); stroke-width: 1.5; stroke-linejoin: miter; vector-effect: non-scaling-stroke; }
+.bt-legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1.1rem; margin: 0 0 0.75rem !important; font-size: 0.8rem; }
+.bt-legend-equity::before, .bt-legend-deposit::before { content: ''; display: inline-block; width: 14px; height: 2px; margin-right: 0.45rem; vertical-align: middle; background: var(--chart-1); }
+.bt-legend-deposit::before { background: var(--chart-2); }

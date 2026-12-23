@@ -5,7 +5,7 @@ import {useSearchParams} from 'react-router-dom'
 import type {StrategyInstance} from '../../api/types'
 import {EmptyState, ErrorState, Skeleton, StatusBadge, formatDateTime} from '../../components/ui'
 import {backtestQueries, startBacktest} from './queries'
-import type {BacktestEquityPoint, BacktestRun, BacktestTrade, EntryWhy, ExitWhy, LiveComparison, NightlyCheck} from './types'
+import type {BacktestCapital, BacktestEquityPoint, BacktestRun, BacktestTrade, BacktestTradeMargin, EntryWhy, ExitWhy, LiveComparison, NightlyCheck} from './types'
 import './backtest.css'
 
 const rupees = (value: string | number | null | undefined, signed = false) => {
@@ -15,6 +15,15 @@ const rupees = (value: string | number | null | undefined, signed = false) => {
   return `${number < 0 ? '−' : signed && number > 0 ? '+' : ''}${text}`
 }
 const tone = (value: string | number | null | undefined) => (value === null || value === undefined || Number(value) === 0 ? '' : Number(value) > 0 ? 'bt-positive' : 'bt-negative')
+// Margin moments are NSE times: always shown in IST, whatever the browser's zone.
+const istMoment = (value?: string | null) => (value ? new Intl.DateTimeFormat('en-IN', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata'}).format(new Date(value)) : '—')
+const BINDING_REASONS: Record<string, string> = {
+  'expiry-day open (ELM +2%)': 'expiry-day margin at the open',
+  'EOD re-margin': 'end-of-day margin',
+  'EOD flat': 'end of day, losses with no position open',
+}
+// The planner names the event that set the peak: an expiry-day open, an end-of-day re-margin, or an order ("SELL NIFTY ...").
+const bindingReason = (reason?: string | null) => (!reason ? '' : BINDING_REASONS[reason] || `order ${reason}`)
 const day = (value?: string | null) => (value ? new Intl.DateTimeFormat('en-IN', {day: 'numeric', month: 'short', year: 'numeric'}).format(new Date(value)) : '—')
 
 const GATE_LABELS: Record<string, string> = {
@@ -156,15 +165,22 @@ function RunDetail({runId}: {runId: number}) {
   const count = summary.trades ?? 0
   const wins = summary.wins ?? 0
   const net = Number(summary.net_pnl ?? 0)
+  const capital: BacktestCapital | undefined = summary.capital
   const tabs: [ResultView, string][] = [['overview', 'Overview'], ['trades', `Trades (${count})`], ['checks', 'Checks']]
   return <section className="bt-section">
     <header className="bt-section-head"><h2>Result</h2><span className="bt-muted">{day(item.date_from)} – {day(item.date_to)} · {summary.sessions_replayed ?? 0} sessions · version {item.version_number}</span></header>
     <div className="bt-card bt-headline">
       <p className="bt-headline-main">{net === 0 ? 'Broke even' : net > 0 ? 'Made ' : 'Lost '}{net !== 0 && <strong className={tone(net)}>{rupees(Math.abs(net))}</strong>} over {summary.sessions_replayed ?? 0} sessions.</p>
       <p className="bt-headline-sub">{count === 0 ? 'No trades: the entry gates never all passed. The Overview shows which gate stopped it.' : <>{count} {count === 1 ? 'trade' : 'trades'}, {wins} won and {count - wins} lost. Before charges the trades made <span className={tone(summary.gross_pnl)}>{rupees(summary.gross_pnl, true)}</span>; charges took {rupees(summary.charges)}.</>}</p>
+      {capital && capital.sessions_short > 0 && <p className="bt-headline-sub bt-shortfall">Your {rupees(capital.starting_capital)} would have run short on {capital.sessions_short} of {summary.sessions_replayed ?? 0} sessions; the binding moment was {istMoment(capital.binding_at)}, {bindingReason(capital.binding_reason)}.</p>}
     </div>
-    <div className="bt-metrics">
-      <Metric label="Net P&L" value={rupees(summary.net_pnl, true)} className={tone(summary.net_pnl)} note={summary.return_pct !== null && summary.return_pct !== undefined ? `${summary.return_pct > 0 ? '+' : ''}${summary.return_pct}% of ${rupees(item.starting_capital)}` : undefined} />
+    <div className={`bt-metrics ${capital ? 'bt-metrics-5' : ''}`}>
+      <Metric label="Net P&L" value={rupees(summary.net_pnl, true)} className={tone(summary.net_pnl)} note={[
+        summary.return_pct !== null && summary.return_pct !== undefined ? `${percent(summary.return_pct)} of ${rupees(item.starting_capital)}` : '',
+        capital && capital.return_on_recommended_pct !== null ? `${percent(capital.return_on_recommended_pct)} of the capital needed` : '',
+      ].filter(Boolean).join(' · ') || undefined} />
+      {capital && <Metric label="Capital needed" value={rupees(capital.recommended_deposit)} title={`The deposit that covers every margin call in this run plus a 10% buffer. Model estimate, never enforced: no trade was skipped for margin.`}
+        note={`needs ${rupees(capital.required_deposit)} at the peak, ${istMoment(capital.binding_at)}`} />}
       <Metric label="Trades won" value={`${wins} of ${count}`} note={summary.win_rate !== null && summary.win_rate !== undefined ? `${summary.win_rate}% win rate` : undefined} />
       <Metric label="Biggest drop" value={rupees(summary.max_drawdown)} note={summary.max_drawdown_pct ? `${summary.max_drawdown_pct}% below the peak` : undefined} />
       <Metric label="Charges" value={rupees(summary.charges)} note={`P&L before charges ${rupees(summary.gross_pnl, true)}`} />
@@ -185,8 +201,10 @@ function RunDetail({runId}: {runId: number}) {
   </section>
 }
 
-function Metric({label: name, value, note, className = ''}: {label: string; value: string; note?: string; className?: string}) {
-  return <div className="bt-metric"><span>{name}</span><strong className={className}>{value}</strong>{note && <small>{note}</small>}</div>
+const percent = (value: number) => `${value > 0 ? '+' : ''}${value}%`
+
+function Metric({label: name, value, note, className = '', title}: {label: string; value: string; note?: string; className?: string; title?: string}) {
+  return <div className="bt-metric" title={title}><span>{name}</span><strong className={className}>{value}</strong>{note && <small>{note}</small>}</div>
 }
 
 function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: number}) {
@@ -194,17 +212,23 @@ function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: num
   const geometry = useMemo(() => {
     if (!points.length) return null
     const values = points.map((point) => Number(point.equity))
-    const low = Math.min(start, ...values)
-    const high = Math.max(start, ...values)
+    // Deposit needed per session (the session's highest), only when the run computed it.
+    const deposits = points.some((point) => point.deposit_needed !== null && point.deposit_needed !== undefined)
+      ? points.map((point) => Number(point.deposit_needed ?? 0)) : null
+    const low = Math.min(start, ...values, ...(deposits || []))
+    const high = Math.max(start, ...values, ...(deposits || []))
     const pad = (high - low || Math.abs(high) * 0.01 || 1) * 0.12
     const [w, h, left, right, top, bottom] = [760, 240, 8, 8, 12, 24]
     const x = (index: number) => left + (points.length === 1 ? (w - left - right) / 2 : (index / (points.length - 1)) * (w - left - right))
     const y = (value: number) => top + (1 - (value - (low - pad)) / (high - low + 2 * pad)) * (h - top - bottom)
     const path = values.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(' ')
-    return {w, h, x, y, path, values, base: y(start), bottom}
+    // A step per session: flat across the session, a vertical step half-way to the next one.
+    const edge = (index: number) => (index <= 0 ? x(0) : index >= points.length ? x(points.length - 1) : (x(index - 1) + x(index)) / 2)
+    const step = deposits && deposits.map((value, index) => `${index ? `V${y(value).toFixed(1)} ` : `M${edge(0).toFixed(1)},${y(value).toFixed(1)} `}H${edge(index + 1).toFixed(1)}`).join(' ')
+    return {w, h, x, y, path, step, values, base: y(start), bottom}
   }, [points, start])
   if (!geometry) return <p className="bt-muted">No sessions were replayed in this range.</p>
-  const {w, h, x, y, path, values, base, bottom} = geometry
+  const {w, h, x, y, path, step, values, base, bottom} = geometry
   const index = hover
   const onMove = (event: React.PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
@@ -213,9 +237,11 @@ function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: num
   }
   const last = values[values.length - 1]
   return <div className="bt-chart">
+    {step && <p className="bt-legend"><span className="bt-legend-equity">Account value</span><span className="bt-legend-deposit">Deposit needed</span><span className="bt-muted">money the account had to start with to meet that session's margin after the losses so far (model estimate)</span></p>}
     <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Equity from ${rupees(start)} to ${rupees(last)} over ${points.length} sessions`} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
       <line x1={0} x2={w} y1={base} y2={base} className="bt-chart-base" />
       <text x={w - 8} y={base - 6} textAnchor="end" className="bt-chart-note">start {rupees(start)}</text>
+      {step && <path d={step} className="bt-chart-step" data-testid="bt-deposit-line" />}
       <path d={path} className="bt-chart-line" />
       <text x={8} y={h - 6} className="bt-chart-note">{day(points[0].session_date)}</text>
       <text x={w - 8} y={h - 6} textAnchor="end" className="bt-chart-note">{day(points[points.length - 1].session_date)}</text>
@@ -228,6 +254,7 @@ function EquityChart({points, start}: {points: BacktestEquityPoint[]; start: num
       <strong>{rupees(points[index].equity)}</strong>
       <span>{day(points[index].session_date)}</span>
       <span>Realised {rupees(points[index].realised_net, true)}{Number(points[index].open_pnl) !== 0 ? ` · open ${rupees(points[index].open_pnl, true)}` : ''}</span>
+      {step && <span>Deposit needed {rupees(points[index].deposit_needed)} · margin {rupees(points[index].margin_blocked)}</span>}
     </div>}
   </div>
 }
@@ -241,7 +268,7 @@ function TradeList({query}: {query: {isLoading: boolean; isError: boolean; error
   return <div className="bt-card bt-trades">
     <p className="bt-muted bt-hint">Click a trade to see its legs and why it opened and closed.</p>
     <table className="bt-table">
-      <thead><tr><th>#</th><th>Trade</th><th>Opened</th><th>Closed</th><th>Closed because</th><th className="num">Net</th><th aria-label="Details" /></tr></thead>
+      <thead><tr><th>#</th><th>Trade</th><th>Opened</th><th>Closed</th><th>Closed because</th><th className="num">Margin at entry</th><th className="num">Net</th><th aria-label="Details" /></tr></thead>
       <tbody>{trades.map((trade) => <TradeRow key={trade.sequence} trade={trade} open={open === trade.sequence} onToggle={() => setOpen(open === trade.sequence ? null : trade.sequence)} />)}</tbody>
     </table>
   </div>
@@ -258,10 +285,11 @@ function TradeRow({trade, open, onToggle}: {trade: BacktestTrade; open: boolean;
       <td>{shortTime(trade.opened_at)}</td>
       <td>{shortTime(trade.closed_at)}</td>
       <td>{label(EXIT_LABELS, trade.exit_reason)}</td>
+      <td className="num">{rupees(trade.margin?.blocked)}</td>
       <td className={`num bt-strong ${tone(trade.net_pnl)}`}>{rupees(trade.net_pnl, true)}</td>
       <td><button type="button" className="bt-icon" aria-expanded={open} aria-label="Show details"><ChevronDown /></button></td>
     </tr>
-    {open && <tr className="bt-legs"><td colSpan={7}>
+    {open && <tr className="bt-legs"><td colSpan={8}>
       <div className="bt-detail">
         <div className="bt-detail-block">
           <h4>The trade</h4>
@@ -280,6 +308,7 @@ function TradeRow({trade, open, onToggle}: {trade: BacktestTrade; open: boolean;
             <Fact name="Net" value={rupees(trade.net_pnl, true)} />
           </dl>
         </div>
+        <MarginFacts margin={trade.margin} />
         <EntryReasons why={trade.entry.why} score={trade.entry.entry_score} />
         <ExitReasons exit={trade.exit} fallback={trade.entry.exit_detail} reason={trade.exit_reason} />
       </div>
@@ -292,6 +321,22 @@ const num = (value: unknown, digits = 1) => (value === null || value === undefin
 function Fact({name, value}: {name: string; value: string | null | undefined}) {
   if (value === null || value === undefined || value === '—') return null
   return <div className="bt-fact"><dt>{name}</dt><dd>{value}</dd></div>
+}
+
+function MarginFacts({margin}: {margin?: BacktestTradeMargin}) {
+  if (!margin || margin.blocked === undefined) return null
+  return <div className="bt-detail-block">
+    <h4>Margin</h4>
+    <dl className="bt-facts">
+      <Fact name="Blocked at entry" value={rupees(margin.blocked)} />
+      <Fact name="SPAN" value={rupees(margin.span)} />
+      <Fact name="Exposure" value={rupees(margin.exposure)} />
+      <Fact name="Cash to enter (hedge first)" value={rupees(margin.entry_cash_hedge_first)} />
+      <Fact name="Extra on expiry day" value={rupees(margin.expiry_day_addon)} />
+      <Fact name="Peak while open" value={rupees(margin.peak_blocked_while_open)} />
+      <Fact name="Peak at" value={margin.peak_at ? istMoment(margin.peak_at) : null} />
+    </dl>
+  </div>
 }
 
 function EntryReasons({why, score}: {why?: EntryWhy; score?: string}) {
@@ -392,6 +437,7 @@ function Assumptions({run}: {run: BacktestRun}) {
     ['Fills', String(a.fills || '')],
     ['Charges', run.cost_multiplier === '1.00' || run.cost_multiplier === '1' ? 'Zerodha schedule of each trade day (options STT 0.10% before 1 Apr 2026, 0.15% after).' : `Zerodha schedule × ${run.cost_multiplier}.`],
     ['Decisions', 'The live entry, ranking and exit rules, unchanged.'],
+    ['Capital needed', a.margin ? `From the broker's Zerodha margin model (NSE SPAN scenarios, exposure and expiry-day margin), reported only: no trade was skipped or rejected for margin. The capital needed adds a ${(a.margin as {safety_buffer_pct?: number}).safety_buffer_pct ?? 10}% buffer to the required deposit.` : ''],
   ].filter(([, text]) => text)
   return <details className="bt-card bt-details" open>
     <summary><h3>How this was tested</h3><ChevronDown /></summary>
