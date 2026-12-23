@@ -8,7 +8,7 @@ import {BacktestTab} from '../src/features/backtest/BacktestTab'
 // Shapes and figures of the real run of instance 26 (RPS Options Auto Selector, 3 Sep 2025 – 22 Dec 2026, ₹1,00,000)
 // served by the backend's runs/<id>/, trades/ and equity/ routes after the capital-needed change.
 const capital = {
-  source: 'scenario', required_deposit: '181801.62', recommended_deposit: '199981.78',
+  source: 'scenario-model', required_deposit: '181801.62', recommended_deposit: '199981.78',
   binding_at: '2026-12-15T09:15:00+05:30', binding_reason: 'expiry-day open (ELM +2%)', peak_blocked: '163583.65',
   return_on_recommended_pct: -24.15, starting_capital: '100000.00', lots: '1', lots_fit_starting_capital: 0,
   sessions_short: 112, planner_net_pnl: '-45990.45', sessions_without_previous_close: 1,
@@ -30,10 +30,11 @@ const trade = (sequence: number, margin: Record<string, unknown>) => ({
   closed_at: '2025-10-06T14:45:00+05:30', exit_reason: 'HARD_STOP', lots: 1, entry: {}, legs: [], entry_credit: '9000.00',
   max_loss: null, gross_pnl: '-1000.00', charges: '150.00', net_pnl: '-1150.00', margin,
 })
+// As served: the per-trade margin values are JSON numbers.
 const tradeMargin = {
-  source: 'scenario', at: '2025-10-03T09:20:00+05:30', span: '41234.56', exposure: '74560.20', expiry_day_elm: '0',
-  blocked: '115794.76', premium_paid: '2000.00', premium_received: '11000.00', entry_cash_hedge_first: '118200.10',
-  expiry_day_addon: '37280.10', peak_blocked_while_open: '155172.73', peak_at: '2025-10-07T09:15:00+05:30',
+  source: 'scenario-model', at: '2025-10-03T09:20:00+05:30', span: 41234.56, exposure: 74560.2, expiry_day_elm: 0,
+  blocked: 115794.76, premium_paid: 2000, premium_received: 11000, entry_cash_hedge_first: 118200.1,
+  expiry_day_addon: 37280.1, peak_blocked_while_open: 155172.73, peak_at: '2025-10-07T09:15:00+05:30',
 }
 const equity = [
   {session_date: '2026-12-12', equity: '60000.00', realised_net: '-40000.00', open_pnl: '0', charges: '8000', margin_blocked: '120000.00', deposit_needed: '160000.00'},
