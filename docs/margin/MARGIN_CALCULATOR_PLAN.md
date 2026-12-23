@@ -121,17 +121,33 @@ Branch `rachit-YYYYMMDD-margin-m1-model`.
 
 Branch `rachit-YYYYMMDD-margin-m2-backtest`. Report only (D2).
 
-- [ ] Test first: a two-trade replay fixture where the required deposit, the binding moment and the per-trade entry margin are known by hand.
-- [ ] Market inputs per session: spot and previous close from `index_underlying_candle`; daily σ by EWMA (λ 0.995) of index closes, so the scan range widens in volatile periods instead of sitting at the 9.3% floor; leg IV from the candle's derived IV (already loaded).
-- [ ] In the replay, at every fill and at every session close, plus 09:15 on expiry days: blocked margin of the open book, entry cash (premium paid first, credit after the fill), expiry-day ELM. Same rules as the notebook's `BacktestCapitalPlanner`.
-- [ ] Store (additive migration):
+- [x] Test first: a two-trade replay fixture where the required deposit, the binding moment and the per-trade entry margin are known by hand.
+- [x] Market inputs per session: spot and previous close from `index_underlying_candle`; daily σ by EWMA (λ 0.995) of index closes, so the scan range widens in volatile periods instead of sitting at the 9.3% floor; ~~leg IV from the candle's derived IV~~ leg IV solved from each mark (changed on 23 Dec 2026, see the results).
+- [x] In the replay, at every fill and at every session close, plus 09:15 on expiry days: blocked margin of the open book, entry cash (premium paid first, credit after the fill), expiry-day ELM. Same rules as the notebook's `BacktestCapitalPlanner`.
+- [x] Store (additive migration):
   - `BacktestTrade.margin` (JSON): entry SPAN, exposure, blocked, hedge-first entry cash, expiry-day add-on, peak while open;
   - `BacktestEquityPoint.margin_blocked`, `deposit_needed`;
   - `BacktestRun.summary.capital`: required deposit, recommended deposit, binding moment and reason, net P&L as % of recommended deposit, lots that fit the starting capital, and how many sessions the starting capital would have been short.
-- [ ] Add `margin` to the `assumptions` block, and take "margin calls" out of `not_modelled` only for reporting (rejections are still not modelled).
-- [ ] API: the fields above on `runs/<id>/`, `runs/<id>/trades/`, `runs/<id>/equity/`. No new route needed.
-- [ ] Verify on one real strategy: run before and after. Trade list, P&L, charges and equity must be identical; only the new fields appear. Show the diff.
-- [ ] Full suites green in Docker.
+- [x] Add `margin` to the `assumptions` block, and take "margin calls" out of `not_modelled` only for reporting (rejections are still not modelled).
+- [x] API: the fields above on `runs/<id>/`, `runs/<id>/trades/`, `runs/<id>/equity/`. No new route needed.
+- [x] Verify on one real strategy: run before and after. Trade list, P&L, charges and equity must be identical; only the new fields appear. Show the diff.
+- [x] Full suites green in Docker.
+
+#### Phase M2 results (branch `rachit-20261223-margin-m2-backtest`)
+
+- **How it works:** `apps/backtest/replay/margin.py`. A `MarginTape` watches the replay: after each session it records the market (spot, previous close, EWMA σ) and every open leg's mark at each fill, at 09:15 and at 15:30. After the run it hands the replay's own fills, unchanged, to the margin model's `BacktestCapitalPlanner` (the vendored copy, not edited), so the funding rules are the notebook's and exist once. Only `execute_run` passes a tape; the nightly replay check is unchanged.
+- **Marks:** candle close at the event. 09:15 uses the session's first candle and first spot (as the notebook's synthetic market uses the open); 15:30 uses the last candle and last spot, the same marks as the equity curve and the expiry settlement.
+- **Changed from the plan: leg IV.** The planner clears each leg's IV and solves it from the mark with the model's own forward, on purpose: an IV from another forward would show a price change in the "no move" scenario. So the candle's derived IV is not used. Using it would mean editing the shared model; not done. Written in the run's `assumptions.margin.iv`.
+- **First day of history:** the real data starts on 3 Sep 2025, which has no earlier close, and the first real run refused the whole report on it. That session now uses its first spot as the previous close and the summary counts it (`sessions_without_previous_close`). Found on real data, test first.
+- **Never fails a run:** any margin error leaves the trades as they are, adds a `MARGIN_NOT_COMPUTED` warning, stores no `capital`, empty `margin` per trade and null margin per session.
+- **Stored and served** (migration `0003_margin`, additive): `BacktestTrade.margin` (source, at, span, exposure, expiry_day_elm, blocked, premium paid and received, entry_cash_hedge_first, expiry_day_addon, peak_blocked_while_open, peak_at); `BacktestEquityPoint.margin_blocked` and `deposit_needed` (the session's highest; deposit never below 0); `summary.capital` (required and recommended deposit, binding_at and binding_reason, peak_blocked, return_on_recommended_pct, starting_capital, lots, lots_fit_starting_capital, sessions_short, planner_net_pnl, sessions_without_previous_close). On the existing `runs/<id>/`, `trades/` and `equity/` routes. `not_modelled` now reads "broker-side rejections, margin shortfalls included: the capital needed is reported, never enforced".
+- **Hand-checked fixture** (`tests/backtest/test_replay_margin.py`, 11 cases): two one-lot iron condors on a flat 24,000 market. SPAN 6,498.54 = 65 × 100 discounted; exposure 62,400; peak blocked 131,299.70 on expiry day; required deposit 128,873.20 = 131,299.70 − (₹2,535 credit − ₹108.50 entry charges); binding at 09:15 on the first expiry day, "expiry-day open (ELM +2%)"; 2 sessions short of ₹1,00,000; the planner's cash equals the replay's net P&L to the paisa; trades identical with and without the tape; a margin failure leaves the run DONE.
+- **Real strategy, before and after** (deployed instance 26 "RPS Options Auto Selector", 5m, its live parameters; NIFTY 3 Sep 2025 – 22 Dec 2026, 322 sessions, capital ₹1,00,000; `zerodha_backend` vs this branch, same day, read-only DB): summary, all 127 trades, equity, warnings and sessions **identical**. Assumptions: only `margin` added and the `not_modelled` line changed. Replay 336 s before, 308 s after (run at the same time as other jobs, so noise); the report adds 1.0 s.
+  - Capital on that run: required ₹1,81,801.62, recommended ₹1,99,981.78, binding 15 Dec 2026 09:15 (expiry-day open), peak blocked ₹1,63,583.65, ₹1,00,000 short on 112 of 322 sessions, 0 lots fit, return on recommended −24.15%. The deposit needed sits above the blocked margin because the run's losses (−₹48,300.74) drain the cash.
+  - Planner net −₹45,990.45 vs replay realised −₹48,300.74: the run ends with a position open. The ₹2,310.29 gap is its net credit (₹2,440.75) less its entry charges (₹130.46, exactly the gap between the equity curve's charges and the closed trades').
+  - Trade 1 (iron butterfly, 3 Oct 2025, lot 75): exposure ₹74,560.20 = 2% × previous close × 150 short units; trade 3 peaks at ₹1,55,172.73 on its expiry-day open.
+
+- **Suites (Docker, `finflock-backend-test:local`), 23 Dec:** full backend 2,611 passed, 8 skipped, 2 failed (was 2,600 passed, 8 skipped, 2 failed after M1: +11, the new file). The 2 failures are the known `tests/test_env_example_platform.py` ones and fail the same on `zerodha_backend`. Gateway 214 passed, 2 skipped (unchanged; no gateway file changed). Backtest tests 53 passed. No `apply_execution` benchmark: nothing in the order path changed.
 
 ### Phase M3: Capital needed on the Backtest tab (frontend)
 
