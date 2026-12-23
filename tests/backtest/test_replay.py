@@ -94,6 +94,28 @@ def test_vendored_charges_match_the_gateway_files():
             (gateway / name).read_bytes().replace(b"\r\n", b"\n"), f"{name} drifted from the gateway copy"
 
 
+def test_vendored_margin_model_matches_the_gateway_files():
+    root = Path(__file__).resolve().parents[2]
+    gateway = root / "gateway" / "finflock_broker" / "broker" / "finflock"
+    if not gateway.exists():
+        pytest.skip("gateway sources are not part of this checkout")
+    vendored = root / "apps" / "backtest" / "zerodha_margin"
+    for name in ("margin_model.py", "black76.py"):
+        assert (vendored / name).read_bytes().replace(b"\r\n", b"\n") == \
+            (gateway / name).read_bytes().replace(b"\r\n", b"\n"), f"{name} drifted from the gateway copy"
+
+
+def test_vendored_margin_model_imports_and_prices_with_backtest_charges():
+    from apps.backtest.zerodha_margin import margin_model as mm
+
+    now = datetime(2026, 12, 23, 11, 10)
+    market = mm.MarketSnapshot(now=now, spot=25462.2, prev_close=25462.2, psr_points=153412 / 65)
+    short_call = [mm.Leg("NIFTY", date(2026, 12, 29), "CE", 25500.0, -65, price=9678.5 / 65, lot_size=65)]
+    plan = mm.plan_capital("short call", short_call, market, charges=mm.calculator_charges(ChargesCalculator()))
+    assert plan.margin.exposure == pytest.approx(0.02 * 25462.2 * 65, abs=0.01)
+    assert plan.recommended_deposit > plan.margin.blocked > 0
+
+
 # --------------------------------------------------------------------------------------------- bar times
 def test_bar_times():
     assert bar_times(D1, "1d") == [at(D1, 15, 30)]
