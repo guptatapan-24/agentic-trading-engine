@@ -60,7 +60,8 @@ def describe(cfg: MarginConfig) -> dict:
         "iv": "solved from each mark with the model's forward (the candle's derived IV is not used)",
         "price_scan_range": ("max(9.3%, 6 x sqrt 2 x EWMA daily sigma, lambda 0.995, of the daily index closes before "
                              "the session) x previous close"),
-        "previous_close": "the last 1-minute index close of the previous session",
+        "previous_close": ("the last 1-minute index close of the previous session; on the first day of the stored "
+                           "history there is none, so that session's first spot is used (counted in the summary)"),
         "exposure_notional": cfg.exposure_notional,
         "safety_buffer_pct": round(cfg.safety_buffer * 100, 2),
         "lots_fit": "starting capital / (recommended deposit / lots), rounded down; margin scales with lots, brokerage does not",
@@ -83,6 +84,7 @@ class MarginTape:
         self._last_mark: dict[tuple, float] = {}
         self._seen_trades = 0
         self._closes: list[tuple[date, float]] | None = None
+        self.sessions_without_previous_close = 0
 
     # ------------------------------------------------------------------------------------------ recording
     def observe(self, data: SessionData, strategy, daily_rows) -> None:
@@ -94,12 +96,15 @@ class MarginTape:
         except Exception as exc:  # noqa: BLE001 - the replay itself must never fail because of the report
             self.error = f"{data.session}: {type(exc).__name__}: {exc}"
 
-    def _market_inputs(self, session: date, daily_rows):
+    def _market_inputs(self, session: date, daily_rows, first_spot):
         if self._closes is None:
             self._closes = [(row["session"], float(row["close"])) for row in daily_rows if row.get("close") is not None]
         closes = [close for day, close in self._closes if day < session]
         if not closes:
-            raise ValueError("no index close before the session")
+            if first_spot is None:
+                raise ValueError("no index close before the session and no spot in it")
+            self.sessions_without_previous_close += 1
+            return float(first_spot), None, None
         if len(closes) < 2:
             return closes[-1], None, None
         daily, annual = ewma_vol(closes)
@@ -107,7 +112,8 @@ class MarginTape:
 
     def _observe(self, data: SessionData, strategy, daily_rows):
         session = data.session
-        prev_close, sigma_daily, sigma_annual = self._market_inputs(session, daily_rows)
+        prev_close, sigma_daily, sigma_annual = self._market_inputs(
+            session, daily_rows, data.spot_close[0] if data.spot_close else None)
         opens = datetime.combine(session, SESSION_OPEN, tzinfo=IST)
         closes = datetime.combine(session, SESSION_CLOSE, tzinfo=IST)
 
@@ -232,6 +238,7 @@ class MarginTape:
             "lots_fit_starting_capital": (int(capital * lots / Decimal(str(recommended))) if recommended > 0 else None),
             "sessions_short": sum(1 for row in per_session.values() if Decimal(row["deposit_needed"]) > capital),
             "planner_net_pnl": _money(result.net_pnl if result else 0.0),
+            "sessions_without_previous_close": self.sessions_without_previous_close,
         }
         return {"summary": summary, "trades": trades, "equity": per_session}
 
