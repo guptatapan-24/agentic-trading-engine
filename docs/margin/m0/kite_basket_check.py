@@ -1,15 +1,23 @@
 """Phase M0: capture Zerodha's own basket margins for the notebook's section 11 baskets.
 
 Read-only: calls GET /quote and POST /margins/basket?consider_positions=false. Places no order.
-Standard library only. The API key and access token are read from KITE_API_KEY / KITE_ACCESS_TOKEN,
-or asked for with a hidden prompt; they are never printed or written to the output file.
+Standard library only. Credentials are read from the environment or asked for with a hidden prompt;
+they are never printed or written to the output file.
+
+With today's access token (KITE_API_KEY, KITE_ACCESS_TOKEN):
 
     python3 docs/margin/m0/kite_basket_check.py \
         --out gateway/finflock_broker/tests/fixtures/kite_margins_basket_<YYYYMMDD>.json
+
+Without one (--request-token): open https://kite.zerodha.com/connect/login?v=3&api_key=<KITE_API_KEY>, log in,
+copy request_token from the callback URL Kite redirects to (the app then shows INVALID_STATE, which is expected),
+and run within a few minutes. It asks for the API key, API secret and request token, exchanges them for an
+access token in memory (POST /session/token) and goes straight on to the capture.
 """
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -50,14 +58,18 @@ class Kite:
         self._auth = f"token {api_key}:{token}"
         self._open = opener
 
-    def call(self, method, path, params=None, body=None):
+    def call(self, method, path, params=None, body=None, form=None):
         url = f"{ROOT}{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method,
-                                     headers={"X-Kite-Version": "3", "Authorization": self._auth,
-                                              "Content-Type": "application/json"})
+        headers = {"X-Kite-Version": "3"}
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            data = json.dumps(body).encode() if body is not None else None
+            headers.update({"Authorization": self._auth, "Content-Type": "application/json"})
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with self._open(req, timeout=20) as resp:
                 payload = json.loads(resp.read().decode())
@@ -71,6 +83,17 @@ class Kite:
         if payload.get("status") != "success":
             raise SystemExit(f"Kite {method} {path} failed: {payload.get('error_type')} {payload.get('message')}")
         return payload["data"]
+
+
+def exchange_request_token(api_key, api_secret, request_token, opener=urllib.request.urlopen):
+    """POST /session/token, as apps/broker_gateway/zerodha.py does. Returns the access token, never shown."""
+    checksum = hashlib.sha256(f"{api_key}{request_token}{api_secret}".encode()).hexdigest()
+    data = Kite(api_key, "", opener=opener).call(
+        "POST", "/session/token", form={"api_key": api_key, "request_token": request_token, "checksum": checksum})
+    token = str((data or {}).get("access_token") or "")
+    if not token:
+        raise SystemExit("Kite returned no access token")
+    return token
 
 
 def capture(kite):
@@ -97,12 +120,22 @@ def capture(kite):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True, help="where to write the JSON capture")
+    ap.add_argument("--request-token", action="store_true",
+                    help="log in with a fresh request_token instead of an access token (see the module docstring)")
     args = ap.parse_args(argv)
-    api_key = os.environ.get("KITE_API_KEY") or getpass.getpass("Kite API key (hidden): ")
-    token = os.environ.get("KITE_ACCESS_TOKEN") or getpass.getpass("Kite access token (hidden): ")
-    out = capture(Kite(api_key.strip(), token.strip()))
+    api_key = (os.environ.get("KITE_API_KEY") or getpass.getpass("Kite API key (hidden): ")).strip()
+    secrets = [api_key]
+    if args.request_token:
+        api_secret = (os.environ.get("KITE_API_SECRET") or getpass.getpass("Kite API secret (hidden): ")).strip()
+        request_token = getpass.getpass("request_token from the callback URL (hidden): ").strip()
+        token = exchange_request_token(api_key, api_secret, request_token)
+        secrets += [api_secret, request_token]
+    else:
+        token = (os.environ.get("KITE_ACCESS_TOKEN") or getpass.getpass("Kite access token (hidden): ")).strip()
+    secrets.append(token)
+    out = capture(Kite(api_key, token))
     text = json.dumps(out, indent=1, sort_keys=True)
-    if api_key.strip() in text or token.strip() in text:  # belt and braces: never store credentials
+    if any(s and s in text for s in secrets):  # belt and braces: never store credentials
         raise SystemExit("refusing to write: a credential appeared in the capture")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as fh:
