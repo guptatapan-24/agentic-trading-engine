@@ -18,6 +18,10 @@ const AGENT_HELP: Record<string, string> = {
   coordinator: 'Pre-open check, close check and the daily report. Groups serious findings from several agents into one incident and decides the response.',
   operations: 'Watches broker sessions, market data, blocked orders and reconciliation. Re-sends a lost Kite token; tells a person when only a person can fix it (Zerodha login).',
   execution: 'Works strategy and rebalance limit orders during the session: re-prices toward the touch inside the slippage cap, then cancels. Never touches a person\'s own order.',
+  risk: 'Acts on open trades going wrong: flattens at 90% of max loss, stops a portfolio past its daily loss limit, decides on high live alerts and on events ahead. Flatten and kill switch wait for a person unless allowed.',
+  strategy_manager: 'Pauses a strategy when the edge monitor shows decay, proposes switching it back on when the edge returns, and sends parameter suggestions to Research before proposing to apply them.',
+  trader: 'Places orders through the manual-order checks, marked as agent orders. Closes stray positions on request and runs a small paper-only stock book with code-set size and stops.',
+  research: 'Runs backtests, never trades: tests a suggested setting against the current one in-sample and out-of-sample, and reports pass or fail by fixed rules.',
 }
 
 const PHASES: Record<MarketPhase, string> = {PRE_OPEN: 'Pre-open', SESSION: 'Market open', POST_CLOSE: 'After close', NIGHT: 'Closed'}
@@ -166,7 +170,7 @@ export function AgentsPage() {
     {health.data?.enabled && !health.data.reasoning_available && <div className="agent-banner" role="status">No model is configured: agents use playbooks and rules only; judgment calls wait.</div>}
     {(health.data?.late_agents.length ?? 0) > 0 && <div className="agent-banner" role="alert">Late: {health.data?.late_agents.join(', ')} has not run for over five intervals.</div>}
     <section className="metric-grid">
-      <TerminalMetric label="Agents on" value={`${on} of ${agents.data?.length ?? 3}`} helper="Mode is not Off" />
+      <TerminalMetric label="Agents on" value={`${on} of ${agents.data?.length ?? 7}`} helper="Mode is not Off" />
       <TerminalMetric label="Market" value={health.data ? PHASES[health.data.market_phase] ?? health.data.market_phase : '—'} helper="Sets how often each agent runs" />
       <TerminalMetric label="Needs a person" value={String(people.length)} helper="Only a person can fix these" trend={people.length ? 'negative' : 'neutral'} />
       <TerminalMetric label="Waiting approval" value={String(approvals.length)} helper="Proposed actions" trend={approvals.length ? 'negative' : 'neutral'} />
