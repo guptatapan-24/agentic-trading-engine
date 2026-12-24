@@ -27,7 +27,7 @@ def register(tool):
 
 
 def _load():
-    from . import actions, messages, read  # noqa: F401  (importing registers the tools)
+    from . import actions, messages, read, read_more, research_tools, strategy_tools, trading  # noqa: F401  (registers)
 
 
 def tools_for(agent):

@@ -482,8 +482,9 @@ def test_broadcast_reaches_every_agent_once(on):
 def test_tick_runs_due_agents_and_restarts_stalled(on):
     with mock.patch.object(supervisor, "_enqueue", return_value=True) as enqueue:
         started = supervisor.tick(now=SESSION)
-    assert set(started) == {"coordinator", "operations"}          # execution: no working orders
-    assert enqueue.call_count == 2
+    # execution: no working orders; risk: no open trades; trader: no own book; research: no backtests
+    assert set(started) == {"coordinator", "operations", "strategy_manager"}
+    assert enqueue.call_count == 3
     AgentState.objects.filter(name="operations").update(status="RUNNING", lease_until=timezone.now() - timedelta(seconds=1))
     with mock.patch.object(supervisor, "_enqueue", return_value=True):
         assert supervisor.tick()["operations"] == "RESTART"     # lease clocks are wall-clock
@@ -507,7 +508,8 @@ def _client(approver=False):
 def test_api_lists_agents_and_attention(on):
     client = _client()
     body = client.get("/api/v1/agents/").json()
-    assert [row["name"] for row in body["data"]] == ["coordinator", "operations", "execution"]
+    assert [row["name"] for row in body["data"]] == ["coordinator", "operations", "execution", "risk",
+                                                     "strategy_manager", "trader", "research"]
     assert body["meta"]["can_approve"] is False
     assert client.get("/api/v1/agents/attention/").json()["ok"]
 

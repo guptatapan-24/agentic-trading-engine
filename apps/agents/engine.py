@@ -62,6 +62,7 @@ def call_view(view, method, path, *, agent, body=None, idempotency_key=None, **v
     else:
         request = builder(path, data=json.dumps(body or {}), content_type="application/json", **headers)
     request.user = service_user(agent)
+    request.agent_actor = agent  # an attribute, not a header: an HTTP client cannot set it
     request._dont_enforce_csrf_checks = True
     try:
         response = view(request, **view_kwargs)

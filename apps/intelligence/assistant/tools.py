@@ -264,6 +264,46 @@ def _learning(args, now):
     return [fact("The learning engine", keep, source="Learning engine", link="/intelligence/insights", as_of=now)]
 
 
+def _agents(args, now):
+    """What each agent is doing: mode, last run, brake, what waits for a person. Read-only, like every lookup here."""
+    from apps.agents.models import AgentAction, AgentSituation, AgentState
+    from apps.agents.registry import AGENTS
+
+    from .facts import fact
+
+    states = {s.name: s for s in AgentState.objects.all()}
+    name = str(args.get("agent") or "").lower()
+    rows = []
+    for key, agent in AGENTS.items():
+        if name and key != name:
+            continue
+        state = states.get(key)
+        rows.append({"agent": key, "title": agent.title, "mode": state.mode if state else "OFF",
+                     "last_run": state.last_run_at.isoformat() if state and state.last_run_at else None,
+                     "status": state.status if state else "IDLE", "last_error": state.last_error[:200] if state else "",
+                     "brake": bool(state and state.status == "BRAKED"),
+                     "waiting_for_approval": AgentAction.objects.filter(agent=key, status="PROPOSED").count(),
+                     "open_problems": AgentSituation.objects.filter(agent=key, status="OPEN").count()})
+    recent = [{"agent": a.agent, "tool": a.tool, "status": a.status, "target": a.target_label, "reason": a.reason[:200],
+               "outcome": a.outcome, "at": a.created_at.isoformat()}
+              for a in AgentAction.objects.filter(**({"agent": name} if name else {})).order_by("-created_at")[:8]]
+    return [fact("Agents", {"agents": rows, "recent_actions": recent}, source="Agents", link="/agents", as_of=now)]
+
+
+def _agent_approvals(args, now):
+    from apps.agents.models import AgentAction
+
+    from .facts import fact
+
+    rows = [{"id": a.pk, "agent": a.agent, "tool": a.tool, "risk": a.risk_level, "target": a.target_label,
+             "reason": a.reason[:300], "proposed_at": a.created_at.isoformat(),
+             "expires_at": a.expires_at.isoformat() if a.expires_at else None}
+            for a in AgentAction.objects.filter(status="PROPOSED").order_by("created_at")[:10]]
+    return [fact("Agent actions waiting for you", {"pending": rows, "note": "Approve or reject on each card or on the Agents page; "
+                                                   "the Assistant itself never approves anything."},
+                 source="Agents", link="/agents", as_of=now)]
+
+
 TOOLS = {t.name: t for t in (
     Tool("broker", "Checking the broker connection", "Is Zerodha or IBKR connected; is today's Zerodha login done", card="status"),
     Tool("system", "Checking the system", "Can the system trade now; which parts have a problem", card="status"),
@@ -307,6 +347,11 @@ TOOLS = {t.name: t for t in (
     Tool("changes", "Looking at what changed", "What changed since the last trading day: trades, settings, switches, market, ideas, lessons, broker",
          card="changes"),
     Tool("learning", "Checking the learning engine", "Progress of the learning engine, its exams and our forecast record", card="learning"),
+    Tool("agents", "Checking the agents", "The automation agents (coordinator, operations, execution, risk, strategy_manager, trader, "
+         "research): mode, last run, brake, what each did lately and what waits for approval", {"agent": "agent name (optional)"},
+         card="agents"),
+    Tool("agent_approvals", "Looking for agent actions to approve", "Actions the agents proposed that wait for a person to approve or reject",
+         card="approvals"),
 )}
 
 RUNNERS = {
@@ -315,7 +360,7 @@ RUNNERS = {
     "trade": _trade, "trade_breakdown": _breakdown, "orders": _orders, "why_no_trade": _why_no_trade, "market": _market, "market_range": _market_range,
     "forecast": _forecast, "strategy_fit": _fit, "ideas": _ideas, "performance": _performance, "backtests": _backtests,
     "backtest": _backtest, "prepare_backtest": _prepare_backtest, "events": _events, "events_ahead": _events_ahead, "learning": _learning,
-    "changes": lambda a, now: [facts.changes(now)],
+    "changes": lambda a, now: [facts.changes(now)], "agents": _agents, "agent_approvals": _agent_approvals,
 }
 PREDICTION_TOOLS = {"market_range", "forecast", "strategy_fit", "ideas", "learning"}
 

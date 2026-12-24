@@ -82,12 +82,13 @@ def _sync_manual_orders():
     from apps.oms.models import OrderIntent
 
     cursor, _ = IntelCursor.objects.get_or_create(name=ORDER_CURSOR)
-    rows = list(OrderIntent.objects.filter(pk__gt=cursor.last_id, origin="MANUAL").select_related(
+    rows = list(OrderIntent.objects.filter(pk__gt=cursor.last_id, origin__in=["MANUAL", "AGENT"]).select_related(
         "instrument", "strategy_instance__definition", "strategy_instance__instrument").order_by("pk")[:BATCH])
     for intent in rows:
         payload = {"symbol": intent.instrument.symbol, "side": intent.side, "quantity": str(intent.quantity),
                    "order_type": intent.order_type, "limit_price": None if intent.limit_price is None else str(intent.limit_price),
-                   "time_in_force": intent.time_in_force, "portfolio_id": intent.portfolio_id, "source": intent.source}
+                   "time_in_force": intent.time_in_force, "portfolio_id": intent.portfolio_id, "source": intent.source,
+                   "origin": intent.origin}
         identity = _identity(intent.strategy_instance) if intent.strategy_instance_id else {
             "instrument_symbol": intent.instrument.symbol, "execution_mode": intent.mode}
         journal.record(OperatorEvent.Type.MANUAL_ORDER, instance=None, instance_id=intent.strategy_instance_id,

@@ -583,7 +583,8 @@ def orders(request, internal_id=None, action=None):
                 raise ValueError("Portfolio is not bound to a Gateway session")
             session=portfolio.gateway_session
             route_id=str(session.pk)
-            intent_key=f"manual:{route_id}:{hashlib.sha256(key.encode('utf-8')).hexdigest()}"
+            agent_actor=getattr(request,"agent_actor",None)  # set only in-process by apps.agents.engine, never by HTTP
+            intent_key=f"{'agent' if agent_actor else 'manual'}:{route_id}:{hashlib.sha256(key.encode('utf-8')).hexdigest()}"
             with transaction.atomic():
                 intent=OrderIntent.objects.select_for_update().filter(idempotency_key=intent_key).first()
                 if intent is not None:
@@ -623,7 +624,8 @@ def orders(request, internal_id=None, action=None):
                     "portfolio":portfolio,"instrument":instrument,"side":side,"quantity":quantity,"order_type":order_type,
                     "limit_price":validated["limit_price"],"stop_price":validated["stop_price"],
                     "reference_price":reference or None,"time_in_force":tif,
-                    "source":"MANUAL","origin":OrderIntent.Origin.MANUAL,
+                    "source":f"AGENT:{agent_actor}"[:32] if agent_actor else "MANUAL",
+                    "origin":OrderIntent.Origin.AGENT if agent_actor else OrderIntent.Origin.MANUAL,
                     "mode":mode,"requires_fresh_price":order_type in {"MKT","STP"}})
                 if not created:
                     require_matching_request(intent.request_hash,request_hash)
@@ -632,11 +634,12 @@ def orders(request, internal_id=None, action=None):
                 else:
                     from apps.audit.models import AuditEvent
                     AuditEvent.objects.create(
-                        event_type="manual_order.intent.accepted",actor="api_operator",
+                        event_type="agent_order.intent.accepted" if agent_actor else "manual_order.intent.accepted",
+                        actor=f"agent-{agent_actor}" if agent_actor else "api_operator",
                         aggregate_type="order_intent",aggregate_id=str(intent.pk),
                         data={"origin":intent.origin,"portfolio_id":portfolio.pk,
                             "instrument_id":instrument.pk,"request_hash":request_hash},
-                        idempotency_key=f"audit:manual-order-intent:{intent.pk}:accepted")
+                        idempotency_key=f"audit:{'agent' if agent_actor else 'manual'}-order-intent:{intent.pk}:accepted")
                 has_order=hasattr(intent,"order")
                 should_wake=not has_order and intent.operation_status=="PENDING"
                 if should_wake:

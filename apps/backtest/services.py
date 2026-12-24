@@ -76,6 +76,19 @@ def create_run(instance: StrategyInstance, payload: dict, *, requested_by="UNKNO
     cost_multiplier = _decimal(payload.get("cost_multiplier", 1), "cost_multiplier", low=Decimal("0"), high=Decimal("5"))
     version = current_version(instance)
     snapshot = version.configuration_snapshot or {}
+    parameters = dict(snapshot.get("parameters") or instance.parameters or {})
+    overrides = payload.get("parameter_overrides") or {}
+    if overrides:
+        # "What if" runs (the Research agent tests a suggested parameter): the strategy's own validation decides.
+        if not isinstance(overrides, dict) or len(overrides) > 10:
+            raise BacktestError("INVALID_INPUT", "parameter_overrides must be an object with at most 10 keys")
+        from apps.strategies.plugins import get_plugin
+
+        parameters.update(overrides)
+        try:
+            get_plugin(instance.definition).validate_configuration(parameters, instance.target_configuration)
+        except ValueError as exc:
+            raise BacktestError("INVALID_INPUT", f"parameter_overrides: {exc}"[:300])
     try:
         with transaction.atomic():
             return BacktestRun.objects.create(
@@ -83,7 +96,7 @@ def create_run(instance: StrategyInstance, payload: dict, *, requested_by="UNKNO
                 strategy_key=instance.definition.key, symbol=symbol,
                 timeframe=snapshot.get("timeframe") or instance.timeframe,
                 version_id=version.pk, version_number=version.version,
-                parameters=snapshot.get("parameters") or instance.parameters,
+                parameters=parameters,
                 date_from=date_from, date_to=date_to, cost_multiplier=cost_multiplier, starting_capital=capital,
                 requested_by=requested_by, idempotency_key=idempotency_key,
             )

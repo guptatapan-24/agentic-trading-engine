@@ -459,7 +459,7 @@ def evaluate_intent(intent, gateway_state=None):
     try:
         if intent.requires_fresh_price:
             trusted_market_price(intent.instrument, intent_mode)
-        if intent.origin == OrderIntent.Origin.MANUAL or intent.requires_fresh_price:
+        if intent.origin in (OrderIntent.Origin.MANUAL, OrderIntent.Origin.AGENT) or intent.requires_fresh_price:
             price = resolve_order_risk_price(
                 intent.instrument,
                 intent.order_type,

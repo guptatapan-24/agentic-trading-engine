@@ -11,7 +11,8 @@ from . import conf
 
 COOLDOWN_SECONDS = {
     "cancel_order": 120, "modify_order": 30, "pause_strategy": 900, "flatten_strategy": 1800,
-    "enable_strategy": 3600, "push_kite_token": 300,
+    "enable_strategy": 3600, "push_kite_token": 300, "set_kill_switch": 900, "acknowledge_alert": 0,
+    "apply_suggestion": 86400, "place_order": 300, "close_position": 900, "run_backtest": 0,
 }
 LIVE_VALUES = {"LIVE"}
 DONE = ["APPROVED", "EXECUTING", "EXECUTED", "VERIFIED"]

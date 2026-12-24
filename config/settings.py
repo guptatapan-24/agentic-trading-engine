@@ -917,7 +917,7 @@ if BACKTEST_ENABLED:
     })
 
 # ---------------------------------------------------------------------------
-# Agents (apps/agents, docs/agents/README.md): they do the work people do today, through the engine's own views and
+# Agents (apps/agents, docs/agents/README.md): seven agents that do the work people do today, through the engine's own views and
 # behind guard rules in code. OFF unless AGENTS_ENABLED=true. When on, each agent starts in AGENTS_DEFAULT_MODE
 # (OBSERVE: decides and records, never acts) until a person switches it on the /agents page. Own queue `agents` and
 # one worker; never part of execution readiness.
@@ -930,6 +930,14 @@ AGENTS_INTERVALS = os.getenv("AGENTS_INTERVALS", "")            # JSON, e.g. {"e
 AGENTS_COORDINATOR_THRESHOLDS = os.getenv("AGENTS_COORDINATOR_THRESHOLDS", "")
 AGENTS_OPERATIONS_THRESHOLDS = os.getenv("AGENTS_OPERATIONS_THRESHOLDS", "")
 AGENTS_EXECUTION_THRESHOLDS = os.getenv("AGENTS_EXECUTION_THRESHOLDS", "")
+AGENTS_RISK_THRESHOLDS = os.getenv("AGENTS_RISK_THRESHOLDS", "")
+AGENTS_STRATEGY_MANAGER_THRESHOLDS = os.getenv("AGENTS_STRATEGY_MANAGER_THRESHOLDS", "")
+AGENTS_TRADER_THRESHOLDS = os.getenv("AGENTS_TRADER_THRESHOLDS", "")
+AGENTS_RESEARCH_THRESHOLDS = os.getenv("AGENTS_RESEARCH_THRESHOLDS", "")
+# HIGH-risk tools an agent may run alone in AUTO (JSON), e.g. {"risk": ["flatten_strategy"]}. Empty: a person approves.
+AGENTS_AUTO_HIGH_RISK = os.getenv("AGENTS_AUTO_HIGH_RISK", "")
+# Paper portfolios reserved for the Trader's own book (comma list of ids). Empty: the Trader has no own book.
+AGENTS_TRADER_PORTFOLIO_IDS = os.getenv("AGENTS_TRADER_PORTFOLIO_IDS", "")
 AGENTS_DAILY_BUDGET_USD = os.getenv("AGENTS_DAILY_BUDGET_USD", "0")  # 0 = only the shared intelligence budget
 AGENTS_MAX_ACTIONS_PER_HOUR = int(os.getenv("AGENTS_MAX_ACTIONS_PER_HOUR", "30"))
 AGENTS_ACTIONS_PER_HOUR = os.getenv("AGENTS_ACTIONS_PER_HOUR", "")  # JSON per agent

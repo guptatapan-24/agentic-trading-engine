@@ -48,6 +48,14 @@ def _on_session_saved(sender, instance, **kwargs):
         logger.exception("agents: broker session hook failed")
 
 
+def _on_live_alert_saved(sender, instance, created, **kwargs):
+    try:
+        if _enabled() and created and getattr(instance, "severity", "") == "HIGH":
+            _after_commit("risk", f"live alert {instance.rule_id}")
+    except Exception:
+        logger.exception("agents: live alert hook failed")
+
+
 class AgentsConfig(AppConfig):
     name = "apps.agents"
     label = "agents"
@@ -57,7 +65,9 @@ class AgentsConfig(AppConfig):
         from django.db.models.signals import post_save
 
         from apps.broker_gateway.models import BrokerGatewaySession
+        from apps.intelligence.models import LiveAlert
         from apps.oms.models import Order
 
         post_save.connect(_on_order_saved, sender=Order, dispatch_uid="agents.order_saved")
         post_save.connect(_on_session_saved, sender=BrokerGatewaySession, dispatch_uid="agents.session_saved")
+        post_save.connect(_on_live_alert_saved, sender=LiveAlert, dispatch_uid="agents.live_alert_saved")

@@ -19,7 +19,8 @@ from apps.agents import bus, clock, conf
 from apps.agents.base import BaseAgent, Situation
 
 NOTED_TOPICS = {"action_done", "needs_person", "login_required", "manual_order_stuck", "order_rejected",
-                "expiry_position_open", "data_stalled", "data_resumed", "day_plan", "close_check"}
+                "expiry_position_open", "data_stalled", "data_resumed", "day_plan", "close_check", "research_result",
+                "backtest_request", "action_rejected"}
 
 
 def _noted(run):
@@ -107,8 +108,7 @@ def daily_report(now):
 class CoordinatorAgent(BaseAgent):
     name = "coordinator"
     title = "Coordinator agent"
-    role = """You coordinate the other agents (operations, execution; risk, trader, strategy_manager and research join
-in later phases).
+    role = """You coordinate the other agents: operations, execution, risk, strategy_manager, trader and research.
 - Several agents found serious problems on the same strategy: read them (get_agent_activity, get_strategy) and decide
   one combined response. Pausing the strategy (pause_strategy) is the only engine action you have; use it when new
   trades would make the problem worse. Otherwise decide to wait.

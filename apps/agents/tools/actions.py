@@ -218,7 +218,8 @@ for _tool in [
          ("execution",)),
     Tool("pause_strategy", "Pause a strategy instance: it stops taking new trades; open positions stay.",
          obj({"strategy_instance_id": INT, "reason": REASON}, ["strategy_instance_id", "reason"]), "ACTION",
-         StrategyActionSpec("pause", refuse_states={"PAUSED", "DISABLED", "KILLED"}), "MEDIUM", ("coordinator",)),
+         StrategyActionSpec("pause", refuse_states={"PAUSED", "DISABLED", "KILLED"}), "MEDIUM",
+         ("coordinator", "risk", "strategy_manager")),
     Tool("push_kite_token", "Re-send the stored, still valid Kite token to a Zerodha broker session whose child lost "
          "it (for example after the child was recreated). It cannot log in to Zerodha; a person does that.",
          obj({"session_id": STR, "reason": REASON}, ["session_id", "reason"]), "ACTION", PushKiteTokenSpec(), "LOW",

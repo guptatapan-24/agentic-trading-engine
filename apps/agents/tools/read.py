@@ -156,7 +156,7 @@ for _tool in [
     Tool("get_agent_activity", "What every agent did recently and what is still open.",
          obj({"minutes": INT}), "READ", get_agent_activity, agents=("coordinator",)),
     Tool("get_live_alerts", "Unacknowledged intelligence live alerts on open trades.", obj({"limit": INT}), "READ",
-         get_live_alerts, agents=("coordinator",)),
+         get_live_alerts, agents=("coordinator", "risk")),
     Tool("search_knowledge", "Search the intelligence knowledge base (house rules, strategy cards, how the system works).",
          obj({"question": STR, "limit": INT}, ["question"]), "READ", search_knowledge),
 ]:

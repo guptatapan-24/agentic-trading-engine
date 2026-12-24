@@ -19,7 +19,15 @@ DUE_AFTER = {
     "modify_order": timedelta(minutes=5),
     "cancel_order": timedelta(minutes=5),
     "push_kite_token": timedelta(minutes=5),
-    "pause_strategy": timedelta(days=1),   # the replay comparison comes with the Strategy Manager (phase 3)
+    "pause_strategy": timedelta(days=1),
+    "flatten_strategy": timedelta(hours=1),
+    "enable_strategy": timedelta(days=1),
+    "set_kill_switch": timedelta(days=1),
+    "apply_suggestion": timedelta(days=7),
+    "acknowledge_alert": timedelta(minutes=1),
+    "place_order": timedelta(minutes=15),
+    "close_position": timedelta(minutes=15),
+    "run_backtest": timedelta(hours=6),
 }
 LABELS = {c.value for c in AgentAction.Outcome}
 
@@ -76,11 +84,48 @@ def _strategy_outcome(action):
 
     item = StrategyInstance.objects.filter(pk=action.strategy_instance_id).first()
     return AgentAction.Outcome.TOO_EARLY, {"state_now": item.state if item else "MISSING",
-                                           "note": "measured against the nightly replay from phase 3"}
+                                           "note": "judged by the strategy's later trades; re-label it on the agents page"}
+
+
+def _flatten_outcome(action):
+    from apps.intelligence.models import TradeEpisode
+
+    still_open = TradeEpisode.objects.filter(instance_id=action.strategy_instance_id, status="OPEN").exists()
+    label = AgentAction.Outcome.NO_EFFECT if still_open else AgentAction.Outcome.HELPED
+    return label, {"open_trade_after": still_open}
+
+
+def _intent_outcome(action):
+    from apps.oms.models import OrderIntent
+
+    intent_id = (action.verification or {}).get("intent_id")
+    intent = OrderIntent.objects.filter(pk=intent_id).first() if intent_id else None
+    order = getattr(intent, "order", None) if intent else None
+    if order is None:
+        return AgentAction.Outcome.NO_EFFECT, {"order": "none", "operation_status": getattr(intent, "operation_status", None)}
+    detail = {"order_id": order.internal_id, "order_status": order.status, "filled_quantity": str(order.filled_quantity),
+              "average_fill_price": str(order.average_fill_price) if order.average_fill_price is not None else None}
+    return (AgentAction.Outcome.HELPED if order.status == "FILLED" else AgentAction.Outcome.NO_EFFECT), detail
+
+
+def _backtest_outcome(action):
+    from apps.backtest.models import BacktestRun
+
+    run_id = ((action.result or {}).get("data") or {}).get("backtest_run_id")
+    run = BacktestRun.objects.filter(pk=run_id).first() if run_id else None
+    status = run.status if run else "MISSING"
+    return (AgentAction.Outcome.HELPED if status == "DONE" else AgentAction.Outcome.NO_EFFECT), {"backtest_status": status}
+
+
+def _not_applicable(action):
+    return AgentAction.Outcome.NOT_APPLICABLE, {}
 
 
 MEASURES = {"modify_order": _order_outcome, "cancel_order": _order_outcome, "push_kite_token": _session_outcome,
-            "pause_strategy": _strategy_outcome}
+            "pause_strategy": _strategy_outcome, "enable_strategy": _strategy_outcome,
+            "apply_suggestion": _strategy_outcome, "set_kill_switch": _strategy_outcome,
+            "flatten_strategy": _flatten_outcome, "place_order": _intent_outcome, "close_position": _intent_outcome,
+            "run_backtest": _backtest_outcome, "acknowledge_alert": _not_applicable}
 
 
 def check_due(now=None, limit=200):

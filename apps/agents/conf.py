@@ -7,8 +7,7 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-# Phase 1 of the rollout. Risk, Trader, Strategy Manager and Research are added to this tuple when they are built.
-AGENT_NAMES = ("coordinator", "operations", "execution")
+AGENT_NAMES = ("coordinator", "operations", "execution", "risk", "strategy_manager", "trader", "research")
 MODES = ("OFF", "OBSERVE", "PROPOSE", "AUTO")
 RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -18,6 +17,13 @@ DEFAULT_INTERVALS = {
     "coordinator": {"PRE_OPEN": 60, "SESSION": 60, "POST_CLOSE": 300, "NIGHT": 900},
     "operations": {"PRE_OPEN": 60, "SESSION": 60, "POST_CLOSE": 300, "NIGHT": 300},
     "execution": {"PRE_OPEN": None, "SESSION": 20, "POST_CLOSE": None, "NIGHT": None},
+    # Risk: only while trades are open or alerts wait (RiskAgent.has_work); live-monitor alerts also wake it.
+    "risk": {"PRE_OPEN": 60, "SESSION": 30, "POST_CLOSE": 300, "NIGHT": None},
+    "strategy_manager": {"PRE_OPEN": 300, "SESSION": 300, "POST_CLOSE": 900, "NIGHT": 1800},
+    # Trader: its own book in the session only; requests from other agents wake it at any time.
+    "trader": {"PRE_OPEN": None, "SESSION": 60, "POST_CLOSE": None, "NIGHT": None},
+    # Research: backtests run on the backtest worker; it starts and reads them, mostly outside the session.
+    "research": {"PRE_OPEN": None, "SESSION": 1800, "POST_CLOSE": 600, "NIGHT": 600},
 }
 
 DEFAULT_THRESHOLDS = {
@@ -43,6 +49,30 @@ DEFAULT_THRESHOLDS = {
         "reject_window_minutes": 30,
         "rejects_to_escalate": 3,
         "expiry_warning_at": "15:00",
+    },
+    "risk": {
+        "flatten_at_loss_pct": 90.0,        # open loss as % of the trade's max loss: flatten playbook
+        "daily_loss_pct": 2.0,              # today's loss as % of the account's net liquidation: pause + kill switch
+        "event_hours_ahead": 3,             # high-impact calendar events this close with option trades open
+        "alert_severity": "HIGH",           # live alerts the model reviews (MEDIUM ones stay on the Live page)
+    },
+    "strategy_manager": {
+        "edge_min_trades": 30,              # closed trades before an edge-decay alarm is acted on
+        "suggestion_min_confidence": 0.5,   # parameter suggestions sent to Research
+    },
+    "trader": {
+        "max_order_notional": 50000.0,      # per order, in the portfolio's currency
+        "max_open_positions": 3,            # own book
+        "stop_loss_pct": 3.0,               # own book: close a position this far below its average price
+        "max_hold_days": 10,                # own book: close a position held this long
+        "own_book_from": "09:45",           # no new own-book trades before this time
+        "own_book_until": "14:30",          # ... or after it
+    },
+    "research": {
+        "lookback_days": 180,               # backtest window ending yesterday
+        "out_of_sample_days": 60,           # the last part of the window, judged separately
+        "min_trades": 15,                   # per window
+        "max_runs_per_day": 8,
     },
 }
 
@@ -149,3 +179,16 @@ def approver_group():
 
 def memory_token_budget():
     return int(_get("AGENTS_MEMORY_TOKENS", 4000))
+
+
+def auto_high_tools(agent):
+    """HIGH-risk tools an agent may run without a person in AUTO, e.g. AGENTS_AUTO_HIGH_RISK='{"risk":
+    ["flatten_strategy"]}' so the max-loss playbook does not wait. Empty by default: HIGH waits for a person."""
+    value = _json("AGENTS_AUTO_HIGH_RISK").get(agent) or []
+    return {str(v) for v in value} if isinstance(value, (list, tuple)) else set()
+
+
+def trader_portfolios():
+    """Paper portfolios reserved for the Trader's own book (AGENTS_TRADER_PORTFOLIO_IDS). Empty: no own book."""
+    raw = str(_get("AGENTS_TRADER_PORTFOLIO_IDS", "") or "")
+    return {int(part) for part in raw.split(",") if part.strip().isdigit()}

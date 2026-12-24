@@ -65,7 +65,8 @@ def submit(agent, tool_name, arguments, *, reason="", run=None, situation_key=""
     if mode == AgentState.Mode.OBSERVE:
         action.status = AgentAction.Status.SIMULATED
         action.outcome = AgentAction.Outcome.NOT_APPLICABLE
-    elif mode == AgentState.Mode.AUTO and tool.risk_level in AUTO_RISK:
+    elif mode == AgentState.Mode.AUTO and (tool.risk_level in AUTO_RISK or (
+            tool.risk_level == "HIGH" and tool_name in conf.auto_high_tools(agent))):
         action.status = AgentAction.Status.APPROVED
         action.decided_by, action.decided_at = "auto", timezone.now()
     else:
