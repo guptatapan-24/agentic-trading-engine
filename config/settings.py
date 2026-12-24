@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     "apps.strategy_engine",
     "apps.scorecard",
     "apps.backtest",
+    "apps.agents",
 ]
 
 MIDDLEWARE = [
@@ -625,6 +626,9 @@ SCORECARD_TASK_ROUTES = {
 BACKTEST_TASK_ROUTES = {
     "apps.backtest.tasks.*": {"queue": "backtest"},
 }
+AGENTS_TASK_ROUTES = {
+    "apps.agents.tasks.*": {"queue": "agents"},
+}
 CELERY_TASK_ROUTES = {
     **RESEARCH_TASK_ROUTES,
     **STRATEGY_EVALUATION_TASK_ROUTES,
@@ -634,6 +638,7 @@ CELERY_TASK_ROUTES = {
     **STRATEGY_ENGINE_TASK_ROUTES,
     **SCORECARD_TASK_ROUTES,
     **BACKTEST_TASK_ROUTES,
+    **AGENTS_TASK_ROUTES,
 }
 
 OPTION_CHAIN_PROVIDER = os.getenv("OPTION_CHAIN_PROVIDER", "IBKR").upper()
@@ -909,6 +914,39 @@ BACKTEST_NIGHTLY_WINDOW_END = os.getenv("BACKTEST_NIGHTLY_WINDOW_END", "07:00")
 if BACKTEST_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "backtest-nightly-replay": {"task": "apps.backtest.tasks.nightly_replay", "schedule": 1800.0},
+    })
+
+# ---------------------------------------------------------------------------
+# Agents (apps/agents, docs/agents/README.md): they do the work people do today, through the engine's own views and
+# behind guard rules in code. OFF unless AGENTS_ENABLED=true. When on, each agent starts in AGENTS_DEFAULT_MODE
+# (OBSERVE: decides and records, never acts) until a person switches it on the /agents page. Own queue `agents` and
+# one worker; never part of execution readiness.
+# ---------------------------------------------------------------------------
+AGENTS_ENABLED = os.getenv("AGENTS_ENABLED", "false").lower() == "true"
+AGENTS_LLM_ENABLED = os.getenv("AGENTS_LLM_ENABLED", "true").lower() == "true"
+AGENTS_DEFAULT_MODE = os.getenv("AGENTS_DEFAULT_MODE", "OBSERVE").strip().upper()
+AGENTS_MODES = os.getenv("AGENTS_MODES", "")                    # JSON, e.g. {"operations": "AUTO"}
+AGENTS_INTERVALS = os.getenv("AGENTS_INTERVALS", "")            # JSON, e.g. {"execution": {"SESSION": 30}}
+AGENTS_COORDINATOR_THRESHOLDS = os.getenv("AGENTS_COORDINATOR_THRESHOLDS", "")
+AGENTS_OPERATIONS_THRESHOLDS = os.getenv("AGENTS_OPERATIONS_THRESHOLDS", "")
+AGENTS_EXECUTION_THRESHOLDS = os.getenv("AGENTS_EXECUTION_THRESHOLDS", "")
+AGENTS_DAILY_BUDGET_USD = os.getenv("AGENTS_DAILY_BUDGET_USD", "0")  # 0 = only the shared intelligence budget
+AGENTS_MAX_ACTIONS_PER_HOUR = int(os.getenv("AGENTS_MAX_ACTIONS_PER_HOUR", "30"))
+AGENTS_ACTIONS_PER_HOUR = os.getenv("AGENTS_ACTIONS_PER_HOUR", "")  # JSON per agent
+AGENTS_BRAKE_FAILURES_PER_HOUR = int(os.getenv("AGENTS_BRAKE_FAILURES_PER_HOUR", "3"))
+AGENTS_ACTION_TTL_MINUTES = int(os.getenv("AGENTS_ACTION_TTL_MINUTES", "30"))
+AGENTS_MAX_STEPS = int(os.getenv("AGENTS_MAX_STEPS", "6"))
+AGENTS_MAX_SITUATIONS_PER_RUN = int(os.getenv("AGENTS_MAX_SITUATIONS_PER_RUN", "3"))
+AGENTS_MEMORY_TOKENS = int(os.getenv("AGENTS_MEMORY_TOKENS", "4000"))
+AGENTS_LEASE_SECONDS = int(os.getenv("AGENTS_LEASE_SECONDS", "240"))
+# Agents allowed to act on LIVE portfolios (comma list). LIVE also needs ALLOW_LIVE_TRADING. Empty = paper only.
+AGENTS_LIVE_AGENTS = os.getenv("AGENTS_LIVE_AGENTS", "")
+# Users in this group (or staff) may approve agent actions and change agent modes.
+AGENTS_APPROVER_GROUP = os.getenv("AGENTS_APPROVER_GROUP", "agent-approvers").strip() or "agent-approvers"
+if AGENTS_ENABLED:
+    CELERY_BEAT_SCHEDULE.update({
+        "agents-supervisor-tick": {"task": "apps.agents.tasks.supervisor_tick", "schedule": 10.0,
+                                   "options": {"expires": 9}},
     })
 
 # ---------------------------------------------------------------------------

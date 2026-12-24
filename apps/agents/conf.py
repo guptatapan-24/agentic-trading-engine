@@ -1,0 +1,151 @@
+"""Typed access to AGENTS_* settings. Every number here is a starting value, meant to be tuned in the paper weeks."""
+import json
+import logging
+from decimal import Decimal
+
+from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+# Phase 1 of the rollout. Risk, Trader, Strategy Manager and Research are added to this tuple when they are built.
+AGENT_NAMES = ("coordinator", "operations", "execution")
+MODES = ("OFF", "OBSERVE", "PROPOSE", "AUTO")
+RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+# Seconds between scheduled runs, by market phase (clock.py). None: no timer in that phase (events and messages still
+# wake the agent). Execution additionally runs only while orders are working (ExecutionAgent.has_work).
+DEFAULT_INTERVALS = {
+    "coordinator": {"PRE_OPEN": 60, "SESSION": 60, "POST_CLOSE": 300, "NIGHT": 900},
+    "operations": {"PRE_OPEN": 60, "SESSION": 60, "POST_CLOSE": 300, "NIGHT": 300},
+    "execution": {"PRE_OPEN": None, "SESSION": 20, "POST_CLOSE": None, "NIGHT": None},
+}
+
+DEFAULT_THRESHOLDS = {
+    "coordinator": {
+        "incident_window_minutes": 15,
+        "approval_waiting_minutes": 10,
+        "pre_open_check": "08:45",
+        "close_check": "15:35",
+        "daily_report": "16:30",
+    },
+    "operations": {
+        "login_reminder_at": "08:30",
+        "login_page_at": "09:05",
+        "broker_blocked_minutes": 10,
+        "recon_break_minutes": 15,
+        "token_push_cooldown_minutes": 5,
+    },
+    "execution": {
+        "reprice_after_seconds": 60,
+        "max_reprice_steps": 3,
+        "max_slippage_bps": 50,
+        "manual_order_stuck_seconds": 300,
+        "reject_window_minutes": 30,
+        "rejects_to_escalate": 3,
+        "expiry_warning_at": "15:00",
+    },
+}
+
+
+def _get(name, default):
+    return getattr(settings, name, default)
+
+
+def _json(name):
+    raw = _get(name, "") or ""
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw) if str(raw).strip() else {}
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        logger.warning("agents: %s is not valid JSON; ignoring it", name)
+        return {}
+
+
+def enabled():
+    return bool(_get("AGENTS_ENABLED", False))
+
+
+def llm_enabled():
+    """When off, agents use playbooks and rules only; situations that need judgment wait."""
+    return bool(_get("AGENTS_LLM_ENABLED", True))
+
+
+def default_mode():
+    value = str(_get("AGENTS_DEFAULT_MODE", "OBSERVE") or "OBSERVE").upper()
+    return value if value in MODES else "OBSERVE"
+
+
+def initial_mode(agent):
+    value = str(_json("AGENTS_MODES").get(agent, default_mode())).upper()
+    return value if value in MODES else default_mode()
+
+
+def interval_seconds(agent, phase):
+    override = _json("AGENTS_INTERVALS").get(agent)
+    if isinstance(override, dict) and phase in override:
+        value = override[phase]
+    else:
+        value = DEFAULT_INTERVALS.get(agent, {}).get(phase, 60)
+    if value is None:
+        return None
+    try:
+        return max(5, int(value))
+    except (TypeError, ValueError):
+        return DEFAULT_INTERVALS.get(agent, {}).get(phase, 60)
+
+
+def lease_seconds():
+    return int(_get("AGENTS_LEASE_SECONDS", 240))
+
+
+def max_steps():
+    return int(_get("AGENTS_MAX_STEPS", 6))
+
+
+def max_situations_per_run():
+    return int(_get("AGENTS_MAX_SITUATIONS_PER_RUN", 3))
+
+
+def max_actions_per_hour(agent):
+    return int(_json("AGENTS_ACTIONS_PER_HOUR").get(agent, _get("AGENTS_MAX_ACTIONS_PER_HOUR", 30)))
+
+
+def brake_failures_per_hour():
+    return int(_get("AGENTS_BRAKE_FAILURES_PER_HOUR", 3))
+
+
+def action_ttl_minutes():
+    return int(_get("AGENTS_ACTION_TTL_MINUTES", 30))
+
+
+def threshold(agent, key, default=None):
+    configured = _json(f"AGENTS_{agent.upper()}_THRESHOLDS")
+    fallback = DEFAULT_THRESHOLDS.get(agent, {}).get(key, default)
+    value = configured.get(key, fallback)
+    if fallback is None:
+        return value
+    try:
+        return type(fallback)(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def daily_budget_usd():
+    """The agents' own share of the shared intelligence budget. 0 = only the shared budget applies."""
+    return Decimal(str(_get("AGENTS_DAILY_BUDGET_USD", "0") or "0"))
+
+
+def live_agents():
+    """Agents allowed to act on LIVE portfolios. LIVE also needs ALLOW_LIVE_TRADING. Empty by default."""
+    raw = str(_get("AGENTS_LIVE_AGENTS", "") or "")
+    return {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def approver_group():
+    return str(_get("AGENTS_APPROVER_GROUP", "agent-approvers") or "agent-approvers")
+
+
+def memory_token_budget():
+    return int(_get("AGENTS_MEMORY_TOKENS", 4000))

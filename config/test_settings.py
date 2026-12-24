@@ -67,3 +67,15 @@ INTELLIGENCE_SESSION_FINALIZE_MINUTES = 30
 
 # Existing tests call the API anonymously; tests/test_auth_login.py switches the login gate on explicitly.
 API_LOGIN_REQUIRED = False
+# Agents: off unless a test turns them on; never enqueue Celery tasks from a test.
+AGENTS_ENABLED = False
+AGENTS_WAKE_ENQUEUE = False
+AGENTS_LLM_ENABLED = True
+AGENTS_DEFAULT_MODE = "OBSERVE"
+AGENTS_MODES = ""
+AGENTS_INTERVALS = ""
+AGENTS_COORDINATOR_THRESHOLDS = ""
+AGENTS_OPERATIONS_THRESHOLDS = ""
+AGENTS_EXECUTION_THRESHOLDS = ""
+AGENTS_DAILY_BUDGET_USD = "0"
+AGENTS_LIVE_AGENTS = ""
