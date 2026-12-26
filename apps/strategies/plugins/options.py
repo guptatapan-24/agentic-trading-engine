@@ -5,6 +5,7 @@ from django.utils.dateparse import parse_datetime
 
 from apps.instruments.models import Instrument
 
+from ..option_analytics import reentry_guard
 from ..option_analytics.band_gate import STATE_KEY as BAND_COOLDOWN, STOP_REASONS, record_stop, stop_family
 from ..option_templates import (
     AUTO_OPTION_STRATEGY_KEY,
@@ -110,9 +111,12 @@ class OptionStrategyPlugin(StrategyPlugin):
             failures = prior_state.get("leg_missing_exits")
             # The band cool-down is a record of the session's stops: the reset after an exit must not wipe it.
             cooldown = prior_state.get(BAND_COOLDOWN)
+            # So is the re-entry guard's book: the wait after this exit is read from it.
+            reentry = prior_state.get(reentry_guard.STATE_KEY)
             prior_state = {
                 "entered_expiries": entered, **({"leg_missing_exits": failures} if failures else {}),
                 **({BAND_COOLDOWN: cooldown} if cooldown else {}),
+                **({reentry_guard.STATE_KEY: reentry} if reentry else {}),
             }
 
         if context.active_orders and prior_state.get("legs"):
@@ -203,6 +207,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             "exit_requested": False,
             "last_entry_check": entry_check,
             **self._band_cooldown(option_context),
+            **self._reentry_record(context, prior_state, reentry_guard.record_entry),
         }
         return StrategyDecision(
             "ENTER_OPTIONS", None, "MULTI_LEG", option_context["reason"],
@@ -227,6 +232,18 @@ class OptionStrategyPlugin(StrategyPlugin):
         at = parse_datetime(str(context.bar.get("window_end") or ""))
         if family and at is not None:
             state_data[BAND_COOLDOWN] = record_stop(state_data, family, at)
+
+    @staticmethod
+    def _reentry_record(context, state_data, record):
+        """The re-entry guard's book with this bar's entry or exit added, as a state fragment; empty when the guard is
+        off for this strategy (5-minute and slower under AUTO), so their state is unchanged."""
+        instance = context.strategy_instance
+        if not reentry_guard.applies(instance.parameters, getattr(instance, "timeframe", None)):
+            return {}
+        at = parse_datetime(str(context.bar.get("window_end") or ""))
+        if at is None:
+            return {}
+        return {reentry_guard.STATE_KEY: record(state_data, at)}
 
     def _evaluate_exit(self, context, held, state_data, option_context):
         expiries = [
@@ -270,6 +287,9 @@ class OptionStrategyPlugin(StrategyPlugin):
                 state_data["leg_missing_exits"] = {"date": event_date.isoformat(), "count": count + 1}
             if gate.get("action") == "EXIT":
                 self._record_band_stop(state_data, gate, context)
+                lost = reentry_guard.exit_was_loss(gate.get("metrics"))
+                state_data = {**state_data, **self._reentry_record(
+                    context, state_data, lambda state, at: reentry_guard.record_exit(state, at, loss=lost))}
                 return self._exit_decision(
                     state_data, held, gate.get("ledger_text") or gate.get("reason"), [gate.get("reason")],
                     {**(gate.get("metrics") or {}), "reference_orders": gate.get("orders") or [],
@@ -313,6 +333,7 @@ class OptionStrategyPlugin(StrategyPlugin):
             reason = "Strategy hold-period exit"
         else:
             reason = "Approved soft exit: " + "; ".join(decision.get("reason_codes") or [])
+        state_data = {**state_data, **self._reentry_record(context, state_data, reentry_guard.record_exit)}
         return self._exit_decision(
             state_data, held, reason,
             decision.get("reason_codes") if soft_exit else None,
