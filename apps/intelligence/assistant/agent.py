@@ -212,6 +212,8 @@ KEYWORDS = (
     (r"\b(run|start|do) (?:a |the )?backtest\b|\bwould have done\b|\bhave done since\b", "prepare_backtest"),
     (r"\b(events?|news|calendar|rbi|fed)\b", "events_ahead"),
     (r"\b(learn\w*|machine learning|ml|model|unlock\w*|predictions?)\b", "learning"),
+    (r"\b(approve|approval|approvals|waiting for me|pending actions?)\b", "agent_approvals"),
+    (r"\bagents?\b", "agents"),
     (r"\bstrateg(?:y|ies)\b", "strategies"),
 )
 

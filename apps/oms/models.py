@@ -11,6 +11,7 @@ class OrderIntent(models.Model):
         STRATEGY = "STRATEGY", "Strategy"
         REBALANCE = "REBALANCE", "Rebalance"
         BROKER_IMPORT = "BROKER_IMPORT", "Broker import"
+        AGENT = "AGENT", "Agent"  # placed by an agent (apps/agents) through the manual-order view's checks
 
     rebalance = models.ForeignKey("allocation.RebalanceRun", on_delete=models.PROTECT, null=True, blank=True)
     portfolio = models.ForeignKey("portfolios.TradingPortfolio", on_delete=models.PROTECT)
@@ -49,7 +50,7 @@ class OrderIntent(models.Model):
                 name="order_intent_valid_execution_mode",
             ),
             models.CheckConstraint(
-                condition=models.Q(origin__in=["MANUAL", "STRATEGY", "REBALANCE", "BROKER_IMPORT"]),
+                condition=models.Q(origin__in=["MANUAL", "STRATEGY", "REBALANCE", "BROKER_IMPORT", "AGENT"]),
                 name="order_intent_valid_origin",
             ),
         ]

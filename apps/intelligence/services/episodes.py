@@ -227,6 +227,8 @@ def resolve_exit(instance, summary):
         return "MANUAL", "", None
     if intent.origin == "BROKER_IMPORT":
         return "BROKER_IMPORT", "", None
+    if intent.origin == "AGENT":
+        return "AGENT", (intent.source or "")[6:], None
     run = (StrategyRun.objects.filter(strategy_instance=instance, started_at__lte=intent.created_at)
            .select_related("signal").order_by("-started_at", "-pk").first())
     if run is None:
