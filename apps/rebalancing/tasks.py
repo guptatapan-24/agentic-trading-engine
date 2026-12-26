@@ -6,7 +6,7 @@ from apps.execution.readiness import record_worker_heartbeat
 from apps.execution.modes import RunType
 from apps.portfolios.models import TradingPortfolio
 from .coordinator import process_target_coordination
-from .services import plan_rebalance, recover_incomplete
+from .services import plan_rebalance, recover_incomplete, time_out_fast_exits as _time_out_fast_exits
 
 
 def _run_with_heartbeat(callback):
@@ -35,6 +35,11 @@ def _run_with_heartbeat(callback):
 @shared_task
 def recover_incomplete_rebalances():
     return _run_with_heartbeat(recover_incomplete)
+
+
+@shared_task
+def time_out_fast_exits():
+    return _run_with_heartbeat(_time_out_fast_exits)
 
 
 @shared_task

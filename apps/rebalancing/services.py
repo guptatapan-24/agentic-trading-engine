@@ -19,7 +19,7 @@ from apps.allocation.models import (
     TargetPortfolioPosition,
 )
 from apps.oms.models import OrderIntent
-from apps.oms.option_pricing import protected_option_order
+from apps.oms.option_pricing import fast_exit_order, protected_option_order
 from apps.portfolios.models import PortfolioPosition
 from apps.strategies.models import StrategyAllocation
 
@@ -604,6 +604,7 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
     run.last_recalculated_at = timezone.now()
     run.save(update_fields=["nav","snapshot","total_drift","planned_turnover","phase","status","last_recalculated_at"])
     if run_type == RunType.EXECUTION:
+        fast_exit_instruments = []
         for item in candidates:
             if item["reason"] or not item["delta"]:
                 continue
@@ -618,8 +619,15 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
             ) if target_snapshot else ("MKT", "DAY", None)
             # Kite refuses MARKET orders on options: an option MKT order on a Kite session goes out as a LMT
             # order priced through the touch by OPTION_MARKETABLE_LIMIT_BAND_PCT (apps/oms/option_pricing.py).
+            # A 1-minute strategy's option exit gets more price room and a shorter timeout (`fast_exit_order`).
+            fast_exit = item["instrument"].asset_class == "OPT" and fast_exit_order(
+                contributions, item["current"], item["target"],
+            )
+            if fast_exit:
+                fast_exit_instruments.append(item["instrument"].pk)
             order_type,limit_price,protection=protected_option_order(
                 portfolio, item["instrument"], "BUY" if is_buy else "SELL", order_type, limit_price, item["price"],
+                fast_exit=fast_exit,
             )
             if protection:
                 import logging
@@ -697,6 +705,9 @@ def plan_rebalance(portfolio, trigger, idempotency_key, *, prices=None, nav=None
                     strategy_version_id=contribution_row.get("strategy_version_id"),
                     target_delta=contribution,
                     allocated_quantity=allocated_quantity)
+        if fast_exit_instruments:
+            run.snapshot = {**run.snapshot, "fast_exit_instruments": sorted(fast_exit_instruments)}
+            run.save(update_fields=["snapshot"])
         if target_snapshot:
             crossed = _cross_offsetting_strategy_trades(
                 run, portfolio, target_snapshot, candidates, attribution, contribution_rows, reference,
@@ -891,7 +902,7 @@ def _finish_rebalance_at_safe_boundary(run):
 CANCELLABLE_ORDER_STATUSES = {"QUEUED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "UNKNOWN"}
 
 
-def time_out_stuck_rebalance(run, now=None):
+def time_out_stuck_rebalance(run, now=None, *, only_fast=False):
     """End what holds an automatic rebalance open longer than REBALANCE_ORDER_TIMEOUT_SECONDS.
 
     A portfolio plans its next rebalance only after the current one ends, so one order that never fills (a
@@ -900,6 +911,10 @@ def time_out_stuck_rebalance(run, now=None):
     held intents are marked FAILED; the run then ends through the usual fill-ratio rules (option short legs
     stay unsent when their protection did not fill) and the next coordination plans whatever the strategies
     still need. Fills already received are kept. 0 turns this off.
+
+    A fast exit (a 1-minute strategy's option exit, listed in the run's `fast_exit_instruments`) has the shorter limit
+    OPTION_FAST_EXIT_TIMEOUT_SECONDS (default 30): its cancel ends the run, and the next plan prices what is left from a
+    fresh quote. `only_fast` looks at those intents alone (the 15-second sweep); every other intent keeps its limit.
     """
     from django.conf import settings
     from apps.execution.dispatch import request_order_cancellation
@@ -907,24 +922,36 @@ def time_out_stuck_rebalance(run, now=None):
     limit = int(getattr(settings, "REBALANCE_ORDER_TIMEOUT_SECONDS", 300) or 0)
     if limit <= 0 or not run.automatic or run.run_type != RunType.EXECUTION:
         return []
+    fast = {int(item) for item in (run.snapshot or {}).get("fast_exit_instruments") or ()}
+    fast_limit = min(limit, max(1, int(getattr(settings, "OPTION_FAST_EXIT_TIMEOUT_SECONDS", 30) or limit)))
+    if only_fast and not fast:
+        return []
     now = now or timezone.now()
-    cutoff = now - timedelta(seconds=limit)
     actions = []
-    for intent in OrderIntent.objects.filter(rebalance=run, created_at__lte=cutoff).select_related("order"):
+    intents = OrderIntent.objects.filter(rebalance=run, created_at__lte=now - timedelta(seconds=fast_limit if fast else limit))
+    if only_fast:
+        intents = intents.filter(instrument_id__in=fast)
+    for intent in intents.select_related("order"):
         order = getattr(intent, "order", None)
+        # The short limit is for an order at the broker only. An intent not yet sent keeps the normal limit: a wing
+        # becomes eligible only after the shorts fill, and must not be failed before its order is placed.
+        intent_limit = fast_limit if intent.instrument_id in fast and order is not None else limit
+        cutoff = now - timedelta(seconds=intent_limit)
+        if intent.created_at > cutoff:
+            continue
         if order is not None:
             if order.status in CANCELLABLE_ORDER_STATUSES and order.created_at <= cutoff:
                 try:
                     request_order_cancellation(
                         order, "rebalance-timeout",
-                        f"Rebalance order not finished after {limit}s; cancelled so the portfolio can continue",
+                        f"Rebalance order not finished after {intent_limit}s; cancelled so the portfolio can continue",
                         source="system", reason_code="REBALANCE_ORDER_TIMEOUT", operator_requested=False,
                     )
                     actions.append({"order": order.internal_id, "action": "CANCEL_REQUESTED"})
                 except ValueError:
                     pass  # the order reached a final state meanwhile
             continue
-        if not intent.eligible:
+        if not intent.eligible or (only_fast and intent_limit != fast_limit):
             continue  # waits for an earlier stage; that stage's own timeout ends the run
         with transaction.atomic():
             locked = OrderIntent.objects.select_for_update().get(pk=intent.pk)
@@ -933,7 +960,7 @@ def time_out_stuck_rebalance(run, now=None):
             previous = locked.operation_error or "not submitted"
             locked.operation_status = "FAILED"
             locked.retryable = False
-            locked.operation_error = f"REBALANCE_ORDER_TIMEOUT after {limit}s: {previous}"[:1000]
+            locked.operation_error = f"REBALANCE_ORDER_TIMEOUT after {intent_limit}s: {previous}"[:1000]
             locked.save(update_fields=["operation_status", "retryable", "operation_error"])
         actions.append({"intent": intent.pk, "action": "FAILED"})
     if actions:
@@ -942,6 +969,19 @@ def time_out_stuck_rebalance(run, now=None):
             "rebalance_timeout run_id=%s portfolio_id=%s actions=%s", run.pk, run.portfolio_id, actions,
         )
     return actions
+
+
+def time_out_fast_exits():
+    """The 15-second sweep for fast exits: only runs that carry a 1-minute strategy's option exit, only those intents."""
+    timed_out = 0
+    for run in RebalanceRun.objects.filter(
+        status__in=["INTENTS_CREATED", "EXECUTING"], mode__in=ExecutionMode.values, run_type=RunType.EXECUTION,
+        snapshot__has_key="fast_exit_instruments",
+    ):
+        if time_out_stuck_rebalance(run, only_fast=True):
+            advance_rebalance(run)
+            timed_out += 1
+    return timed_out
 
 
 def recover_incomplete():
