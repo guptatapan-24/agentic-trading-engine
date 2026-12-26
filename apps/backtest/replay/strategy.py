@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
-from apps.strategies.option_analytics import band_engine, band_gate, band_strikes, gate_runtime
+from apps.strategies.option_analytics import band_engine, band_gate, band_strikes, gate_runtime, reentry_guard
 from apps.strategies.option_analytics import rps as rps_engine
 from apps.strategies.option_analytics import session_band
 from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -78,6 +78,10 @@ class ReplayStrategy:
         self.band_store = session_band.MemoryBandStore()
         # The band gate's cool-down for the whole run, as live keeps it in the strategy's state.
         self.cooldown_book = band_engine.CooldownBook()
+        # The re-entry guard's book, as live keeps it in state_data (1-minute strategies under AUTO).
+        self.reentry_on = reentry_guard.applies(parameters, timeframe)
+        self.reentry_config = reentry_guard.GuardConfig.from_parameters(parameters)
+        self.reentry_state: dict = {}
         self.chain: ReplayChain | None = None
         self.features = None
         self.chain_features = None
@@ -148,6 +152,10 @@ class ReplayStrategy:
             return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
         if _entry_cutoff_passed(parameters, at, intraday=self.intraday):
             return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
+        if self.reentry_on:
+            refused = reentry_guard.check(self.reentry_state, at, self.reentry_config)
+            if refused:
+                return refused
         expiries = [
             expiry for expiry in self.chain.expiries()
             if int(parameters["entry_min_dte"]) <= (expiry - event_date).days <= int(parameters["entry_max_dte"])
@@ -242,6 +250,8 @@ class ReplayStrategy:
             })
         # The plugin records the expiry when it decides to enter, so a rejected entry still uses up the expiry.
         self.entered_expiries |= {leg["expiration"] for leg in legs}
+        if self.reentry_on:
+            self.reentry_state[reentry_guard.STATE_KEY] = reentry_guard.record_entry(self.reentry_state, at)
         self.pending_entry = {
             "decided_at": at, "structure": selected_key, "legs": legs, "entry_score": str(score),
             "expiry": min(leg["expiration"] for leg in legs),
@@ -400,6 +410,8 @@ class ReplayStrategy:
         if family:
             # Live records the same, switch on or off: a stop or band break ends the family's session.
             self.cooldown_book.record_stop(family, at.astimezone(IST))
+        if self.reentry_on:
+            self.reentry_state[reentry_guard.STATE_KEY] = reentry_guard.record_exit(self.reentry_state, at)
         for leg in position["legs"]:
             if leg["open"] and leg["key"] in abandoned:
                 leg["abandoned"] = True   # left to expire worthless, settled at expiry

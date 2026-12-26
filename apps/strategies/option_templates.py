@@ -214,6 +214,14 @@ COMMON_DEFAULTS = {
     "condor_profit_lock_enabled": True,
     "condor_lock_arm_pct": 50,
     "condor_lock_giveback_pct": 20,
+    # Re-entry guard (26 Dec 2026): after an exit, wait `reentry_wait_minutes` before a new entry, and make at most
+    # `max_entries_per_day` entries a session. AUTO turns it on for 1-minute strategies only.
+    "reentry_guard_mode": "AUTO",
+    "reentry_wait_minutes": 30,
+    "max_entries_per_day": 2,
+    # Fast exits (26 Dec 2026): option exit orders get more price room and are replaced sooner when they do not fill.
+    # AUTO turns it on for 1-minute strategies only (apps/oms/option_pricing.py, apps/rebalancing/services.py).
+    "fast_exit_mode": "AUTO",
 }
 
 
@@ -306,6 +314,10 @@ def option_parameter_schema():
             "condor_profit_lock_enabled": {"type": "boolean", "title": "Condor profit lock (iron condors only)", "default": True},
             "condor_lock_arm_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: arms at this % of the credit captured", "default": 50},
             "condor_lock_giveback_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: exit after giving back this many points of capture", "default": 20},
+            "reentry_guard_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Re-entry guard: wait after an exit and cap entries per day (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
+            "reentry_wait_minutes": {"type": "number", "minimum": 0, "title": "Re-entry guard: minutes to wait after an exit before a new entry (0: no wait)", "default": 30},
+            "max_entries_per_day": {"type": "integer", "minimum": 0, "title": "Re-entry guard: most new entries in one session (0: no cap)", "default": 2},
+            "fast_exit_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Fast exits: more price room and a quicker replace for option exit orders (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },

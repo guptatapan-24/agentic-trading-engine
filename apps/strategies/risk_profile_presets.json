@@ -77,6 +77,10 @@
     "condor_profit_lock_enabled": true,
     "condor_lock_arm_pct": 50,
     "condor_lock_giveback_pct": 20,
+    "reentry_guard_mode": "AUTO",
+    "reentry_wait_minutes": 30,
+    "max_entries_per_day": 2,
+    "fast_exit_mode": "AUTO",
     "dhan_security_id": null,
     "dhan_segment": null
   },

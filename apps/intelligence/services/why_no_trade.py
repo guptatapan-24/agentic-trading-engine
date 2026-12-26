@@ -20,6 +20,8 @@ GATES = {
     "NO_ELIGIBLE_STRUCTURE": "No option combination passed the quality checks",
     "NO_IBKR_STRUCTURE": "The broker does not offer the contracts that were needed",
     "EXPIRY_ALREADY_ENTERED": "The strategy already traded this expiry, and it trades each expiry once",
+    "REENTRY_WAIT": "The strategy closed a trade a short while ago and waits before opening another",
+    "DAILY_ENTRY_CAP": "The strategy already made its most trades allowed for the day",
 }
 DEAD_ORDERS = ("REJECTED", "CANCELLED", "EXPIRED", "BROKER_BLOCKED")
 

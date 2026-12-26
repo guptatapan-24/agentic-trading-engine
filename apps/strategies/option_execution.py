@@ -44,6 +44,7 @@ from .option_analytics import rps as rps_engine
 from .option_analytics import band_gate
 from .option_analytics import band_strikes
 from .option_analytics import gate_runtime
+from .option_analytics import reentry_guard
 from .option_analytics import session_band
 from .option_analytics.dynamic_exit import DynamicExitController, entry_baseline
 from .option_analytics.finflock_options import ExitGate
@@ -797,6 +798,12 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
         return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
     if _entry_cutoff_passed(parameters, event_stamp, intraday=intraday):
         return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
+    # The re-entry guard (1-minute strategies under AUTO): a wait after an exit and a cap on entries per session.
+    if reentry_guard.applies(parameters, instance.timeframe):
+        refused = reentry_guard.check(instance.state_data, event_stamp,
+                                      reentry_guard.GuardConfig.from_parameters(parameters))
+        if refused:
+            return refused
     client, provider = _chain_client(instance, dhan_client=dhan_client, gateway=gateway)
     expiries = [
         expiry for expiry in client.expiries(instance.instrument, parameters)
