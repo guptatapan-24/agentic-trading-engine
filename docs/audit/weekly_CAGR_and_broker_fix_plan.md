@@ -27,6 +27,7 @@ This file holds the fix plan. The findings, with file:line evidence and reproduc
 | S3 | Low (suspected) | Broker | DP charges missing; BFO uses NSE exchange rates |
 | S4 | Low (suspected) | Broker | Late ticks can be dropped from 5-second bars |
 | S5 | Low (suspected) | Broker | Same order id with a different body returns the old order |
+| S6 | Low | Broker | NSE options exchange charge is 0.03503% in the code; Zerodha lists 0.03553% |
 | C2 | Medium, urgent | Weekly CAGR | Holidays missing from the calendar distort the week of 25 Dec |
 | C2b | Low-Medium | Weekly CAGR | Since-inception NIFTY figures and chart line go blank if the start point has no close |
 | C3 | Low-Medium | Weekly CAGR | The 30-minute beat keeps asking the gateway for a holiday's close |
@@ -191,6 +192,7 @@ Goal: the page cannot be misread. Fixes C6, C7.
 - [ ] B13: persist the kill switch; decide whether it cancels working orders and pauses square-off and expiry tasks.
 - [ ] B14: refuse stock F&O on the paper broker, or model physical settlement.
 - [ ] S3: confirm and model DP charges on CNC sells, and BSE exchange rates for BFO.
+- [ ] S6: NSE options exchange charge. `OPT.exchange_pct` is 0.03503 in both `charges_default.json` files (gateway and the vendored backtest copy); Zerodha's charges page (fetched 23 Dec 2026) lists "NSE: 0.03553% (on premium)", with no effective date shown. The margin notebook says the rate changed on 1 Apr 2026. Effect: ₹0.0375 + GST per ₹7,500 of premium, small but on every option fill. Found in margin plan Phase M0 (`docs/margin/MARGIN_CALCULATOR_PLAN.md`), not fixed there. Also stale in `apps/risk/models.py:10` (comment) and `tests/test_charges.py:14`.
 - [ ] Correct the README claims listed in section 4.3 of the audit file (or fix the code they describe).
 - [ ] Close-out: full broker suite, full backend suite and scorecard suite in Docker; update this file with what was fixed, the test counts and anything that turned out wrong.
 

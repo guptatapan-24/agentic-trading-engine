@@ -67,6 +67,8 @@ class BacktestTrade(models.Model):
     gross_pnl = models.DecimalField(max_digits=20, decimal_places=2, default=0)
     charges = models.DecimalField(max_digits=20, decimal_places=2, default=0)
     net_pnl = models.DecimalField(max_digits=20, decimal_places=2, default=0)
+    # Margin at entry and the peak while open, from the margin model (report only; empty when it was not computed).
+    margin = models.JSONField(default=dict)
 
     class Meta:
         db_table = "backtest_trade"
@@ -81,6 +83,9 @@ class BacktestEquityPoint(models.Model):
     realised_net = models.DecimalField(max_digits=20, decimal_places=2)
     open_pnl = models.DecimalField(max_digits=20, decimal_places=2, default=0)
     charges = models.DecimalField(max_digits=20, decimal_places=2, default=0)
+    # The session's highest blocked margin and deposit needed (null when the margin was not computed).
+    margin_blocked = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    deposit_needed = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
 
     class Meta:
         db_table = "backtest_equity_point"

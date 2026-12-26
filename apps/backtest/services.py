@@ -17,6 +17,8 @@ from apps.strategies.plugins.registry import get_plugin
 
 from .models import BacktestEquityPoint, BacktestRun, BacktestTrade
 from .replay.data import TimescaleReader, lot_size_for
+from .replay.margin import MarginTape
+from .replay.charges import DatedCharges
 from .replay.runner import ReplayConfig, assumptions, replay, summarise
 
 LOG = logging.getLogger("backtest")
@@ -135,9 +137,17 @@ def execute_run(run_id: int):
         def progress(done, total):
             BacktestRun.objects.filter(pk=run.pk).update(sessions_done=done, progress=int(done * 100 / max(total, 1)))
 
-        strategy, equity = replay(config, reader, sessions, on_session=progress)
+        tape = MarginTape(config.symbol, charges=DatedCharges(cost_multiplier=config.cost_multiplier))
+        strategy, equity = replay(config, reader, sessions, on_session=progress, margin_tape=tape)
         summary = summarise(strategy, equity, config.capital)
         warnings = [{"code": code, "count": count} for code, count in sorted(strategy.warnings.items())]
+        margin = {"trades": {}, "equity": {}}
+        try:
+            margin = tape.report(strategy, equity, capital=config.capital, lots=config.parameters.get("lots", 1))
+            summary["capital"] = margin["summary"]
+        except Exception as exc:  # noqa: BLE001 - the capital report never fails the run (report only)
+            LOG.warning("backtest run %s: capital needed not computed: %s", run.pk, exc)
+            warnings.append({"code": "MARGIN_NOT_COMPUTED", "count": 1, "detail": str(exc)[:500]})
         if not sessions:
             warnings.append({"code": "NO_COMPLETED_SESSIONS",
                              "count": 0, "detail": "No completed ingestion batch in the chosen dates"})
@@ -153,12 +163,13 @@ def execute_run(run_id: int):
                 entry_credit=Decimal(trade["entry_credit"]),
                 max_loss=_money_or_none(trade.get("max_loss")),
                 gross_pnl=Decimal(trade["gross_pnl"]), charges=Decimal(trade["charges"]),
-                net_pnl=Decimal(trade["net_pnl"]),
+                net_pnl=Decimal(trade["net_pnl"]), margin=margin["trades"].get(trade["sequence"], {}),
             ) for trade in strategy.trades])
             BacktestEquityPoint.objects.bulk_create([BacktestEquityPoint(
                 run=run, session_date=date.fromisoformat(point["session_date"]), equity=Decimal(point["equity"]),
                 realised_net=Decimal(point["realised_net"]), open_pnl=Decimal(point["open_pnl"]),
                 charges=Decimal(point["charges"]),
+                **{key: Decimal(value) for key, value in margin["equity"].get(point["session_date"], {}).items()},
             ) for point in equity])
             BacktestRun.objects.filter(pk=run.pk).update(
                 status=BacktestRun.DONE, progress=100, summary=summary, warnings=warnings,

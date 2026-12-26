@@ -146,7 +146,7 @@ def run_trades(request, run_id):
     total = trades.count()
     rows = list(trades.values(
         "sequence", "structure", "expiry", "opened_at", "closed_at", "exit_reason", "lots", "entry", "exit", "legs",
-        "entry_credit", "max_loss", "gross_pnl", "charges", "net_pnl",
+        "entry_credit", "max_loss", "gross_pnl", "charges", "net_pnl", "margin",
     )[offset:offset + limit])
     return response(_j(rows), meta={"total": total, "limit": limit, "offset": offset})
 
@@ -158,7 +158,7 @@ def run_equity(request, run_id):
     if not BacktestRun.objects.filter(pk=run_id).exists():
         return _err(404, "BACKTEST_RUN_NOT_FOUND", "Backtest run not found")
     rows = list(BacktestEquityPoint.objects.filter(run_id=run_id).values(
-        "session_date", "equity", "realised_net", "open_pnl", "charges"))
+        "session_date", "equity", "realised_net", "open_pnl", "charges", "margin_blocked", "deposit_needed"))
     return response(_j(rows))
 
 
