@@ -84,15 +84,17 @@ def test_the_config_reads_the_parameters_and_ignores_bad_values():
     cfg = reentry_guard.GuardConfig.from_parameters({"reentry_wait_minutes": "45", "max_entries_per_day": 1})
     assert (cfg.wait_minutes, cfg.max_entries) == (45.0, 1)
     cfg = reentry_guard.GuardConfig.from_parameters({"reentry_wait_minutes": "soon", "max_entries_per_day": -3})
-    assert (cfg.wait_minutes, cfg.max_entries) == (30.0, 2)
+    assert (cfg.wait_minutes, cfg.max_entries) == (60.0, 1)
 
 
 def test_the_new_parameters_are_in_the_templates_with_their_defaults():
     from apps.strategies.option_templates import COMMON_DEFAULTS, option_parameter_schema
 
     properties = option_parameter_schema()["properties"]
-    for key, value in {"reentry_guard_mode": "AUTO", "reentry_wait_minutes": 30, "max_entries_per_day": 2,
-                       "fast_exit_mode": "AUTO"}.items():
+    for key, value in {"reentry_guard_mode": "AUTO", "reentry_wait_minutes": 60, "max_entries_per_day": 1,
+                       "reentry_block_after_loss": True, "fast_exit_mode": "AUTO", "entry_quality_mode": "AUTO",
+                       "entry_max_cost_to_credit": 0.30, "entry_min_tqs": 28, "entry_persist_bars": 5,
+                       "entry_band_strikes": True, "entry_wing_points": 100}.items():
         assert COMMON_DEFAULTS[key] == value and properties[key]["default"] == value
 
 
