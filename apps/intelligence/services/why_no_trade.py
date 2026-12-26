@@ -22,6 +22,10 @@ GATES = {
     "EXPIRY_ALREADY_ENTERED": "The strategy already traded this expiry, and it trades each expiry once",
     "REENTRY_WAIT": "The strategy closed a trade a short while ago and waits before opening another",
     "DAILY_ENTRY_CAP": "The strategy already made its most trades allowed for the day",
+    "NO_ENTRY_AFTER_LOSS": "A trade closed at a loss earlier today, so the strategy stopped for the day",
+    "ENTRY_COST_TOO_HIGH": "The fees and spread would have taken too much of the premium collected",
+    "TQS_BELOW_MIN": "The trade quality score was below the minimum",
+    "ENTRY_PERSIST": "The entry checks had not passed for enough minutes in a row yet",
 }
 DEAD_ORDERS = ("REJECTED", "CANCELLED", "EXPIRED", "BROKER_BLOCKED")
 

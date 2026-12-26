@@ -43,6 +43,7 @@ from .models import OptionSelectionSnapshot, StrategyAttributedPosition
 from .option_analytics import rps as rps_engine
 from .option_analytics import band_gate
 from .option_analytics import band_strikes
+from .option_analytics import entry_quality
 from .option_analytics import gate_runtime
 from .option_analytics import reentry_guard
 from .option_analytics import session_band
@@ -851,16 +852,21 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
 
     candidate_keys = AUTO_CANDIDATES if instance.definition.key == AUTO_OPTION_STRATEGY_KEY else (instance.definition.key,)
     legs_by_candidate = {}
+    # Entry quality rules (1-minute strategies under AUTO): band strikes and a wider wing for a condor, then the cost,
+    # TQS and persistence checks below. With the rules off `strike_parameters` is `parameters` itself.
+    quality_on = entry_quality.applies(parameters, instance.timeframe)
+    quality = entry_quality.Config.from_parameters(parameters) if quality_on else None
+    strike_parameters = entry_quality.strike_parameters(parameters, instance.timeframe, quality)
     # The session band places the condor strikes only with `band_strike_mode = "BAND"`; otherwise the call is as before.
     strike_kwargs = {}
-    if band_strikes.band_strikes_on(parameters):
+    if band_strikes.band_strikes_on(strike_parameters):
         strike_kwargs = {
             "band": session_band.entry_band_context(
                 instance.instrument, observation.get("band_id"), session_band.band_k(parameters)),
             "decided_at": event_stamp,
         }
     for key in candidate_keys:
-        legs = select_template_legs(key, chains, parameters, spot=spot, **strike_kwargs)
+        legs = select_template_legs(key, chains, strike_parameters, spot=spot, **strike_kwargs)
         if legs:
             legs_by_candidate[key] = legs
     if not legs_by_candidate:
@@ -904,6 +910,19 @@ def prepare_option_context(instance, version, bar, indicators, *, dhan_client=No
             "state_data": {"selection_evidence": selection_evidence, "rps_observation": observation},
             **gate_state,
         }
+
+    if quality_on:
+        candidates, refused = entry_quality.screen(candidates, legs_by_candidate, parameters.get("lots", 1), quality)
+        if not candidates:
+            return {**entry_quality.refused_context(refused), **measured, "selection_evidence": selection_evidence,
+                    **gate_state}
+        streak, long_enough = entry_quality.streak(instance.state_data, event_stamp, quality, instance.timeframe)
+        if not long_enough:
+            return {
+                "status": entry_quality.PERSIST,
+                "reason": f"Every entry check passed on {streak['count']} of {quality.persist_bars} bars in a row",
+                **measured, "state_data": {entry_quality.STATE_KEY: streak}, **gate_state,
+            }
 
     ibkr = getattr(client, "definitions", None) or option_chain(
         underlying_instrument=instance.instrument,

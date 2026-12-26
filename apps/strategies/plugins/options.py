@@ -287,7 +287,9 @@ class OptionStrategyPlugin(StrategyPlugin):
                 state_data["leg_missing_exits"] = {"date": event_date.isoformat(), "count": count + 1}
             if gate.get("action") == "EXIT":
                 self._record_band_stop(state_data, gate, context)
-                state_data = {**state_data, **self._reentry_record(context, state_data, reentry_guard.record_exit)}
+                lost = reentry_guard.exit_was_loss(gate.get("metrics"))
+                state_data = {**state_data, **self._reentry_record(
+                    context, state_data, lambda state, at: reentry_guard.record_exit(state, at, loss=lost))}
                 return self._exit_decision(
                     state_data, held, gate.get("ledger_text") or gate.get("reason"), [gate.get("reason")],
                     {**(gate.get("metrics") or {}), "reference_orders": gate.get("orders") or [],
