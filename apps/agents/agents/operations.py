@@ -132,12 +132,18 @@ to Zerodha; only a person can."""
     def _alerts(self, ctx, alerts):
         out = []
         today = clock.today(ctx.now)
+        # One situation per alert code: several broker sessions can raise the same alert, and their "since" (often a
+        # row's updated_at, which moves with every heartbeat) must not count as a new fact, or the same alert is
+        # reported to the coordinator on every run.
+        by_code = {}
         for alert in alerts:
-            code = alert.get("code", "")
+            by_code.setdefault(alert.get("code", ""), []).append(alert)
+        for code, same in by_code.items():
+            alert = same[0]
             if code == "BROKER_LOGIN_REQUIRED":
                 continue  # handled by _login with its own timing
-            facts = {"code": code, "severity": alert.get("severity"), "detail": alert.get("detail"),
-                     "since": alert.get("since")}
+            facts = {"code": code, "severity": alert.get("severity"),
+                     "detail": sorted({str(a.get("detail") or "") for a in same}), "count": len(same)}
             severity = "CRITICAL" if alert.get("severity") == "CRITICAL" else "MEDIUM"
             if code == "MARKET_DATA_STALLED":
                 out.append(Situation(key=f"alert:{code}:{today}", kind="market_data_stalled", severity="CRITICAL",

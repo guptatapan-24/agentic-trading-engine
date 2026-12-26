@@ -20,7 +20,7 @@ from apps.agents.base import BaseAgent, Situation
 
 REPRICE_STATUSES = {"SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED"}
 WORKING = {"QUEUED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "UNKNOWN"}
-AGENT_ORIGINS = {"STRATEGY", "REBALANCE"}  # orders an agent may work; MANUAL and BROKER_IMPORT are people's or the broker's
+AGENT_ORIGINS = {"STRATEGY", "REBALANCE", "AGENT"}  # orders an agent may work; MANUAL and BROKER_IMPORT are people's or the broker's
 
 
 def _f(value):

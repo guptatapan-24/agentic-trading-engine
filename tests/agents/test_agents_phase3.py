@@ -329,3 +329,21 @@ def test_assistant_lookups_show_agents_and_approvals(on):
     assert problem is None and found[0]["data"]["agents"][0]["waiting_for_approval"] == 1
     assert "agent_approvals" in [p["name"] for p in keyword_plan("anything waiting for my approval?", [], {})]
     assert "agents" in [p["name"] for p in keyword_plan("what are the agents doing", [], {})]
+
+
+def test_a_known_alert_is_reported_once_although_its_time_moves(on):
+    def alerts(minute):
+        return [{"code": "BROKER_HOLIDAYS_OUT_OF_DATE", "severity": "WARNING", "title": "Broker holiday list is out of date",
+                 "detail": "Recreate this broker session.", "since": (SESSION + timedelta(minutes=minute + k)).isoformat(),
+                 "links": []} for k in (0, 1)]   # two broker sessions with the same warning
+    for minute in range(3):  # the sessions' updated_at moves with every heartbeat
+        with mock.patch("apps.core.operator_alerts.compute_alerts", return_value=alerts(minute)):
+            run_agent("operations", now=SESSION + timedelta(minutes=minute * 5))
+    assert AgentMessage.objects.filter(sender="operations", topic="needs_person").count() == 1
+    assert AgentSituation.objects.filter(agent="operations", kind="alert:BROKER_HOLIDAYS_OUT_OF_DATE").count() == 1
+
+
+def test_execution_works_agent_orders():
+    from apps.agents.agents.execution import AGENT_ORIGINS
+
+    assert "AGENT" in AGENT_ORIGINS and "MANUAL" not in AGENT_ORIGINS
