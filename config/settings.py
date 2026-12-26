@@ -951,6 +951,8 @@ AGENTS_LEASE_SECONDS = int(os.getenv("AGENTS_LEASE_SECONDS", "240"))
 AGENTS_LIVE_AGENTS = os.getenv("AGENTS_LIVE_AGENTS", "")
 # Users in this group (or staff) may approve agent actions and change agent modes.
 AGENTS_APPROVER_GROUP = os.getenv("AGENTS_APPROVER_GROUP", "agent-approvers").strip() or "agent-approvers"
+# Usernames that may change agent modes and approve agent actions (comma list), besides staff and the group above.
+AGENTS_APPROVER_USERNAMES = os.getenv("AGENTS_APPROVER_USERNAMES", "")
 if AGENTS_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "agents-supervisor-tick": {"task": "apps.agents.tasks.supervisor_tick", "schedule": 10.0,

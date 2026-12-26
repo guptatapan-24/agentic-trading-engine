@@ -347,3 +347,23 @@ def test_execution_works_agent_orders():
     from apps.agents.agents.execution import AGENT_ORIGINS
 
     assert "AGENT" in AGENT_ORIGINS and "MANUAL" not in AGENT_ORIGINS
+
+
+def test_approver_usernames_from_settings(settings):
+    from django.contrib.auth import get_user_model
+
+    from apps.agents.views import can_approve
+
+    User = get_user_model()
+    tapan = User.objects.create_user(username="Tapan", password="pw12345678!")
+    other = User.objects.create_user(username="someone", password="pw12345678!")
+    agent = User.objects.create_user(username="agent-risk", password="pw12345678!")
+    settings.AGENTS_APPROVER_USERNAMES = "tapan, agent-risk"
+    assert can_approve(tapan) is True          # case-insensitive
+    assert can_approve(other) is False
+    assert can_approve(agent) is False         # the agents' own users never approve
+    tapan.is_active = False
+    assert can_approve(tapan) is False
+    settings.AGENTS_APPROVER_USERNAMES = ""
+    tapan.is_active = True
+    assert can_approve(tapan) is False

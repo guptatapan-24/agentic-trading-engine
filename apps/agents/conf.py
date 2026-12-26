@@ -177,6 +177,14 @@ def approver_group():
     return str(_get("AGENTS_APPROVER_GROUP", "agent-approvers") or "agent-approvers")
 
 
+def approver_usernames():
+    """Usernames that may change modes and approve agent actions (AGENTS_APPROVER_USERNAMES, comma list), for
+    deployments without a terminal to run agents_grant_approver. Case-insensitive; the agents' own service users
+    (agent-...) never count."""
+    raw = str(_get("AGENTS_APPROVER_USERNAMES", "") or "")
+    return {part.strip().lower() for part in raw.split(",") if part.strip() and not part.strip().lower().startswith("agent-")}
+
+
 def memory_token_budget():
     return int(_get("AGENTS_MEMORY_TOKENS", 4000))
 

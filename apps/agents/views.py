@@ -29,6 +29,8 @@ def can_approve(user):
         return False
     if user.is_superuser or user.is_staff:
         return True
+    if user.get_username().lower() in conf.approver_usernames():
+        return True
     return user.groups.filter(name=conf.approver_group()).exists()
 
 
@@ -39,7 +41,7 @@ def _who(request):
 def _approver_or_403(request):
     if not can_approve(getattr(request, "user", None)):
         return error(403, "APPROVER_REQUIRED",
-                     f"Only an agent approver can do this (staff, or the '{conf.approver_group()}' group)")
+                     f"Only an agent approver can do this (staff, AGENTS_APPROVER_USERNAMES, or the '{conf.approver_group()}' group)")
     return None
 
 

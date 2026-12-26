@@ -16,7 +16,8 @@ Everything is off by default.
 2. Every agent starts in **OBSERVE**: it detects, decides and records what it would do (status `SIMULATED`), but never
    calls the engine. Watch the `/agents` page for a few days.
 3. Give approvers the right to change modes and approve actions: staff users, or
-   `python manage.py agents_grant_approver <username>` (group `AGENTS_APPROVER_GROUP`, default `agent-approvers`).
+   `python manage.py agents_grant_approver <username>` (group `AGENTS_APPROVER_GROUP`, default `agent-approvers`), or
+   without a terminal, list them in `AGENTS_APPROVER_USERNAMES` (comma list) and redeploy.
 4. Switch an agent to **PROPOSE** (every action waits for a person) or **AUTO** (LOW and MEDIUM risk actions run;
    HIGH waits for a person unless `AGENTS_AUTO_HIGH_RISK` lists that tool for that agent; CRITICAL always waits)
    from the `/agents` page.
