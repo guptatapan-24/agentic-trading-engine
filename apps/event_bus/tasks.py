@@ -33,10 +33,10 @@ def publish_outbox_events():
 def latest_broker_snapshot_ids():
     """Each account's newest completed position snapshot. Never compacted, however old: rebalancing, books cleanup and
     the intelligence layer read it as the broker's current positions."""
+    from apps.accounts.models import BrokerAccount
     from apps.broker_gateway.models import BrokerPositionSnapshot
     ids=[]
-    accounts=BrokerPositionSnapshot.objects.filter(status="COMPLETED").values_list("broker_account_id",flat=True).distinct()
-    for account_id in accounts:
+    for account_id in BrokerAccount.objects.values_list("pk",flat=True):
         latest=(BrokerPositionSnapshot.objects.filter(broker_account_id=account_id,status="COMPLETED")
                 .order_by("-completed_at","-pk").values_list("pk",flat=True).first())
         if latest is not None:
@@ -45,20 +45,51 @@ def latest_broker_snapshot_ids():
 
 
 def operational_compaction_rules(now=None):
-    """What compaction may delete: only records past their retention that nothing reads again."""
+    """What compaction may delete: only records past their retention that nothing reads again.
+
+    The second date on the outbox and snapshot rules only narrows them: it is the column the existing
+    (status, available_at, ...) and (status, received_at) indexes cover, so a run reads just the expired end of the
+    table instead of scanning all of it. A published event's available_at and a snapshot's received_at come before
+    (or within a minute after) published_at / completed_at, so a row it holds back goes on a later run."""
     from apps.audit.models import OutboxEvent
     from apps.broker_gateway.models import BrokerPositionSnapshot
     from apps.event_bus.models import StreamHealthMetric
     now=now or timezone.now()
+    outbox_cutoff=now-timedelta(days=settings.OUTBOX_RETENTION_DAYS)
+    snapshot_cutoff=now-timedelta(days=settings.BROKER_SNAPSHOT_RETENTION_DAYS)
     return [
         ("published_outbox",OutboxEvent.objects.filter(status="PUBLISHED",
-            published_at__lt=now-timedelta(days=settings.OUTBOX_RETENTION_DAYS))),
+            published_at__lt=outbox_cutoff,available_at__lt=outbox_cutoff)),
         ("completed_broker_snapshots",BrokerPositionSnapshot.objects.filter(status="COMPLETED",
-            completed_at__lt=now-timedelta(days=settings.BROKER_SNAPSHOT_RETENTION_DAYS))
+            completed_at__lt=snapshot_cutoff,received_at__lt=snapshot_cutoff)
             .exclude(pk__in=latest_broker_snapshot_ids())),
         ("stale_stream_health",StreamHealthMetric.objects.filter(
             observed_at__lt=now-timedelta(days=settings.STREAM_HEALTH_RETENTION_DAYS))),
     ]
+
+
+def gateway_compaction_cutoffs(now=None):
+    now=now or timezone.now()
+    return (now-timedelta(hours=settings.GATEWAY_SNAPSHOT_RETENTION_HOURS),
+            now-timedelta(days=settings.GATEWAY_EVENT_RETENTION_DAYS))
+
+
+def compact_gateway_event_tables(limit, now=None):
+    """One batch per gateway event table in this database (see apps.event_bus.gateway_compaction)."""
+    import logging
+    from . import gateway_compaction
+    deleted={}
+    if not settings.GATEWAY_TABLE_COMPACTION_ENABLED:
+        return deleted
+    snapshot_cutoff,event_cutoff=gateway_compaction_cutoffs(now)
+    for table in gateway_compaction.gateway_event_tables():
+        try:
+            keep=gateway_compaction.latest_snapshot_ids(table)
+            deleted[table]=gateway_compaction.delete_batch(table,snapshot_cutoff,event_cutoff,keep,limit)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("gateway table compaction failed for %s: %s",table,exc)
+            deleted[table]=f"error: {str(exc)[:200]}"
+    return deleted
 
 
 @shared_task
@@ -70,6 +101,7 @@ def compact_operational_records():
         ids=list(query.order_by("pk").values_list("pk",flat=True)[:limit])
         count,_=query.model.objects.filter(pk__in=ids).delete()
         deleted[name]=count
+    deleted.update(compact_gateway_event_tables(limit))
     return deleted
 
 

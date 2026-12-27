@@ -212,11 +212,11 @@ def test_replay_status_endpoint_is_pollable(client):
     OPERATIONAL_COMPACTION_BATCH_SIZE=100)
 def test_compaction_deletes_only_expired_operational_records():
     old=timezone.now()-timedelta(days=2)
-    published=event("compact-published");OutboxEvent.objects.filter(pk=published.pk).update(status="PUBLISHED",published_at=old)
+    published=event("compact-published");OutboxEvent.objects.filter(pk=published.pk).update(status="PUBLISHED",published_at=old,available_at=old)
     failed=event("compact-failed");OutboxEvent.objects.filter(pk=failed.pk).update(status="FAILED",available_at=old)
     account=BrokerAccount.objects.create(account_id="DU-COMPACT")
     snapshot=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="compact",status="COMPLETED",complete=True)
-    BrokerPositionSnapshot.objects.filter(pk=snapshot.pk).update(completed_at=old)
+    BrokerPositionSnapshot.objects.filter(pk=snapshot.pk).update(completed_at=old,received_at=old)
     newest=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="compact-newest",status="COMPLETED",
         complete=True,completed_at=timezone.now())
     audit=AuditEvent.objects.create(event_type="immutable",actor="test",aggregate_type="test",aggregate_id="1",
@@ -238,8 +238,8 @@ def test_compaction_keeps_each_accounts_newest_snapshot_however_old():
     account=BrokerAccount.objects.create(account_id="DU-QUIET")
     older=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="quiet-1",status="COMPLETED",complete=True)
     latest=BrokerPositionSnapshot.objects.create(broker_account=account,snapshot_key="quiet-2",status="COMPLETED",complete=True)
-    BrokerPositionSnapshot.objects.filter(pk=older.pk).update(completed_at=old-timedelta(days=1))
-    BrokerPositionSnapshot.objects.filter(pk=latest.pk).update(completed_at=old)
+    BrokerPositionSnapshot.objects.filter(pk=older.pk).update(completed_at=old-timedelta(days=1),received_at=old-timedelta(days=1))
+    BrokerPositionSnapshot.objects.filter(pk=latest.pk).update(completed_at=old,received_at=old)
     compact_operational_records()
     assert not BrokerPositionSnapshot.objects.filter(pk=older.pk).exists()
     assert BrokerPositionSnapshot.objects.filter(pk=latest.pk).exists()
@@ -251,7 +251,7 @@ def test_compact_backlog_dry_run_changes_nothing_and_apply_stops_at_retention():
     expired=[]
     for n in range(5):
         item=event(f"backlog-old-{n}");expired.append(item.pk)
-    OutboxEvent.objects.filter(pk__in=expired).update(status="PUBLISHED",published_at=old)
+    OutboxEvent.objects.filter(pk__in=expired).update(status="PUBLISHED",published_at=old,available_at=old)
     recent=event("backlog-recent");OutboxEvent.objects.filter(pk=recent.pk).update(status="PUBLISHED",published_at=timezone.now())
     pending=event("backlog-pending");OutboxEvent.objects.filter(pk=pending.pk).update(created_at=old)
     call_command("compact_backlog","--sleep","0","--batch-size","2","--skip-gateway")
@@ -260,3 +260,45 @@ def test_compact_backlog_dry_run_changes_nothing_and_apply_stops_at_retention():
     assert not OutboxEvent.objects.filter(pk__in=expired).exists()
     assert OutboxEvent.objects.filter(pk=recent.pk).exists()
     assert OutboxEvent.objects.filter(pk=pending.pk).exists()
+
+
+def test_compaction_skips_gateway_tables_outside_postgres():
+    from apps.event_bus.tasks import compact_gateway_event_tables
+    assert compact_gateway_event_tables(100)=={}
+
+
+@override_settings(GATEWAY_TABLE_COMPACTION_ENABLED=True,GATEWAY_SNAPSHOT_RETENTION_HOURS=6,GATEWAY_EVENT_RETENTION_DAYS=7)
+def test_gateway_table_compaction_keeps_going_when_one_table_fails(monkeypatch):
+    from apps.event_bus import gateway_compaction
+    from apps.event_bus.tasks import compact_gateway_event_tables
+    calls=[]
+    def latest(table):
+        if table=="gateway_service_gatewayevent":raise RuntimeError("permission denied")
+        return [7]
+    def delete(table,snapshot_cutoff,event_cutoff,keep,limit):
+        calls.append((table,keep,limit,event_cutoff-snapshot_cutoff));return 5
+    monkeypatch.setattr(gateway_compaction,"gateway_event_tables",
+        lambda:["gateway_service_gatewayevent","ffb_7096457abdf1_gateway_service_gatewayevent"])
+    monkeypatch.setattr(gateway_compaction,"latest_snapshot_ids",latest)
+    monkeypatch.setattr(gateway_compaction,"delete_batch",delete)
+    result=compact_gateway_event_tables(100)
+    assert result["gateway_service_gatewayevent"].startswith("error: permission denied")
+    assert result["ffb_7096457abdf1_gateway_service_gatewayevent"]==5
+    assert calls[0][1]==[7] and calls[0][2]==100
+    # the 7-day cutoff is older than the 6-hour one
+    assert calls[0][3]==-(timedelta(days=7)-timedelta(hours=6))
+
+
+@override_settings(GATEWAY_TABLE_COMPACTION_ENABLED=False)
+def test_gateway_table_compaction_can_be_switched_off(monkeypatch):
+    from apps.event_bus import gateway_compaction
+    from apps.event_bus.tasks import compact_gateway_event_tables
+    monkeypatch.setattr(gateway_compaction,"gateway_event_tables",lambda:(_ for _ in ()).throw(AssertionError("called")))
+    assert compact_gateway_event_tables(100)=={}
+
+
+def test_gateway_compaction_refuses_other_tables():
+    from apps.event_bus import gateway_compaction
+    with pytest.raises(ValueError):
+        gateway_compaction.delete_batch("oms_order",timezone.now(),timezone.now(),[],10)
+

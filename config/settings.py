@@ -385,7 +385,7 @@ CELERY_BEAT_SCHEDULE = {
     "check-finnhub-history": {"task": "apps.market_data.tasks.check_finnhub_history_staleness", "schedule": 21600.0},
     "verify-finnhub-mappings": {"task": "apps.market_data.tasks.verify_pending_finnhub_mappings", "schedule": 21600.0},
     "monitor-market-data-providers": {"task": "apps.market_streams.tasks.monitor_market_data_providers", "schedule": MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS},
-    "compact-operational-records": {"task": "apps.event_bus.tasks.compact_operational_records", "schedule": 3600.0},
+    "compact-operational-records": {"task": "apps.event_bus.tasks.compact_operational_records", "schedule": max(300.0, float(os.getenv("OPERATIONAL_COMPACTION_INTERVAL_SECONDS", "900")))},
     "research-universe-mapping": {"task": "apps.research.tasks.refresh_universe_mapping", "schedule": 86400.0},
     "research-daily-refresh": {"task": "apps.research.tasks.refresh_research_pipeline", "schedule": 86400.0},
     "research-intraday-refresh": {"task": "apps.research.tasks.refresh_intraday_data", "schedule": 3600.0},
@@ -561,6 +561,13 @@ OUTBOX_RETENTION_DAYS = int(os.getenv("OUTBOX_RETENTION_DAYS", "30"))
 BROKER_SNAPSHOT_RETENTION_DAYS = int(os.getenv("BROKER_SNAPSHOT_RETENTION_DAYS", "30"))
 STREAM_HEALTH_RETENTION_DAYS = int(os.getenv("STREAM_HEALTH_RETENTION_DAYS", "30"))
 OPERATIONAL_COMPACTION_BATCH_SIZE = int(os.getenv("OPERATIONAL_COMPACTION_BATCH_SIZE", "1000"))
+# The gateway event tables in this database (IB Gateway and each FinFlock session) are compacted by the Backend too,
+# with the gateways' own rules: acknowledged only, snapshot.* after GATEWAY_SNAPSHOT_RETENTION_HOURS, the rest after
+# GATEWAY_EVENT_RETENTION_DAYS, the newest of each snapshot type always kept. One batch per table per run.
+GATEWAY_TABLE_COMPACTION_ENABLED = os.getenv("GATEWAY_TABLE_COMPACTION_ENABLED", "true").lower() == "true"
+GATEWAY_SNAPSHOT_RETENTION_HOURS = max(1, int(os.getenv("GATEWAY_SNAPSHOT_RETENTION_HOURS", "6")))
+GATEWAY_EVENT_RETENTION_DAYS = max(1, int(os.getenv("GATEWAY_EVENT_RETENTION_DAYS", "7")))
+OPERATIONAL_COMPACTION_INTERVAL_SECONDS = max(300, int(os.getenv("OPERATIONAL_COMPACTION_INTERVAL_SECONDS", "900")))
 RECOMMENDATION_CONFIG = RecommendationSystemConfiguration.from_environment(
     os.environ,
     default_artifact_root=BASE_DIR / "research_artifacts",
