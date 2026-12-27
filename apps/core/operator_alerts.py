@@ -134,11 +134,45 @@ def _enable_refused():
         min((at for _n, _r, at in rows if at), default=None))]
 
 
+def _exit_not_filled(now):
+    """A 1-minute strategy (fast exits on) that decided an exit and still holds a leg OPTION_EXIT_STUCK_ALERT_SECONDS
+    after its exit bar ended. The exit time is the re-entry guard's `last_exit_at`; a strategy without it is skipped."""
+    from apps.oms.option_pricing import fast_exit_strategy
+    from apps.strategies.models import StrategyAttributedPosition, StrategyInstance
+    from apps.strategies.option_analytics import reentry_guard
+
+    limit = int(getattr(settings, "OPTION_EXIT_STUCK_ALERT_SECONDS", 90) or 0)
+    if limit <= 0:
+        return []
+    stuck, oldest = [], None
+    for instance in StrategyInstance.objects.filter(state_data__exit_requested=True).only(
+            "id", "name", "timeframe", "parameters", "state_data"):
+        if not fast_exit_strategy(instance.parameters, instance.timeframe):
+            continue
+        book = (instance.state_data or {}).get(reentry_guard.STATE_KEY) or {}
+        try:
+            started = datetime.fromisoformat(str(book["last_exit_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (now - started).total_seconds() < limit:
+            continue
+        if not StrategyAttributedPosition.objects.filter(strategy_instance=instance).exclude(quantity=0).exists():
+            continue
+        stuck.append(instance.name)
+        oldest = started if oldest is None or started < oldest else oldest
+    if not stuck:
+        return []
+    return [_alert(
+        "OPTION_EXIT_NOT_FILLED", "CRITICAL", "Exit not finished",
+        f"{len(stuck)} strategy instance(s) decided an exit more than {limit} s ago and still hold a leg: "
+        + ", ".join(sorted(stuck)[:5]) + (" ..." if len(stuck) > 5 else "") + ". Check the open orders.", oldest)]
+
+
 def compute_alerts(now=None):
     now = now or timezone.now()
     if now.tzinfo is None:
         now = now.replace(tzinfo=IST)
     alerts = (_login_required() + _market_data_stalled(now) + _held_not_managed()
-              + _board_engine_disconnected() + _holidays_out_of_date() + _enable_refused())
+              + _board_engine_disconnected() + _holidays_out_of_date() + _enable_refused() + _exit_not_filled(now))
     order = {"CRITICAL": 0, "WARNING": 1}
     return sorted(alerts, key=lambda a: order.get(a["severity"], 9))

@@ -279,6 +279,11 @@ PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK = os.getenv("PORTFOLIO_OPTION_ENTRY_COLL
 # An automatic rebalance whose order or held intent has not finished after this many seconds is ended
 # (broker cancel / intent FAILED) so one stuck order no longer pauses every strategy. 0 turns it off.
 REBALANCE_ORDER_TIMEOUT_SECONDS = int(os.getenv("REBALANCE_ORDER_TIMEOUT_SECONDS", "300"))
+# Fast exits (1-minute strategies, `fast_exit_mode`): an option exit order at the broker is replaced after this many
+# seconds instead of REBALANCE_ORDER_TIMEOUT_SECONDS (checked every 15 s), and is priced with more room (below).
+OPTION_FAST_EXIT_TIMEOUT_SECONDS = int(os.getenv("OPTION_FAST_EXIT_TIMEOUT_SECONDS", "30"))
+# An alert is raised when a 1-minute strategy still holds a leg this many seconds after its exit bar ended.
+OPTION_EXIT_STUCK_ALERT_SECONDS = int(os.getenv("OPTION_EXIT_STUCK_ALERT_SECONDS", "90"))
 PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS = int(
     os.getenv("PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS", "2")
 )
@@ -370,6 +375,7 @@ CELERY_BEAT_SCHEDULE = {
     "session-band-freshness": {"task": "apps.strategies.tasks.session_band_freshness", "schedule": 60.0},
     "instrument-registry": {"task": "apps.instruments.tasks.publish_instrument_registry_snapshot", "schedule": 60.0},
     "recover-rebalances": {"task": "apps.rebalancing.tasks.recover_incomplete_rebalances", "schedule": 60.0},
+    "time-out-fast-exits": {"task": "apps.rebalancing.tasks.time_out_fast_exits", "schedule": 15.0},
     "coordinate-portfolio-targets": {"task": "apps.rebalancing.tasks.coordinate_portfolio_targets", "schedule": TARGET_COORDINATION_INTERVAL_SECONDS},
     "execute-order-intents": {"task": "apps.execution.tasks.execute_order_intents", "schedule": ORDER_INTENT_INTERVAL_SECONDS},
     "recover-order-intents": {"task": "apps.execution.tasks.recover_order_intents", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
@@ -614,6 +620,7 @@ STRATEGY_EVALUATION_TASK_ROUTES = {
 REBALANCING_TASK_ROUTES = {
     "apps.rebalancing.tasks.coordinate_portfolio_targets": {"queue": "target_coordination"},
     "apps.rebalancing.tasks.recover_incomplete_rebalances": {"queue": "target_coordination"},
+    "apps.rebalancing.tasks.time_out_fast_exits": {"queue": "target_coordination"},
 }
 EXECUTION_TASK_ROUTES = {
     "apps.execution.tasks.execute_order_intents": {"queue": "intent_execution"},
@@ -1007,3 +1014,7 @@ PLATFORM_SERVICES_NAME_PREFIX = os.getenv("PLATFORM_SERVICES_NAME_PREFIX", "zero
 OPTION_MARKETABLE_LIMIT_BAND_PCT = float(os.getenv("OPTION_MARKETABLE_LIMIT_BAND_PCT", "2"))
 OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS = int(os.getenv("OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS", "120"))
 OPTION_MARKETABLE_LIMIT_ALWAYS = os.getenv("OPTION_MARKETABLE_LIMIT_ALWAYS", "false").lower() == "true"
+# Fast exits (1-minute strategies): the protection room for an option exit order, in percent of the touch or in rupees,
+# whichever is wider (apps/oms/option_pricing.py). Every other option order keeps OPTION_MARKETABLE_LIMIT_BAND_PCT.
+OPTION_FAST_EXIT_BAND_PCT = float(os.getenv("OPTION_FAST_EXIT_BAND_PCT", "5"))
+OPTION_FAST_EXIT_MIN_POINTS = float(os.getenv("OPTION_FAST_EXIT_MIN_POINTS", "1"))

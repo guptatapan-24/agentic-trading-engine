@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
-from apps.strategies.option_analytics import band_engine, band_gate, band_strikes, gate_runtime
+from apps.strategies.option_analytics import band_engine, band_gate, band_strikes, entry_quality, gate_runtime, reentry_guard
 from apps.strategies.option_analytics import rps as rps_engine
 from apps.strategies.option_analytics import session_band
 from apps.strategies.option_analytics.dynamic_exit import DynamicExitController, entry_baseline
@@ -78,6 +78,13 @@ class ReplayStrategy:
         self.band_store = session_band.MemoryBandStore()
         # The band gate's cool-down for the whole run, as live keeps it in the strategy's state.
         self.cooldown_book = band_engine.CooldownBook()
+        # The re-entry guard's book, as live keeps it in state_data (1-minute strategies under AUTO).
+        self.reentry_on = reentry_guard.applies(parameters, timeframe)
+        self.reentry_config = reentry_guard.GuardConfig.from_parameters(parameters)
+        self.reentry_state: dict = {}
+        # The entry quality rules (cost, TQS, bars in a row, condor band strikes), as live (1-minute under AUTO).
+        self.quality = entry_quality.Config.from_parameters(parameters) \
+            if entry_quality.applies(parameters, timeframe) else None
         self.chain: ReplayChain | None = None
         self.features = None
         self.chain_features = None
@@ -148,6 +155,10 @@ class ReplayStrategy:
             return {"status": "ENTRY_WINDOW_CLOSED", "reason": "RPS entry window has not opened"}
         if _entry_cutoff_passed(parameters, at, intraday=self.intraday):
             return {"status": "ENTRY_CUTOFF", "reason": "No new entries after 15:15 IST, too close to the market close"}
+        if self.reentry_on:
+            refused = reentry_guard.check(self.reentry_state, at, self.reentry_config)
+            if refused:
+                return refused
         expiries = [
             expiry for expiry in self.chain.expiries()
             if int(parameters["entry_min_dte"]) <= (expiry - event_date).days <= int(parameters["entry_max_dte"])
@@ -194,11 +205,13 @@ class ReplayStrategy:
         keys = AUTO_CANDIDATES if self.key == AUTO_OPTION_STRATEGY_KEY else (self.key,)
         legs_by_candidate = {}
         strike_kwargs = {}
-        if band_strikes.band_strikes_on(parameters):
+        strike_parameters = entry_quality.strike_parameters(parameters, self.timeframe, self.quality) \
+            if self.quality is not None else parameters
+        if band_strikes.band_strikes_on(strike_parameters):
             # The same band the live entry reads: the session's, as the engine's object.
             strike_kwargs = {"band": None if self.band is None else session_band.to_context(self.band), "decided_at": at}
         for key in keys:
-            legs = select_template_legs(key, chains, parameters, spot=spot, **strike_kwargs)
+            legs = select_template_legs(key, chains, strike_parameters, spot=spot, **strike_kwargs)
             if legs:
                 legs_by_candidate[key] = legs
         if not legs_by_candidate:
@@ -219,6 +232,17 @@ class ReplayStrategy:
         if not candidates:
             return {"status": "NO_ELIGIBLE_STRUCTURE", "reason": evidence.get("reason") or "No structure passed the gates",
                     **measured}
+        if self.quality is not None:
+            candidates, refused = entry_quality.screen(candidates, legs_by_candidate, parameters.get("lots", 1),
+                                                       self.quality)
+            if not candidates:
+                return {**entry_quality.refused_context(refused), **measured}
+            streak, long_enough = entry_quality.streak(self.reentry_state, at, self.quality, self.timeframe)
+            self.reentry_state[entry_quality.STATE_KEY] = streak
+            if not long_enough:
+                return {"status": entry_quality.PERSIST,
+                        "reason": f"Every entry check passed on {streak['count']} of {self.quality.persist_bars} bars in a row",
+                        **measured}
         profile = candidates[0]
         selected_key = profile["strategy_key"]
         selected = legs_by_candidate[selected_key]
@@ -242,6 +266,8 @@ class ReplayStrategy:
             })
         # The plugin records the expiry when it decides to enter, so a rejected entry still uses up the expiry.
         self.entered_expiries |= {leg["expiration"] for leg in legs}
+        if self.reentry_on:
+            self.reentry_state[reentry_guard.STATE_KEY] = reentry_guard.record_entry(self.reentry_state, at)
         self.pending_entry = {
             "decided_at": at, "structure": selected_key, "legs": legs, "entry_score": str(score),
             "expiry": min(leg["expiration"] for leg in legs),
@@ -400,6 +426,9 @@ class ReplayStrategy:
         if family:
             # Live records the same, switch on or off: a stop or band break ends the family's session.
             self.cooldown_book.record_stop(family, at.astimezone(IST))
+        if self.reentry_on:
+            lost = reentry_guard.exit_was_loss((evidence or {}).get("metrics"))
+            self.reentry_state[reentry_guard.STATE_KEY] = reentry_guard.record_exit(self.reentry_state, at, loss=lost)
         for leg in position["legs"]:
             if leg["open"] and leg["key"] in abandoned:
                 leg["abandoned"] = True   # left to expire worthless, settled at expiry
