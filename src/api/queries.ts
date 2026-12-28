@@ -1,6 +1,7 @@
 import {queryOptions} from '@tanstack/react-query'
 import {mutationOptions, request, withQuery} from './client'
 import type {
+  AccountMoneyNeeded,
   AllocationPolicy,
   AllocationRun,
   AuditEvent,
@@ -245,6 +246,15 @@ export const queries = {
   strategyCapital: (strategyId: number) => queryOptions({
     queryKey: ['strategy-capital', strategyId],
     queryFn: () => request<StrategyCapital>(`strategy-instances/${strategyId}/capital/`),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  }),
+  /** Money needed by every option strategy on a Zerodha paper session; one broker command, polled slowly. */
+  accountMoneyNeeded: (sessionId: string) => queryOptions({
+    queryKey: ['account-money-needed', sessionId],
+    queryFn: () => request<AccountMoneyNeeded>(`broker-sessions/${sessionId}/finflock/money-needed/`),
     staleTime: 60_000,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,

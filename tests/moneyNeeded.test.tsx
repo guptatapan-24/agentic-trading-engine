@@ -176,14 +176,14 @@ describe('Money needed before the first structure: the latest backtest', () => {
   const fresh = {...strategy, id: 3, version: 2, parameters: {lots: 1}} as unknown as StrategyInstance
   const noStructure = () => ok({strategy: totalRow(3, 'No structure yet', empty), account: accountBrief, headroom: '223710.44', short: false, as_of: total.as_of})
   const done = (id: number, extra: Record<string, unknown> = {}) => ({id, kind: 'MANUAL', status: 'DONE', version_number: 2, date_from: '2025-09-03', date_to: '2026-12-22', ...extra})
-  const detail = (extra: Record<string, unknown> = {}, capitalExtra: Record<string, unknown> = {}) => ({...done(7), parameters: {lots: 1}, summary: {capital: {source: 'scenario-model', required_deposit: '181801.62', recommended_deposit: '199981.78', lots: '1', ...capitalExtra}}, ...extra})
+  const detail = (extra: Record<string, unknown> = {}, capitalExtra: Record<string, unknown> = {}) => ({...done(7), parameters: {lots: 1}, summary: {trades: 127, capital: {source: 'scenario-model', required_deposit: '181801.62', recommended_deposit: '199981.78', lots: '1', ...capitalExtra}}, ...extra})
 
   test('shows the capital the latest finished backtest needed, as an estimate, against the account', async () => {
     mount(<MoneyNeededPanel strategy={fresh} />, {capital: noStructure, runs: [done(8, {status: 'RUNNING'}), done(7), done(6)], run: detail()})
     const card = (await screen.findByText('Recommended money')).closest('article') as HTMLElement
     expect(card).toHaveTextContent('₹1,99,981.78')
     expect(screen.getByText('Backtest estimate')).toBeInTheDocument()
-    expect(screen.getByText(/3 Sept? 2025.*22 Dec 2026.*1 lot/)).toBeInTheDocument()
+    expect(screen.getByText(/3 Sept? 2025.*22 Dec 2026.*1 lot, 127 trades/)).toBeInTheDocument()
     // 2,23,710.44 available - 1,99,981.78
     expect(screen.getByText('Headroom in the account').closest('article')).toHaveTextContent('₹23,728.66')
     expect(requested.some((url) => url.endsWith('/backtest/runs/7'))).toBe(true)

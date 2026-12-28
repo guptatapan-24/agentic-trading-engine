@@ -90,6 +90,7 @@ export interface BacktestRun {
   headline: BacktestHeadline
   summary?: Partial<BacktestSummary>
   assumptions?: Record<string, unknown>
+  parameters?: Record<string, unknown>
   warnings?: {code: string; count: number; detail?: string}[]
 }
 

@@ -16,6 +16,7 @@ import {
   zerodhaTokenExpiryLabel,
 } from '../../brokers'
 import {useSelection} from '../../stores/useSelection'
+import {AccountMoneyNeededPanel} from './AccountMoneyNeeded'
 import {useZerodhaLogin} from '../broker-sessions/useZerodhaLogin'
 
 const CHARGE_LABELS: [keyof NonNullable<FinflockFill['charges']>, string][] = [
@@ -132,6 +133,7 @@ export function BrokerConsolePage() {
             <button className="button-danger-subtle" disabled={!isPaper} title={isPaper ? undefined : liveReason} onClick={() => {reset.reset(); setResetOpen(true)}}><RotateCcw />Reset account</button>
           </div>
         </section>
+        {session.mode === 'paper' && session.status === 'CONNECTED' && <AccountMoneyNeededPanel sessionId={session.id} />}
         <TerminalPanel id="finflock-positions" title="Positions" description={`${account.data.positions.length} open or closed today`}>
           <DataTable rows={account.data.positions} columns={positionColumns} getRowKey={(row) => `${row.exchange}:${row.local_symbol || row.symbol}:${row.product}`} emptyTitle="No positions" />
         </TerminalPanel>

@@ -687,23 +687,37 @@ export interface StrategyPositionTag {
   legs: number
 }
 
-/** strategy-instances/<id>/capital/: money an option strategy needs on its Zerodha paper account. */
+/** Money one option strategy needs on its Zerodha paper account. Null means no figure, never zero. */
+export interface StrategyMoney {
+  instance_id: number
+  name: string
+  state: string
+  holding: boolean
+  /** 'kite', 'model', 'unknown', or 'none' when there is nothing to margin yet. */
+  source: string
+  note: string
+  problems: string[]
+  margin_now: DecimalValue
+  margin_expiry_day: DecimalValue
+  stress_peak: DecimalValue
+  entry_cash_next_entry: DecimalValue
+  recommended: DecimalValue
+  extra_needed: DecimalValue
+}
+
+/** strategy-instances/<id>/capital/ */
 export interface StrategyCapital {
-  strategy: {
-    instance_id: number
-    name: string
-    holding: boolean
-    /** 'kite', 'model', 'unknown', or 'none' when there is nothing to margin yet. */
-    source: string
-    note: string
-    problems: string[]
-    margin_now: DecimalValue
-    margin_expiry_day: DecimalValue
-    stress_peak: DecimalValue
-    entry_cash_next_entry: DecimalValue
-    recommended: DecimalValue
-    extra_needed: DecimalValue
-  }
+  strategy: StrategyMoney
+  account: {available_funds: DecimalValue}
+  headroom: DecimalValue
+  short: boolean
+  as_of: string
+}
+
+/** broker-sessions/<id>/finflock/money-needed/: every option strategy on the account, added up. */
+export interface AccountMoneyNeeded {
+  strategies: StrategyMoney[]
+  totals: {margin_now: DecimalValue; margin_expiry_day: DecimalValue; recommended: DecimalValue; extra_needed: DecimalValue; unknown: number}
   headroom: DecimalValue
   short: boolean
   as_of: string
