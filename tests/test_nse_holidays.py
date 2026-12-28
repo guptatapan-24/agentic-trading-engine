@@ -61,7 +61,7 @@ def test_env_example_lists_every_2026_nse_holiday():
     assert len([d for d in days if d.year == 2026]) == 16
 
 
-# NSE's holiday feed (nseindia.in /api/holiday-master?type=trading&year=2027, read 28 Dec 2026): CM and FO lists agree.
+# NSE circular NSE/CMTR/78111 of 22 Dec 2026; NSE's holiday feed (type=trading&year=2027) agrees for CM and FO.
 NSE_2027 = {date(2027, 1, 26), date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 26), date(2027, 4, 14),
             date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17), date(2027, 6, 16), date(2027, 10, 29)}
 
