@@ -373,11 +373,22 @@ def what_if(request):
 def margins_basket(request):
     """Margin of a set of F&O legs on their own (consider_positions=false): Kite first, the margin model when Kite
     fails, with the source and the SPAN / exposure / additional parts. With "plan": true, also the capital plan
-    (margin on expiry day, stress peak, hedge-first entry cash, recommended money). Read-only: places nothing."""
+    (margin on expiry day, stress peak, hedge-first entry cash, recommended money). Read-only: places nothing.
+    {"baskets": [{"key", "legs", "plan"}]} margins several baskets, each on its own, in one command."""
     invalid=_method(request,"POST")
     if invalid:return invalid
     payload=_payload(request)
-    legs=payload.get("legs")
+    if "baskets" in payload:
+        baskets=payload.get("baskets")
+        if not isinstance(baskets,list) or not baskets:raise ValueError("baskets must be a non-empty list")
+        if len(baskets)>50:raise ValueError("at most 50 baskets")
+        keys=[str((item or {}).get("key") or "") if isinstance(item,dict) else "" for item in baskets]
+        if any(not key for key in keys) or len(set(keys))!=len(keys):raise ValueError("every basket needs a unique key")
+        normalized=[{"key":key,"legs":_basket_legs(item.get("legs")),"plan":bool(item.get("plan"))}
+                    for key,item in zip(keys,baskets)]
+        return _queued(request,"BASKET_MARGIN",{"baskets":normalized})
+    return _queued(request,"BASKET_MARGIN",{"legs":_basket_legs(payload.get("legs")),"plan":bool(payload.get("plan"))})
+def _basket_legs(legs):
     if not isinstance(legs,list) or not legs:raise ValueError("legs is required")
     if len(legs)>40:raise ValueError("at most 40 legs")
     normalized=[]
@@ -392,7 +403,7 @@ def margins_basket(request):
         normalized.append({"conid":int(leg["conid"]),"side":side,
                            "quantity":None if quantity in (None,"") else str(quantity),
                            "price":None if price in (None,"") else str(price)})
-    return _queued(request,"BASKET_MARGIN",{"legs":normalized,"plan":bool(payload.get("plan"))})
+    return normalized
 @protected
 def margins_drift(request):
     """Weekly summary of the margin model against Kite's basket margins (drift log). Database only."""
