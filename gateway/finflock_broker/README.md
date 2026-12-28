@@ -157,7 +157,9 @@ quote outside no-arbitrage bounds has `iv: null` rather than a wrong number. `de
   `FFP_NO_HOLDINGS` (CNC sell beyond holdings), `FFP_NOT_TRADABLE` (indices). Malformed requests (unknown conid,
   identity mismatch, other account) fail the command instead.
 * **Funds blocked at entry** = cash outlay (CNC buy value, option premium) + incremental margin + estimated charges,
-  checked against available funds = cash - position margin - blocks of working orders. Released pro rata on fills
+  checked against available funds = cash - position margin - blocks of working orders - running loss on futures,
+  short options and MIS stock. Buying back a short option counts the running loss on the part it closes once (that
+  loss is already part of the premium), so a losing short can be exited when cash covers it. Released pro rata on fills
   and fully on cancel.
 * **Margin**: CNC none (cash paid); MIS value / 5; F&O = SPAN + exposure + additional from Kite basket margins for
   the positions plus working F&O orders (spread benefit counted; long-option premium is cash, not margin). Order
