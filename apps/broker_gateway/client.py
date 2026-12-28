@@ -466,6 +466,18 @@ class GatewayClient:
         self._require_session_purpose("command")
         return self._execute_retryable_command("orders/what-if/", payload, f"what-if:{uuid4().hex}", "WHAT_IF")
 
+    def basket_margin(self, payload):
+        """FinFlock Broker `margins/basket/`: margin of legs on their own (Kite first, the model when Kite fails), or
+        of several keyed baskets. Read-only at the broker; waits for the result."""
+        from uuid import uuid4
+        self._require_session_purpose("command")
+        return self._execute_retryable_command("margins/basket/", payload, f"basket-margin:{uuid4().hex}",
+                                               "BASKET_MARGIN")
+
+    def margin_drift(self, weeks=8):
+        """FinFlock Broker `margins/drift/`: weekly summary of the margin model against Kite."""
+        return self.request("GET", f"margins/drift/?weeks={int(weeks)}")
+
     def modify_order(self, internal_id, payload, key):
         self._require_session_purpose("command")
         return self.request("PATCH", f"orders/{internal_id}/", json=payload, idempotency_key=key, retries=0)

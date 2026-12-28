@@ -731,6 +731,8 @@ OPTION_QUOTE_MAX_AGE_SECONDS = 30
 OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS = 900 + OPTION_QUOTE_MAX_AGE_SECONDS
 GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS = 45
 GATEWAY_COMMAND_TIMEOUT_OPTION_CHAIN_SECONDS = 45
+# FinFlock Broker margins/basket/ for every option strategy of an account in one command (margin plan M4).
+GATEWAY_COMMAND_TIMEOUT_BASKET_MARGIN_SECONDS = 45
 # The gateway accepts at most this many contracts per quote request (one
 # 21-strike chain, which also caps the IBKR market-data lines one request
 # holds). Larger requests, such as the selector's 41 strikes, are sent in chunks.
