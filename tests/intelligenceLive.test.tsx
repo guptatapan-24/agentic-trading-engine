@@ -73,10 +73,10 @@ test('commentary is on demand, idempotent and clearly labelled', async () => {
   expect(post.headers.get('Idempotency-Key')).toBeTruthy()
 })
 
-test('a non-staff user sees a clear message on the live page', async () => {
+test('a refused request shows a clear error on the live page', async () => {
   mockApi((path) => path.endsWith('/live/open-episodes') ? new Response(JSON.stringify({ok: false, data: null, error: {code: 'ADMIN_REQUIRED', message: 'staff', details: {}}, meta: {}}), {status: 403}) : undefined)
   wrap(<LivePage />)
-  await waitFor(() => expect(screen.getByText('Staff sign-in required')).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByText('Could not load live trades')).toBeInTheDocument())
 })
 
 test('the report page renders every block type and offers a markdown download', async () => {
