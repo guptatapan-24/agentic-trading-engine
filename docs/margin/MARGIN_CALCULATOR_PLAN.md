@@ -310,9 +310,39 @@ through the broker's own session; nobody handles a token). Once deployed, run th
 
 Branch off `zerodha_frontend`.
 
-- [ ] Broker console: margin source badge ("Zerodha exact" / "model estimate" / "unknown") and the SPAN / exposure / expiry-day breakdown under "Margin used".
-- [ ] Options strategy page: a "Money needed" card: margin now, margin on expiry day, recommended money, headroom in the account. Red when headroom is negative.
-- [ ] Verified against the real backend response, not sample data.
+- [x] Broker console: margin source badge ("Zerodha exact" / "model estimate" / "unknown") and the SPAN / exposure / expiry-day breakdown under "Margin used".
+- [x] Options strategy page: a "Money needed" card: margin now, margin on expiry day, recommended money, headroom in the account. Red when headroom is negative.
+- [x] Verified against the real backend response, not sample data (real backend and broker code on the Kite simulator; see the results).
+
+#### Phase M5 results (branch `rachit-20261228-margin-m5-paper-pages`, from `zerodha_frontend`)
+
+- **Where:** `src/components/MarginSource.tsx` (badge and breakdown), `src/features/strategies/MoneyNeeded.tsx` (card),
+  `BrokerConsolePage.tsx`, `StrategyDetailPage.tsx`, the types and one query (`strategyCapital`).
+- **Broker console, "Margin used":** a source badge and the SPAN / Exposure / Expiry day lines. "Zerodha exact"
+  (`kite`), "Model estimate" (`model`), "Rough estimate" (`fallback`, the 15 % rule; it has no parts, so none are
+  shown), "Unknown" (a broker that does not say, such as one without M4). "Intraday equity" and "Open orders" appear
+  only when they hold margin, so the lines add up to the total. No badge when no margin is used.
+- **Strategy page, Overview tab, "Money needed":** margin now, margin on expiry day, recommended money (with the next
+  entry's cash) and headroom, with the source badge. Negative headroom is red, with a line saying how much is missing.
+  Only for option strategies on a Zerodha paper session (the broker margins paper only). Headroom is for this strategy
+  alone and the card says so; the account roll-up (`money-needed/`) is not shown on any page.
+- **Load:** each read is a broker command, so the card refreshes once a minute, only on the Overview tab.
+- **Tests:** `tests/moneyNeeded.test.tsx`, 11 cases, committed first (failing), with figures captured from the check below.
+- **Check on real code:** the M4 backend (`zerodha_backend` 07ac098, throwaway SQLite) and the FinFlock Broker on the
+  Kite simulator, 28 Dec 2026 during market hours. A one-lot NIFTY 5 Jan condor was bought through the broker API; the
+  strategy's ownership of the legs was written straight into the test database. The two pages were mounted on their own
+  (temporary harness, removed). Seen on screen and equal to the API, apart from price-driven figures that moved with the
+  ticks: margin ₹85,339.83 = SPAN ₹19,472.21 + exposure ₹65,867.62; expiry day ₹1,51,207; a five-lot strategy
+  ₹5,56,600 short, in red; a strategy with no structure yet. With the basket call made to fail, both pages switched to
+  "Model estimate". "Rough estimate" and "Unknown" are covered by tests only.
+- **Not checked:** the deployed app and real Kite answers. The simulator answers in Kite's place from the model, so
+  "Zerodha exact" there is Zerodha's shape, not Zerodha's number. This waits for the M4 deploy, like the open M4 box.
+- **Suites (worktree `trading-engine-zf`, vitest):** 284 passed, 26 failed (310); before 273 passed, 26 failed (299).
+  Same failing set, the tests that need the missing `@assistant-ui/react`. `tsc -b` shows only the 4 known
+  `AssistantPanel.tsx` lines. A production build cannot run here for the same reason.
+- **Found, not fixed (outside this phase):** the console reads field names the broker does not send, so average cost and
+  market price show "—" on real data. By field name the same applies to the ledger's time, balance and note, and to
+  the exchange and stamp duty lines of a charge.
 
 ### Phase M6 (later): exact SPAN for backtests
 
