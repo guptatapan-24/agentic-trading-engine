@@ -59,3 +59,35 @@ def test_env_example_lists_every_2026_nse_holiday():
     days = nse_holidays.parse(line.split("=", 1)[1])
     assert XMAS in days and date(2026, 1, 26) in days and date(2026, 11, 24) in days
     assert len([d for d in days if d.year == 2026]) == 16
+
+
+# NSE's holiday feed (nseindia.in /api/holiday-master?type=trading&year=2027, read 28 Dec 2026): CM and FO lists agree.
+NSE_2027 = {date(2027, 1, 26), date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 26), date(2027, 4, 14),
+            date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17), date(2027, 6, 16), date(2027, 10, 29)}
+
+
+def _env_example_days():
+    from pathlib import Path
+    line = next(l for l in (Path(__file__).parent.parent / ".env.example").read_text().splitlines()
+                if l.startswith("NSE_TRADING_HOLIDAYS="))
+    return nse_holidays.parse(line.split("=", 1)[1])
+
+
+def test_env_example_lists_every_2027_nse_holiday():
+    days = _env_example_days()
+    assert {d for d in days if d.year == 2027} == NSE_2027
+    assert nse_holidays.warnings(date(2026, 12, 28), holidays=days) == []
+
+
+def test_simulator_stack_has_the_same_holidays_as_env_example():
+    import re
+    from pathlib import Path
+    text = (Path(__file__).parent.parent / "docker-compose.sim.yml").read_text()
+    assert nse_holidays.parse(re.search(r'NSE_TRADING_HOLIDAYS: "([^"]+)"', text).group(1)) == _env_example_days()
+
+
+def test_republic_day_2027_expiry_moves_to_monday(settings):
+    """26 Jan 2027 is a holiday and a Tuesday, the usual NIFTY expiry day."""
+    settings.NSE_TRADING_HOLIDAYS = sorted(d.isoformat() for d in _env_example_days())
+    from apps.strategies.option_analytics.gate_runtime import nse_calendar
+    assert nse_calendar().weekly_expiry(date(2027, 1, 26)) == date(2027, 1, 25)
