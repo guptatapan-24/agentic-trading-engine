@@ -123,3 +123,13 @@ def test_kite_answer_still_wins_over_the_model(make_executor, market, clock):
     market.set_quote(NIFTY_INDEX, 26000, close=25900)
     sell_one_lot(ex, market, clock)
     assert account().margin_source == "kite" and account().position_margin == D("75000")
+
+
+def test_what_if_without_kite_says_the_margin_is_a_model_estimate(make_executor, market, clock):
+    ex = make_executor()
+    market.set_quote(NIFTY_INDEX, 26000, close=25900)
+    market.underlying_prices[NIFTY_INDEX.conid] = 26000
+    market.set_quote(NIFTY_CE, 100)
+    result = ex.what_if([(NIFTY_CE, row_for(NIFTY_CE), "SELL", 75, D("100"))])
+    assert result["margin_source"] == "model"
+    assert "model estimate" in result["warning"]
