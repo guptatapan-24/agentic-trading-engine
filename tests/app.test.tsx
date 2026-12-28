@@ -367,7 +367,8 @@ test('creates and durably activates from the strategy wizard', async () => {
   render(<App />)
   await screen.findByRole('heading', {name: 'Create a strategy'})
   await user.type(screen.getByLabelText('Ticker'), 'nvda')
-  await user.click(await screen.findByRole('button', {name: 'Select NVDA NASDAQ USD'}))
+  // The search waits 400 ms after typing, so allow more than the default second when the whole suite is running.
+  await user.click(await screen.findByRole('button', {name: 'Select NVDA NASDAQ USD'}, {timeout: 3000}))
   await user.click(screen.getByRole('button', {name: 'Qualify selected contract'}))
   await screen.findByText('QUALIFIED')
   await user.click(screen.getByRole('button', {name: 'Continue'})
