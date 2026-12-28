@@ -18,6 +18,9 @@ Two steps, because the backend and the broker are separate Django projects:
    Places each fill as a limit order at its price with Kite down, fills it, settles expiries at the index close,
    and values the account at every session close. A rejected entry leg drops the rest of that trade's entry and
    its exits; an exit only closes what is actually held.
+   It also logs, for every order, the starting capital it needs to pass the funds check (capital - available funds
+   + the order's requirement). With no rejection the path does not depend on the capital, so the largest of these is
+   the least capital the whole run needs: `capital_needed` (run with a capital large enough to reject nothing).
 
 Reads only. Places nothing anywhere real.
 """
@@ -213,6 +216,22 @@ def replay_orders(args):
     def account():
         return PaperAccount.objects.get(account_id="FFP-REPLAY")
 
+    capital = D(args.capital)
+    needs, close_margins, current = [], [], {}
+    place_order = ex.place
+
+    def place(req):
+        """Log the capital this order needs, computed as the funds check does, then place it."""
+        acct = account()
+        requirement, adds_risk = ex._requirement(acct, req, ex._validate(req, clock["now"]))
+        available = ex.available_funds(acct) + (D(0) if adds_risk else ex.mtm_loss(acct))
+        fill = current["fill"]
+        needs.append({"at": clock["now"].astimezone(IST).isoformat(), "entry": fill["entry"], "side": req.side,
+                      "symbol": req.instrument.tradingsymbol, "quantity": f"{req.quantity:f}",
+                      "requirement": f"{requirement:.2f}", "capital_needed": f"{capital - available + requirement:.2f}"})
+        return place_order(req)
+    ex.place = place
+
     def held(inst):
         position = PaperPosition.objects.filter(conid=inst.conid).first()
         return position.quantity if position else D(0)
@@ -238,9 +257,11 @@ def replay_orders(args):
             acct = account()
             nlv, _ = ex.valuation(acct)
             nlv_curve.append((payload, nlv))
+            close_margins.append(acct.position_margin)
             sources[acct.margin_source or "none"] += 1
             continue
         fill = payload
+        current["fill"] = fill
         if sequence in dropped:
             counter["skipped_after_rejection"] += 1
             continue
@@ -299,7 +320,13 @@ def replay_orders(args):
                                    "side": o.side, "quantity": f"{o.quantity:f}", "limit": f"{o.limit_price:f}",
                                    "message": o.error_message}
                                   for o in PaperOrder.objects.filter(status=INACTIVE).order_by("id")[:20]]}
-    Path(args.out).write_text(json.dumps(result, indent=1))
+    by_need = sorted(needs, key=lambda row: D(row["capital_needed"]), reverse=True)
+    entries = [D(row["capital_needed"]) for row in needs if row["entry"]]
+    result.update({"capital_needed": by_need[0]["capital_needed"] if needs else None,
+                   "capital_needed_top_orders": by_need[:5],
+                   "capital_needed_largest_entry": f"{max(entries):.2f}" if entries else None,
+                   "most_margin_at_a_close": f"{max(close_margins):.2f}" if close_margins else None})
+    Path(args.out).write_text(json.dumps({**result, "orders": needs}, indent=1))
     print(json.dumps(result, indent=1))
 
 
