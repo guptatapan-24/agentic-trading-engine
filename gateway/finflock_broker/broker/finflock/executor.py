@@ -52,6 +52,10 @@ class MarketAccess(ABC):
         """Official close of a derivative's underlying on `day`, or None while it is not available."""
         return None
 
+    def underlying_daily_closes(self, contract, last_day, count):
+        """Daily closes of a derivative's underlying up to `last_day`, oldest first, or None when unknown."""
+        return None
+
     @abstractmethod
     def ensure_streaming(self, instruments):
         """Stream full-depth ticks for these instruments."""

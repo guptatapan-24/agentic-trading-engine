@@ -40,7 +40,8 @@ The plan and the contract are in `Backend/zerodha.md`; this file documents how t
 | `FINFLOCK_MIS_LEVERAGE` | `5` | equity MIS margin = value / leverage |
 | `FINFLOCK_OPTION_PROTECTION_PCT` | `5` | band that turns an option MARKET order into a LIMIT (IOC) |
 | `FINFLOCK_FNO_STOP_BUFFER_PCT` | `5` | F&O `STP` becomes SL with limit = trigger +/- this buffer |
-| `FINFLOCK_FALLBACK_SHORT_MARGIN_PCT` | `15` | margin when Kite basket margins are unreachable (shorts and futures; long options pay premium only) |
+| `FINFLOCK_FALLBACK_SHORT_MARGIN_PCT` | `15` | last-resort margin when Kite basket margins are unreachable and the margin model cannot price a leg (shorts and futures; long options pay premium only) |
+| `FINFLOCK_MARGIN_<FIELD>` | (model defaults) | overrides a `MarginConfig` field of the margin model, e.g. `FINFLOCK_MARGIN_EXPOSURE_NOTIONAL=prev_close\|spot\|fixed` |
 | `FINFLOCK_FREEZE_QUANTITIES_JSON` | built-in | `{"NIFTY":1800,...}` freeze quantities per F&O name (units); merged over the defaults |
 | `FINFLOCK_CHARGES_JSON` | built-in | overrides of `broker/finflock/charges_default.json` (deep merge, percent units) |
 | `FINFLOCK_RISK_FREE_RATE` | `0.065` | continuously compounded rate for Black-76 |
@@ -76,9 +77,11 @@ FinFlock-only (Bearer auth):
 | Endpoint | Body | Answer |
 |---|---|---|
 | `POST session/kite-token/` | `{api_key, access_token, user_id, expires_at}` (`expires_at` ISO with zone; default next 06:00 IST) | `{connected, user_id, expires_at, token_version}`; `409 KITE_USER_MISMATCH` if the account belongs to another Kite user |
-| `GET finflock/account/` | | `{account_id, mode, currency, initial_capital, cash, available_funds, margin_used, realised_pnl, unrealised_pnl, charges_today, charges_total, net_liquidation, margin_source, positions, recent_fills, ledger}` |
+| `GET finflock/account/` | | `{account_id, mode, currency, initial_capital, cash, available_funds, margin_used, realised_pnl, unrealised_pnl, charges_today, charges_total, net_liquidation, margin_source, margin_breakdown, positions, recent_fills, ledger}`; `margin_breakdown` = `{source, span, exposure, additional, mis, total, at}` at the last margin refresh (`{}` before it; parts are `null` for the 15 % fallback) |
 | `POST finflock/reset/` | `{initial_capital}` | account view; `409 FFP_ORDERS_OPEN` / `FFP_POSITIONS_OPEN` |
 | `POST finflock/capital/` | `{amount}` (+ adds, - withdraws) | account view; `409 CAPITAL_REFUSED` when a withdrawal exceeds available funds |
+| `POST margins/basket/` (queued, `Idempotency-Key`) | `{legs: [{conid, side, quantity?, price?}], plan?}` or `{baskets: [{key, legs, plan?}]}` | read-only, places nothing; the legs on their own (`consider_positions=false`): `{source: kite\|model\|unknown, span, exposure, additional, total, kite, model, legs, ...}`; with `plan`, also `plan` = `{margin_now, margin_expiry_day, expiry_day_addon, stress_peak, entry_cash_hedge_first, recommended_deposit, anchor, ...}` (stress anchored to Kite's figure). With `baskets`, `{baskets: {key: report}}`. PAPER only |
+| `GET margins/drift/?weeks=8` | | weekly summary of the margin model against Kite: per IST week samples, mean / median / min / max gap in % of Kite, `below_minus_1pct`, the exposure base Kite used vs the previous close and the spot; `alert` when the latest week has the model more than 1 % below Kite |
 
 `reset/` and `capital/` accept an optional `Idempotency-Key`: a repeated key returns the stored answer (a different
 body with the same key is `409 IDEMPOTENCY_CONFLICT`). Without a key they act every time. The account endpoints
@@ -163,9 +166,13 @@ quote outside no-arbitrage bounds has `iv: null` rather than a wrong number. `de
   and fully on cancel.
 * **Margin**: CNC none (cash paid); MIS value / 5; F&O = SPAN + exposure + additional from Kite basket margins for
   the positions plus working F&O orders (spread benefit counted; long-option premium is cash, not margin). Order
-  increment = basket(book + order) - basket(book). Fallback without Kite: 15 % of underlying notional for short
-  options, 15 % of notional for futures, 0 for long options. Position margin is recomputed after fills and every
-  60 s. There is no automatic liquidation when funds go negative from mark-to-market losses.
+  increment = basket(book + order) - basket(book). Without Kite: the margin model (`model_margin.py`, scenario SPAN
+  + NSE exposure, margin plan D4) on the latest quotes (or the position's stored mark), the underlying's previous
+  close and an EWMA sigma of its daily closes. Only when the model cannot price a leg: 15 % of underlying notional for
+  short options, 15 % of notional for futures, 0 for long options (`margin_source` `kite`, `model` or `fallback`).
+  Every Kite answer is stored next to the model's figure (`MarginDriftSample`, 90 days; `margins/drift/`), and a
+  warning is logged when the model reads more than 1 % below Kite. The Kite simulator answers basket margins from the
+  model. Position margin is recomputed after fills and every 60 s. There is no automatic liquidation when funds go negative from mark-to-market losses.
 * **Cash**: CNC and options move cash by the traded value/premium; futures and MIS book realised P&L into cash on
   close; charges are always debited. NetLiquidation = cash + value of CNC/options + unrealised P&L of futures/MIS.
   Every change is a ledger row (DEPOSIT, WITHDRAWAL, RESET, PREMIUM, VALUE, REALISED, CHARGES).

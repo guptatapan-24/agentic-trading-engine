@@ -6,7 +6,7 @@ import pytest
 from broker.finflock.executor import CANCELLED, FILLED, INACTIVE, PRE_SUBMITTED, SUBMITTED
 from gateway_service.models import LedgerEntry, PaperAccount, PaperFill, PaperOrder, PaperPosition
 
-from .conftest import EXPIRY, INFY, NIFTY_CE, NIFTY_CE_HEDGE, NIFTY_FUT, NIFTY_INDEX, NIFTY_PE, order
+from .conftest import EXPIRY, INFY, NIFTY_CE, NIFTY_CE_HEDGE, NIFTY_FUT, NIFTY_INDEX, NIFTY_PE, order, row_for
 
 pytestmark = pytest.mark.django_db
 
@@ -200,13 +200,15 @@ def test_margin_blocked_at_entry_released_on_cancel_and_held_by_position(make_ex
     assert kinds == ["DEPOSIT", "PREMIUM", "CHARGES"]
 
 
-def test_short_option_fallback_margin_without_kite(make_executor, market, clock):
+def test_short_option_margin_without_kite_comes_from_the_margin_model(make_executor, market, clock):
+    from broker.finflock.model_margin import ModelMargin
     ex = make_executor()
     market.underlying_prices[NIFTY_INDEX.conid] = 26000
     market.set_quote(NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
     row = ex.place(order(NIFTY_CE, "SELL", 75, "LMT", limit=130))
-    # Kite unreachable: 15 % of underlying notional for the short.
-    expected = D("0.15") * 26000 * 75 + ex.charges.compute("OPT", "SELL", D("130"), 75)["total"]
+    # Kite unreachable: the margin model (margin plan D4), not 15 % of notional.
+    model = ModelMargin(market, ex.charges, clock=clock).basket([(row_for(NIFTY_CE), NIFTY_CE, D(-75), None)])
+    expected = model["total"] + ex.charges.compute("OPT", "SELL", D("130"), 75)["total"]
     assert PaperOrder.objects.get(internal_id=row["internal_id"]).blocked_amount == expected
 
 

@@ -441,6 +441,32 @@ class FinFlockBrokerAdapter(BrokerAdapter):
                          Decimal(str(payload.get("quantity") or inst.lot_size)), price))
         return self.executor.what_if(legs)
 
+    def basket_margin(self, payload):
+        """Read-only margin of the given legs on their own (`margins/basket/`). Places nothing.
+        With "baskets", each basket is margined on its own; one that cannot be read reports its error."""
+        self._require()
+        if not hasattr(self.executor, "basket_report"):
+            raise ValueError("Basket margins are only available in PAPER mode")
+        if "baskets" not in payload:
+            return self._basket_report(payload)
+        result = {}
+        for item in payload["baskets"]:
+            try:
+                result[item["key"]] = self._basket_report(item)
+            except Exception as exc:  # noqa: BLE001 -- one basket never spoils the others
+                result[item["key"]] = {"source": "unknown", "error": f"{type(exc).__name__}: {exc}"[:300],
+                                       "span": None, "exposure": None, "additional": None, "total": None}
+        return {"baskets": result}
+
+    def _basket_report(self, payload):
+        legs = []
+        for leg in payload["legs"]:
+            inst = self._instrument({"conid": leg["conid"]})
+            quantity = Decimal(str(leg["quantity"])) if leg.get("quantity") not in (None, "") else Decimal(inst.lot_size)
+            price = Decimal(str(leg["price"])) if leg.get("price") not in (None, "") else None
+            legs.append((inst, self.master.row(inst), str(leg["side"]).upper(), quantity, price))
+        return self.executor.basket_report(legs, plan=bool(payload.get("plan")))
+
     def refresh_state(self):
         if self.executor is None:
             return {"accounts": [], "account_summary": [], "positions": [], "open_orders": [],

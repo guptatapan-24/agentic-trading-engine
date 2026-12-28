@@ -118,6 +118,8 @@ class PaperAccount(models.Model):
     #: Risk margin held by open positions (F&O SPAN + exposure, MIS value / leverage).
     position_margin = models.DecimalField(default=0, **MONEY)
     margin_source = models.CharField(max_length=16, default="")
+    #: Parts of position_margin at the last refresh: source, span, exposure, additional, mis, total, at.
+    margin_breakdown = models.JSONField(default=dict, blank=True)
     trading_day = models.DateField(null=True, blank=True)
     day_start_net_liquidation = models.DecimalField(default=0, **MONEY)
     day_realised_pnl = models.DecimalField(default=0, **MONEY)
@@ -210,3 +212,27 @@ class LedgerEntry(models.Model):
     reference = models.CharField(max_length=96, blank=True)
     description = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(db_index=True)
+
+
+class MarginDriftSample(models.Model):
+    """One Kite basket-margin answer next to the margin model's figure for the same basket (margin plan M4).
+
+    gap = model - Kite (SPAN + exposure + additional); gap_pct is that as % of Kite, null when Kite's figure is 0.
+    exposure_bases: per short option order, exposure / (rate x quantity), the price Kite used as the exposure base
+    (settles margin plan D1: previous close or spot). Kept 90 days."""
+    created_at = models.DateTimeField(db_index=True)
+    context = models.CharField(max_length=16)  # margin (paper funds check / position margin) or basket (endpoint)
+    legs = models.JSONField(default=list)
+    market = models.JSONField(default=list)
+    kite_span = models.DecimalField(null=True, **MONEY)
+    kite_exposure = models.DecimalField(null=True, **MONEY)
+    kite_additional = models.DecimalField(null=True, **MONEY)
+    kite_total = models.DecimalField(**MONEY)
+    model_span = models.DecimalField(null=True, **MONEY)
+    model_exposure = models.DecimalField(null=True, **MONEY)
+    model_additional = models.DecimalField(null=True, **MONEY)
+    model_total = models.DecimalField(**MONEY)
+    gap = models.DecimalField(**MONEY)
+    gap_pct = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    exposure_bases = models.JSONField(default=list)
+    kite_orders = models.JSONField(default=list)
