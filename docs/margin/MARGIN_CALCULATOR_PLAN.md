@@ -201,12 +201,12 @@ Branch `rachit-20261228-margin-m4-paper`.
   - keep the answers as test fixtures; they also confirm the response shape the live code reads (`final.span`, `final.exposure`, `final.additional`).
 - [x] Tests first for each item; full suites and the `apply_execution` benchmark (order path) green in Docker.
 
-#### Phase M4 results (branch `rachit-20261228-margin-m4-paper`), not merged
+#### Phase M4 results (branch `rachit-20261228-margin-m4-paper`), merged with one box open
 
-**Not merged:** the Kite checks box is open, and a phase with an open box is not merged. Everything else is done and
-tested. The Kite checks need this branch's `margins/basket/` on the deployed broker (it talks to Kite through the
-broker's own session; nobody handles a token). Once deployed, run the four M0 baskets through it and read
-`margins/drift/` after a few trading days (commands below), then tick the box, settle D1, and merge.
+**Merged into `zerodha_backend` on 28 Dec 2026 at the user's request, with the Kite checks box still open.**
+Everything else is done and tested. The Kite checks need `margins/basket/` on the deployed broker (it talks to Kite
+through the broker's own session; nobody handles a token). Once deployed, run the four M0 baskets through it and read
+`margins/drift/` after a few trading days (commands below), then tick the box and settle D1. M4 is not done until then.
 
 - **Breakdown** (`paper.py`, migration `0002`): `_risk_margin_parts()` keeps `span`, `exposure`, `additional` and
   the source; `refresh_position_margin()` stores `PaperAccount.margin_breakdown` = `{source, span, exposure,
