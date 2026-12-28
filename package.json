@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "vite",
     "build": "tsc -b && vite build",
     "test:production-build": "npm run build && node scripts/verify-production-build.mjs",
     "test": "vitest run && node scripts/verify-deployment-config.mjs",
@@ -23,7 +23,7 @@
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-plotly.js": "4.1.0",
-    "react-router-dom": "7.18.1",
+    "react-router-dom": "7.18.8",
     "zustand": "5.0.3"
   },
   "devDependencies": {
@@ -36,7 +36,7 @@
     "@vitejs/plugin-react": "6.0.3",
     "jsdom": "27.2.0",
     "typescript": "5.9.3",
-    "vite": "8.1.4",
+    "vite": "8.1.7",
     "vitest": "4.1.10"
   }
 }
