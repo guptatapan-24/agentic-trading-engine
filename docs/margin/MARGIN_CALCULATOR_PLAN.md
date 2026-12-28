@@ -325,7 +325,7 @@ Branch off `zerodha_frontend`.
 - **Strategy page, Overview tab, "Money needed":** margin now, margin on expiry day, recommended money (with the next
   entry's cash) and headroom, with the source badge. Negative headroom is red, with a line saying how much is missing.
   Only for option strategies on a Zerodha paper session (the broker margins paper only). Headroom is for this strategy
-  alone and the card says so; the account roll-up (`money-needed/`) is not shown on any page.
+  alone and the card says so; the account total was added afterwards (below).
 - **Load:** each read is a broker command, so the card refreshes once a minute, only on the Overview tab.
 - **Tests:** `tests/moneyNeeded.test.tsx`, 11 cases, committed first (failing), with figures captured from the check below.
 - **Check on real code:** the M4 backend (`zerodha_backend` 07ac098, throwaway SQLite) and the FinFlock Broker on the
@@ -340,9 +340,25 @@ Branch off `zerodha_frontend`.
 - **Suites (worktree `trading-engine-zf`, vitest):** 284 passed, 26 failed (310); before 273 passed, 26 failed (299).
   Same failing set, the tests that need the missing `@assistant-ui/react`. `tsc -b` shows only the 4 known
   `AssistantPanel.tsx` lines. A production build cannot run here for the same reason.
-- **Found, not fixed (outside this phase):** the console reads field names the broker does not send, so average cost and
-  market price show "—" on real data. By field name the same applies to the ledger's time, balance and note, and to
+- **Found, fixed separately** (`rachit-20261228-broker-console-fields`): the console read field names the broker does
+  not send, so average cost and market price showed "—" on real data. By field name the same applied to the ledger's time, balance and note, and to
   the exchange and stamp duty lines of a charge.
+
+#### M5 follow-up: before the first structure, and the account total (branch `rachit-20261228-money-needed-totals`)
+
+- **Before the strategy picks a structure**, the "Money needed" card shows the latest finished backtest's recommended
+  money, peak need and the headroom, marked "Backtest estimate", with its dates, lots and trade count, and a line when
+  the strategy's version has changed since. It is also shown for a flat strategy when the broker cannot be asked (no
+  headroom then). With no usable backtest it links to the Backtest tab.
+- **Broker console, "Money needed for all strategies"** (`AccountMoneyNeeded.tsx`): totals, headroom and one row per
+  option strategy from `money-needed/`. Connected paper sessions only, refreshed once a minute. Disabled strategies
+  are counted; strategies without a figure are not, and the panel says how many. Backtest estimates are not in the total.
+- **A short backtest understates the need:** 2 Nov to 22 Dec 2026 on default parameters made 1 trade and recommends
+  ₹75,939; the 16-month run in M3 (other parameters) recommends ₹1,99,982. The card says so and shows the trade count.
+- **Checked** on the real backend and broker code (Kite simulator) with that real backtest on the market database, after
+  the close so prices were still: every figure on both pages equals the API.
+- **Tests:** 7 more cases in `tests/moneyNeeded.test.tsx`, committed first (5 failed, 2 guards passed). Full suite after
+  merging with the console field fix: 292 passed, the same 26 failed.
 
 ### Phase M6 (later): exact SPAN for backtests
 
