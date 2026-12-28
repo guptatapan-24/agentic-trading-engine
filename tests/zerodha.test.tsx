@@ -35,9 +35,11 @@ const zerodhaPaper: BrokerGatewaySession = {
   ...base, id: '44444444-4444-4444-4444-444444444444', display_name: 'Zerodha paper', mode: 'paper', status: 'WAITING_FOR_LOGIN',
   connected: false, broker: 'ZERODHA', initial_capital: '1000000.00', zerodha_user_id: null, zerodha_token_expires_at: null, needs_zerodha_login: true,
 }
+// The page compares this with the real clock, so a fixed date would expire.
+const tokenExpiry = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString()
 const zerodhaLive: BrokerGatewaySession = {
   ...base, id: '55555555-5555-5555-5555-555555555555', display_name: 'Zerodha live', mode: 'live', status: 'CONNECTED',
-  broker: 'ZERODHA', initial_capital: null, zerodha_user_id: 'AB1234', zerodha_token_expires_at: '2026-12-02T00:30:00Z', needs_zerodha_login: false,
+  broker: 'ZERODHA', initial_capital: null, zerodha_user_id: 'AB1234', zerodha_token_expires_at: tokenExpiry, needs_zerodha_login: false,
 }
 const ibkrPaper: BrokerGatewaySession = {...base, id: '66666666-6666-6666-6666-666666666666', display_name: 'IBKR paper', mode: 'paper', status: 'WAITING_FOR_LOGIN', broker: 'IBKR'}
 
@@ -45,8 +47,8 @@ const ibkrPaper: BrokerGatewaySession = {...base, id: '66666666-6666-6666-6666-6
 const finflockAccount = {
   account_id: 'FFP-AB1234', mode: 'paper', currency: 'INR', initial_capital: '1000000.00', cash: '987654.32', available_funds: '950000.00',
   margin_used: '37654.32', realised_pnl: '1234.50', unrealised_pnl: '-250.00', charges_today: '61.47', charges_total: '120.94', net_liquidation: '1001234.50',
-  positions: [{symbol: 'NIFTY', local_symbol: 'NIFTY26DEC24000CE', exchange: 'NFO', quantity: '75', average_price: '120.50', last_price: '118.00', unrealised_pnl: '-187.50', realised_pnl: '0', product: 'NRML'}],
-  recent_fills: [{execution_id: 'FF-1', symbol: 'NIFTY26DEC24000CE', side: 'BOT', quantity: '75', price: '120.50', executed_at: now, commission: '61.47',
+  positions: [{symbol: 'NIFTY50', local_symbol: 'NIFTY26DEC24000CE', exchange: 'NFO', quantity: '75', average_price: '120.50', last_price: '118.00', unrealised_pnl: '-187.50', realised_pnl: '0', product: 'NRML'}],
+  recent_fills: [{execution_id: 'FF-1', symbol: 'NIFTY50', local_symbol: 'NIFTY26DEC24000CE', side: 'BOT', quantity: '75', price: '120.50', executed_at: now, commission: '61.47',
     charges: {brokerage: '20.00', stt: '0.00', exchange: '31.80', sebi: '0.01', stamp: '0.27', gst: '9.39'}}],
   ledger: [{created_at: now, kind: 'CHARGES', amount: '-61.47', balance_after: '987654.32', reference: 'FF-1', description: 'Zerodha charges'}],
 }
@@ -248,6 +250,7 @@ describe('Zerodha pages', () => {
     expect.soft(positions.queryByText('₹120.50')).toBeInTheDocument()
     expect.soft(positions.queryByText('₹118.00')).toBeInTheDocument()
     const fills = panel('Recent fills')
+    expect.soft(fills.queryByText('NIFTY26DEC24000CE')).toBeInTheDocument()
     expect.soft(fills.getByText('Exchange txn').parentElement).toHaveTextContent('₹31.80')
     expect.soft(fills.getByText('Stamp duty').parentElement).toHaveTextContent('₹0.27')
     const ledger = panel('Cash ledger')
