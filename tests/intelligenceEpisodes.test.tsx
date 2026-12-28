@@ -54,10 +54,10 @@ test('an empty list explains that few trades are not evidence', async () => {
   expect(screen.getByText(/not evidence of anything/)).toBeInTheDocument()
 })
 
-test('a non-staff user gets a clear message instead of a crash', async () => {
+test('a refused request shows a clear error instead of a crash', async () => {
   mockApi([], 403)
   renderPage()
-  await waitFor(() => expect(screen.getByText('Staff sign-in required')).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByText('Could not load episodes')).toBeInTheDocument())
 })
 
 test('an open trade shows its live mark, not just realised P&L of 0', async () => {

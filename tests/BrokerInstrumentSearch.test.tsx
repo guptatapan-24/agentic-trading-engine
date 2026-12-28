@@ -58,8 +58,8 @@ test('requires two characters and debounces IBKR symbol searches', async () => {
   const searchUrls:string[]=[]
   vi.stubGlobal('fetch',vi.fn(async (input:string) => {
     const url=String(input)
-    if (url.includes('/broker-sessions/')) return envelope([session])
-    if (url.includes('/instruments/search/')) {
+    if (url.includes('/broker-sessions')) return envelope([session])
+    if (url.includes('/instruments/search')) {
       searchUrls.push(url)
       return envelope([{
         symbol:'AP',local_symbol:'AP',conid:42,asset_class:'STK',exchange:'SMART',
@@ -89,7 +89,7 @@ test('aborts a stale frontend search when the ticker changes', async () => {
   let firstSignal:AbortSignal|undefined
   vi.stubGlobal('fetch',vi.fn((input:string,init?:RequestInit) => {
     const url=String(input)
-    if (url.includes('/broker-sessions/')) return Promise.resolve(envelope([session]))
+    if (url.includes('/broker-sessions')) return Promise.resolve(envelope([session]))
     if (url.includes('query=AAP')) return Promise.resolve(envelope([{
       symbol:'AAP',local_symbol:'AAP',conid:43,asset_class:'STK',exchange:'SMART',
       primary_exchange:'NYSE',currency:'USD',description:'Advance Auto Parts',instrument_id:null,
@@ -121,15 +121,15 @@ test('routes qualification through the portfolio-assigned Gateway instead of the
   const urls:string[]=[]
   vi.stubGlobal('fetch',vi.fn(async (input:string) => {
     const url=String(input)
-    if (url.includes('/broker-sessions/')) return envelope([assigned])
-    if (url.includes('/instruments/search/')) {
+    if (url.includes('/broker-sessions')) return envelope([assigned])
+    if (url.includes('/instruments/search')) {
       urls.push(url)
       return envelope([{
         symbol:'NVDA',local_symbol:'NVDA',conid:4815747,asset_class:'STK',exchange:'SMART',
         primary_exchange:'NASDAQ',currency:'USD',description:'NVIDIA',instrument_id:5,
       }])
     }
-    if (url.includes('/instruments/resolve/')) return envelope({
+    if (url.includes('/instruments/resolve')) return envelope({
       instrument_id:5,symbol:'NVDA',asset_class:'STK',exchange:'SMART',currency:'USD',
       conid:4815747,primary_exchange:'NASDAQ',qualification_command:{},
     })
@@ -144,7 +144,7 @@ test('routes qualification through the portfolio-assigned Gateway instead of the
   expect(urls[0]).toContain(`session_id=${assigned.id}`)
   expect(urls[0]).toContain('portfolio_id=10')
   expect(urls[0]).not.toContain('different-global-session')
-  const resolveCall=vi.mocked(fetch).mock.calls.find(([input]) => String(input).includes('/instruments/resolve/'))
+  const resolveCall=vi.mocked(fetch).mock.calls.find(([input]) => String(input).includes('/instruments/resolve'))
   expect(JSON.parse(String(resolveCall?.[1]?.body))).toMatchObject({
     portfolio_id:10,
     session_id:assigned.id,
@@ -155,24 +155,24 @@ test('searches and qualifies an exact option contract without country or currenc
   const urls:string[]=[]
   vi.stubGlobal('fetch',vi.fn(async (input:string,init?:RequestInit) => {
     const url=String(input)
-    if (url.includes('/broker-sessions/')) return envelope([session])
-    if (url.includes('/instruments/search/')) {
+    if (url.includes('/broker-sessions')) return envelope([session])
+    if (url.includes('/instruments/search')) {
       urls.push(url)
       return envelope([{
         symbol:'NIFTY',local_symbol:'NIFTY 50',conid:1234,asset_class:'IND',
         exchange:'NSE',primary_exchange:'NSE',currency:'INR',description:'NIFTY 50',instrument_id:null,
       }])
     }
-    if (url.includes('/instruments/options/chain/')) return envelope({
+    if (url.includes('/instruments/options/chain')) return envelope({
       underlying:{symbol:'NIFTY',local_symbol:'NIFTY 50',conid:1234,asset_class:'IND',exchange:'NSE',primary_exchange:'NSE',currency:'INR',description:'NIFTY 50',instrument_id:90},
       chains:[{exchange:'NFO',trading_class:'NIFTY',multiplier:'75',expirations:['2026-08-26'],strikes:['25000']}],
     })
-    if (url.includes('/instruments/options/resolve/')) return envelope({
+    if (url.includes('/instruments/options/resolve')) return envelope({
       instrument_id:91,symbol:'NIFTY26AUG25000CE',conid:7654321,asset_class:'OPT',exchange:'NFO',
       primary_exchange:'NSE',currency:'INR',expiration:'2026-08-26',strike:'25000',right:'C',
       multiplier:'75',trading_class:'NIFTY',underlying_conid:1234,qualification_command:null,
     })
-    if (url.includes('/instruments/resolve/')) {
+    if (url.includes('/instruments/resolve')) {
       const request=JSON.parse(String(init?.body))
       return envelope({...request,instrument_id:90,conid:1234,qualification_command:null})
     }
@@ -187,11 +187,11 @@ test('searches and qualifies an exact option contract without country or currenc
   await user.click(screen.getByRole('button',{name:'Qualify underlying & load chain'}))
   await screen.findByLabelText('Option expiration')
   await user.click(screen.getByRole('button',{name:'Qualify exact option'}))
-  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([value]) => String(value).includes('/instruments/options/resolve/'))).toBe(true))
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([value]) => String(value).includes('/instruments/options/resolve'))).toBe(true))
   expect(urls[0]).toContain('asset_classes=STK%2CIND')
   expect(urls[0]).not.toContain('country=')
   expect(urls[0]).not.toContain('currency=')
-  const resolveCall=vi.mocked(fetch).mock.calls.find(([value]) => String(value).includes('/instruments/options/resolve/'))
+  const resolveCall=vi.mocked(fetch).mock.calls.find(([value]) => String(value).includes('/instruments/options/resolve'))
   expect(JSON.parse(String(resolveCall?.[1]?.body))).toMatchObject({
     underlying_instrument_id:90,expiration:'2026-08-26',strike:'25000',right:'C',multiplier:'75',
   })
