@@ -192,28 +192,34 @@ class PaperExecutor(Executor):
     # ---------------------------------------------------------------- margin
     def _risk_margin(self, exposures):
         """F&O risk margin (SPAN + exposure + additional) for {conid: (contract, instrument, signed qty)}."""
+        parts = self._risk_margin_parts(exposures)
+        return parts["total"], parts["source"]
+
+    def _risk_margin_parts(self, exposures):
+        """{source, total, span, exposure, additional} for the basket. Parts are None when the source has none."""
         legs = [(conid, contract, inst, qty) for conid, (contract, inst, qty) in sorted(exposures.items()) if qty]
         if not legs:
-            return ZERO, "none"
+            return {"source": "none", "total": ZERO, "span": ZERO, "exposure": ZERO, "additional": ZERO}
         key = tuple((conid, str(qty)) for conid, _c, _i, qty in legs)
         cached = self._margin_cache.get(key)
-        if cached and (self.clock() - cached[2]).total_seconds() < 30:
-            return cached[0], cached[1]
+        if cached and (self.clock() - cached[1]).total_seconds() < 30:
+            return dict(cached[0])
         try:
             if any(inst is None for _conid, _c, inst, _q in legs):
                 raise RuntimeError("expired contract in basket")
             data = self.market.basket_margin([(inst, "BUY" if qty > 0 else "SELL", abs(qty), None)
                                               for _conid, _c, inst, qty in legs])
             final = (data or {}).get("final") or {}
-            value = sum((_d(final.get(name)) for name in ("span", "exposure", "additional")), ZERO)
-            source = "kite"
+            parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
+            parts.update(source="kite", total=sum(parts.values(), ZERO))
         except Exception as exc:  # noqa: BLE001 -- documented fallback
             logger.info("finflock basket margin unavailable, using fallback: %s", type(exc).__name__)
-            value, source = self._fallback_margin(legs), "fallback"
-        self._margin_cache[key] = (value, source, self.clock())
+            parts = {"source": "fallback", "total": self._fallback_margin(legs),
+                     "span": None, "exposure": None, "additional": None}
+        self._margin_cache[key] = (parts, self.clock())
         if len(self._margin_cache) > 256:
             self._margin_cache.clear()
-        return value, source
+        return dict(parts)
 
     def _fallback_margin(self, legs):
         pct = self.config.fallback_short_margin_pct / Decimal(100)
@@ -286,9 +292,15 @@ class PaperExecutor(Executor):
         if not (force or self._margin_dirty or due):
             return
         account = self._account(lock=False)
-        fno, source = self._risk_margin(self._fno_exposures(account, include_working=False))
-        value = fno + self._mis_margin(account)
-        PaperAccount.objects.filter(pk=account.pk).update(position_margin=value, margin_source=source)
+        parts = self._risk_margin_parts(self._fno_exposures(account, include_working=False))
+        mis = self._mis_margin(account)
+        value = parts["total"] + mis
+        money = (lambda amount: None if amount is None else f"{amount:.2f}")
+        breakdown = {"source": parts["source"], "span": money(parts["span"]), "exposure": money(parts["exposure"]),
+                     "additional": money(parts["additional"]), "mis": money(mis), "total": money(value),
+                     "at": now.isoformat()}
+        PaperAccount.objects.filter(pk=account.pk).update(position_margin=value, margin_source=parts["source"],
+                                                          margin_breakdown=breakdown)
         self._margin_dirty = False
         self._last_margin_refresh = now
 
@@ -1101,7 +1113,7 @@ class PaperExecutor(Executor):
                 "realised_pnl": f"{account.realised_pnl:.2f}", "unrealised_pnl": f"{values['unrealised']:.2f}",
                 "charges_today": f"{account.day_charges:.2f}", "charges_total": f"{account.charges_total:.2f}",
                 "net_liquidation": f"{values['net_liquidation']:.2f}", "margin_source": account.margin_source,
-                "positions": positions, "recent_fills": fills, "ledger": ledger}
+                "margin_breakdown": dict(account.margin_breakdown or {}), "positions": positions, "recent_fills": fills, "ledger": ledger}
 
     # ----------------------------------------------------------- plumbing
     def drain_events(self):

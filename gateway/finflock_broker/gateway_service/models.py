@@ -118,6 +118,8 @@ class PaperAccount(models.Model):
     #: Risk margin held by open positions (F&O SPAN + exposure, MIS value / leverage).
     position_margin = models.DecimalField(default=0, **MONEY)
     margin_source = models.CharField(max_length=16, default="")
+    #: Parts of position_margin at the last refresh: source, span, exposure, additional, mis, total, at.
+    margin_breakdown = models.JSONField(default=dict, blank=True)
     trading_day = models.DateField(null=True, blank=True)
     day_start_net_liquidation = models.DecimalField(default=0, **MONEY)
     day_realised_pnl = models.DecimalField(default=0, **MONEY)
