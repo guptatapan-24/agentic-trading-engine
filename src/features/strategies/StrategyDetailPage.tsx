@@ -9,6 +9,7 @@ import {ActivityTimeline} from '../../components/ActivityTimeline'
 import {ConfirmActionDialog, DataTable, DeleteStrategyDialog, EmptyState, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatCompact, formatDateTime, formatNumber, formatPercent} from '../../components/ui'
 import {BacktestTab} from '../backtest/BacktestTab'
 import {EditStrategyPanel} from './EditStrategyPanel'
+import {MoneyNeededPanel} from './MoneyNeeded'
 import {StateBadge, WorkflowStage} from './StrategyBadges'
 import {StrategyLedgerPanel} from './StrategyLedger'
 import {RunningPnlStrip, StrategyPnlPanel, StrategyTradeChart} from './StrategyPerformance'
@@ -104,6 +105,7 @@ function OverviewTab({strategy, timeline, timelineLoading, chart, ledger, pnl}: 
     </section>
     <div className="detail-grid">
       <StrategyPnlPanel query={pnl} />
+      <MoneyNeededPanel strategy={strategy} />
       <StrategyTradeChart query={chart} ledger={ledger.data} symbol={strategy.symbol} />
       <StrategyLedgerPanel query={ledger} pageSize={10} title="Recent decisions" />
     </div>
