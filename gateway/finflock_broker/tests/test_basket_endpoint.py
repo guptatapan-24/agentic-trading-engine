@@ -159,3 +159,39 @@ def test_worker_runs_the_basket_command_with_the_adapter(monkeypatch):
     command.refresh_from_db()
     assert command.status == "COMPLETED" and command.result == {"source": "kite"}
     assert seen["payload"]["legs"][0]["conid"] == 5
+
+
+# ------------------------------------------------------------------ several baskets in one command
+def test_several_baskets_in_one_command_each_margined_on_its_own(connected, kite):  # noqa: F811
+    ce, pe = kite_conid("NFO", "NIFTY26DEC26000CE"), kite_conid("NFO", "NIFTY26DEC26000PE")
+    result = connected.basket_margin({"baskets": [
+        {"key": "held:7", "legs": [{"conid": ce, "side": "SELL", "quantity": "65"}], "plan": False},
+        {"key": "entry:7", "legs": [{"conid": pe, "side": "SELL", "quantity": "65"}], "plan": False}]})
+    assert list(result["baskets"]) == ["held:7", "entry:7"]
+    assert result["baskets"]["held:7"]["legs"][0]["tradingsymbol"] == "NIFTY26DEC26000CE"
+    assert result["baskets"]["entry:7"]["legs"][0]["tradingsymbol"] == "NIFTY26DEC26000PE"
+    calls = [c for c in kite.calls if c[1] == "/margins/basket"]
+    assert [[o["tradingsymbol"] for o in c[3]] for c in calls[-2:]] == [["NIFTY26DEC26000CE"], ["NIFTY26DEC26000PE"]]
+
+
+def test_one_bad_basket_does_not_spoil_the_others(connected, kite):  # noqa: F811
+    ce = kite_conid("NFO", "NIFTY26DEC26000CE")
+    result = connected.basket_margin({"baskets": [
+        {"key": "gone", "legs": [{"conid": 999999999, "side": "SELL", "quantity": "65"}], "plan": False},
+        {"key": "ok", "legs": [{"conid": ce, "side": "SELL", "quantity": "65"}], "plan": False}]})
+    assert result["baskets"]["gone"]["source"] == "unknown" and result["baskets"]["gone"]["error"]
+    assert result["baskets"]["ok"]["source"] == "kite"
+
+
+def test_api_accepts_baskets_with_keys():
+    client = Client()
+    body = {"baskets": [{"key": "a", "legs": [{"conid": 5, "side": "BUY"}], "plan": True},
+                        {"key": "b", "legs": [{"conid": 6, "side": "SELL", "quantity": "75"}]}]}
+    response = post(client, "margins/basket/", body, key="bb-1")
+    assert response.status_code == 202, response.content
+    assert GatewayCommand.objects.get(idempotency_key="bb-1").payload == {"baskets": [
+        {"key": "a", "legs": [{"conid": 5, "side": "BUY", "quantity": None, "price": None}], "plan": True},
+        {"key": "b", "legs": [{"conid": 6, "side": "SELL", "quantity": "75", "price": None}], "plan": False}]}
+    assert post(client, "margins/basket/", {"baskets": [{"key": "a", "legs": []}]}, key="bb-2").status_code == 400
+    duplicate = {"baskets": [{"key": "a", "legs": [{"conid": 5, "side": "BUY"}]}] * 2}
+    assert post(client, "margins/basket/", duplicate, key="bb-3").status_code == 400
