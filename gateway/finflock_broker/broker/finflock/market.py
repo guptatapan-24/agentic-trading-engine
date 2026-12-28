@@ -177,6 +177,22 @@ class KiteMarket(MarketAccess):
                 return close
         return None
 
+    def underlying_daily_closes(self, contract, last_day, count):
+        """Daily closes of a derivative's underlying up to and including `last_day`, oldest first, at most `count`."""
+        conid = (contract or {}).get("underlying_conid")
+        inst = self.master.by_conid_or_none(conid) if conid else None
+        if inst is None:
+            return []
+        start = last_day - timedelta(days=count * 7 // 5 + 20)
+        candles = self.client.historical(inst.token, "day", datetime(start.year, start.month, start.day),
+                                         datetime(last_day.year, last_day.month, last_day.day, 23, 59, 59))
+        closes = {}
+        for stamp, _open, _high, _low, close, _volume in candles:
+            local = stamp.astimezone(IST) if stamp.tzinfo else stamp
+            if local.date() <= last_day:
+                closes[local.date()] = close
+        return [closes[day] for day in sorted(closes)][-count:]
+
     def ensure_streaming(self, instruments):
         if self.ticker is not None:
             self.ticker.subscribe([inst.token for inst in instruments if inst is not None])
