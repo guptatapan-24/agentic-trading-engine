@@ -316,3 +316,27 @@ def test_contfut_daily_history_uses_kites_continuous_candles(connected, kite):
     assert len(result["bars"]) > 400
     with pytest.raises(ValueError):
         connected.historical_bars({**payload, "bar_size": "5 mins", "duration": "2 D"})
+
+
+def test_underlying_daily_closes_reads_kites_day_candles_up_to_the_last_day():
+    """Margin plan M4: the margin model's previous close and EWMA sigma come from the underlying's day candles."""
+    from broker.finflock.market import KiteMarket
+
+    class DayKite:
+        calls = []
+
+        def historical(self, token, interval, start, end):
+            self.calls.append((token, interval, start, end))
+            return [(datetime(2026, 12, d, tzinfo=cal.IST), D(100), D(101), D(99), D(25000 + d), 1000)
+                    for d in (17, 18, 21, 22)]
+
+    index = type("Inst", (), {"token": 256265})()
+    master = type("Master", (), {"by_conid_or_none": lambda self, conid: index if conid == 7 else None})()
+    kite = DayKite()
+    market = KiteMarket(kite, master, book=None)
+    closes = market.underlying_daily_closes({"underlying_conid": 7}, date(2026, 12, 21), 2)
+    assert closes == [D(25018), D(25021)]  # the 22nd is after the last day; only the last two are kept
+    token, interval, start, end = kite.calls[-1]
+    assert (token, interval, end) == (256265, "day", datetime(2026, 12, 21, 23, 59, 59))
+    assert start <= datetime(2026, 12, 21) - timedelta(days=2)
+    assert market.underlying_daily_closes({"underlying_conid": 8}, date(2026, 12, 21), 2) == []
