@@ -80,7 +80,7 @@ export function BrokerConsolePage() {
   ]
   const fillColumns = [
     {id: 'time', header: 'Executed', cell: (row: FinflockFill) => formatDateTime(row.executed_at)},
-    {id: 'symbol', header: 'Symbol', cell: (row: FinflockFill) => <div className="primary-cell"><strong className="mono">{row.symbol}</strong><span>{row.side === 'BOT' ? 'BUY' : row.side === 'SLD' ? 'SELL' : row.side}</span></div>},
+    {id: 'symbol', header: 'Symbol', cell: (row: FinflockFill) => <div className="primary-cell"><strong className="mono">{row.local_symbol || row.symbol}</strong><span>{row.side === 'BOT' ? 'BUY' : row.side === 'SLD' ? 'SELL' : row.side}</span></div>},
     {id: 'quantity', header: 'Qty', align: 'right' as const, className: 'mono', cell: (row: FinflockFill) => formatNumber(row.quantity)},
     {id: 'price', header: 'Price', align: 'right' as const, className: 'mono', cell: (row: FinflockFill) => money(row.price)},
     {id: 'charges', header: 'Charges', align: 'right' as const, className: 'mono', cell: (row: FinflockFill) => row.charges

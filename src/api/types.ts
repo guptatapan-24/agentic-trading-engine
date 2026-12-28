@@ -123,6 +123,7 @@ export interface FinflockCharges {
 export interface FinflockFill {
   execution_id: string
   symbol: string
+  local_symbol: string
   side: string
   quantity: DecimalValue
   price: DecimalValue
