@@ -14,7 +14,7 @@ import {
   validateZerodhaSessionDraft,
   zerodhaTokenExpiryLabel,
 } from '../src/brokers'
-import {formatInr, formatMoney} from '../src/components/ui/format'
+import {formatDateTime, formatInr, formatMoney} from '../src/components/ui/format'
 import {ManualOrderTicket} from '../src/features/orders/ManualOrderTicket'
 import {
   initialManualOrderDraft,
@@ -41,13 +41,14 @@ const zerodhaLive: BrokerGatewaySession = {
 }
 const ibkrPaper: BrokerGatewaySession = {...base, id: '66666666-6666-6666-6666-666666666666', display_name: 'IBKR paper', mode: 'paper', status: 'WAITING_FOR_LOGIN', broker: 'IBKR'}
 
+// Field names as served by the FinFlock Broker: account_view() in gateway/finflock_broker/broker/finflock/paper.py.
 const finflockAccount = {
   account_id: 'FFP-AB1234', mode: 'paper', currency: 'INR', initial_capital: '1000000.00', cash: '987654.32', available_funds: '950000.00',
   margin_used: '37654.32', realised_pnl: '1234.50', unrealised_pnl: '-250.00', charges_today: '61.47', charges_total: '120.94', net_liquidation: '1001234.50',
-  positions: [{symbol: 'NIFTY', local_symbol: 'NIFTY26DEC24000CE', exchange: 'NFO', quantity: '75', average_cost: '120.50', market_price: '118.00', unrealised_pnl: '-187.50', realised_pnl: '0', product: 'NRML'}],
+  positions: [{symbol: 'NIFTY', local_symbol: 'NIFTY26DEC24000CE', exchange: 'NFO', quantity: '75', average_price: '120.50', last_price: '118.00', unrealised_pnl: '-187.50', realised_pnl: '0', product: 'NRML'}],
   recent_fills: [{execution_id: 'FF-1', symbol: 'NIFTY26DEC24000CE', side: 'BOT', quantity: '75', price: '120.50', executed_at: now, commission: '61.47',
-    charges: {brokerage: '20.00', stt: '0.00', exchange_txn: '31.80', sebi: '0.01', stamp_duty: '0.27', gst: '9.39'}}],
-  ledger: [{at: now, kind: 'INITIAL_CAPITAL', amount: '1000000.00', balance: '1000000.00', reference: 'reset', note: 'Starting capital'}],
+    charges: {brokerage: '20.00', stt: '0.00', exchange: '31.80', sebi: '0.01', stamp: '0.27', gst: '9.39'}}],
+  ledger: [{created_at: now, kind: 'CHARGES', amount: '-61.47', balance_after: '987654.32', reference: 'FF-1', description: 'Zerodha charges'}],
 }
 
 describe('Zerodha session form validation', () => {
@@ -235,6 +236,24 @@ describe('Zerodha pages', () => {
     await user.click(within(dialog).getByRole('button', {name: 'Reset account'}))
     await waitFor(() => expect(requests.find((item) => item.path.endsWith('finflock/reset'))?.body).toEqual({initial_capital: '1000000.00'}))
     expect(requests.find((item) => item.path.endsWith('finflock/reset'))?.headers.get('Idempotency-Key')).toBeTruthy()
+  })
+
+  test('broker console shows the served position prices, charge lines and ledger entries', async () => {
+    usePreferencesStore.setState({selectedSessionId: zerodhaPaper.id})
+    window.history.replaceState({}, '', '/broker-console')
+    render(<App />)
+    await screen.findByLabelText('FinFlock account metrics')
+    const panel = (title: string) => within(screen.getByRole('heading', {name: title}).closest('section')!)
+    const positions = panel('Positions')
+    expect.soft(positions.queryByText('₹120.50')).toBeInTheDocument()
+    expect.soft(positions.queryByText('₹118.00')).toBeInTheDocument()
+    const fills = panel('Recent fills')
+    expect.soft(fills.getByText('Exchange txn').parentElement).toHaveTextContent('₹31.80')
+    expect.soft(fills.getByText('Stamp duty').parentElement).toHaveTextContent('₹0.27')
+    const ledger = panel('Cash ledger')
+    expect.soft(ledger.queryByText(formatDateTime(now))).toBeInTheDocument()
+    expect.soft(ledger.queryByText('Zerodha charges')).toBeInTheDocument()
+    expect.soft(ledger.queryByText('₹9,87,654.32')).toBeInTheDocument()
   })
 
   test('broker console disables capital actions for a live session', async () => {
