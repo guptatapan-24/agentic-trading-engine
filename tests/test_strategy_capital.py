@@ -227,3 +227,19 @@ def test_money_needed_route_rolls_up_the_paper_account(client, book, monkeypatch
     body = client.get(f"/api/v1/broker-sessions/{session.pk}/finflock/money-needed/").json()
     assert body["ok"], body
     assert body["data"]["totals"]["recommended"] == "110000.00" and body["data"]["headroom"] == "250000.00"
+
+
+def test_gateway_client_asks_the_broker_for_basket_margins_as_a_read_only_command(book, monkeypatch):
+    from apps.broker_gateway.client import GatewayClient
+    seen = {}
+
+    def execute(self, path, payload, key, operation):
+        seen.update(path=path, payload=payload, key=key, operation=operation)
+        return {"baskets": {}}
+    monkeypatch.setattr(GatewayClient, "_execute_retryable_command", execute)
+    monkeypatch.setattr(GatewayClient, "request", lambda self, method, path, **kw: {"method": method, "path": path})
+    client = GatewayClient(book["portfolio"].gateway_session)
+    assert client.basket_margin({"baskets": []}) == {"baskets": {}}
+    assert (seen["path"], seen["operation"]) == ("margins/basket/", "BASKET_MARGIN")
+    assert seen["key"].startswith("basket-margin:")
+    assert client.margin_drift(4) == {"method": "GET", "path": "margins/drift/?weeks=4"}
