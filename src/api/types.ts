@@ -104,8 +104,8 @@ export interface FinflockPosition {
   local_symbol: string
   exchange: string
   quantity: DecimalValue
-  average_cost: DecimalValue
-  market_price: DecimalValue
+  average_price: DecimalValue
+  last_price: DecimalValue
   unrealised_pnl: DecimalValue
   realised_pnl: DecimalValue
   product: string
@@ -114,9 +114,9 @@ export interface FinflockPosition {
 export interface FinflockCharges {
   brokerage: DecimalValue
   stt: DecimalValue
-  exchange_txn: DecimalValue
+  exchange: DecimalValue
   sebi: DecimalValue
-  stamp_duty: DecimalValue
+  stamp: DecimalValue
   gst: DecimalValue
 }
 
@@ -132,12 +132,12 @@ export interface FinflockFill {
 }
 
 export interface FinflockLedgerEntry {
-  at: string
+  created_at: string
   kind: string
   amount: DecimalValue
-  balance: DecimalValue
+  balance_after: DecimalValue
   reference: string
-  note: string
+  description: string
 }
 
 /** Parts of the margin blocked for positions. `span`, `exposure` and `additional` (expiry day) are null when the source has none. */
