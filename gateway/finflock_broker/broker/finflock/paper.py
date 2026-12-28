@@ -11,7 +11,9 @@ Rules (zerodha.md section 6, assumptions in README "Simulation assumptions"):
   price, capped by the displayed opposite quantity of that update.
 * SL-M triggers into a market order and SL into a limit order when LTP crosses.
 * Margin is blocked at entry and released on fill or cancel; F&O margin comes
-  from Kite basket margins (spread benefit) with a 15 % fallback.
+  from Kite basket margins (spread benefit); when Kite fails, from the margin
+  model (`model_margin.py`), and only when the model cannot price a leg, from
+  the old 15 % of notional rule.
 
 All state lives in the database; every mutation runs in one transaction with
 the account row locked, so a restart resumes the same account.
@@ -35,6 +37,7 @@ from .executor import (
     CANCELLED, FILLED, INACTIVE, PRE_SUBMITTED, SUBMITTED, WORKING_STATUSES, Executor, ExecutorError, OrderRequest,
 )
 from .fill_engine import floor_to_lot, on_tick, round_to_tick, slipped, trade_through_quantity, walk_depth
+from .model_margin import ModelMargin
 
 logger = logging.getLogger(__name__)
 ZERO = Decimal(0)
@@ -124,6 +127,7 @@ class PaperExecutor(Executor):
         self._last_margin_refresh = None
         self._last_volume = {}
         self._margin_cache = {}
+        self.model = ModelMargin(market, self.charges, holidays=self.config.holidays, clock=self.clock)
         self.killed = False
         self.ensure_account()
 
@@ -213,13 +217,34 @@ class PaperExecutor(Executor):
             parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
             parts.update(source="kite", total=sum(parts.values(), ZERO))
         except Exception as exc:  # noqa: BLE001 -- documented fallback
-            logger.info("finflock basket margin unavailable, using fallback: %s", type(exc).__name__)
-            parts = {"source": "fallback", "total": self._fallback_margin(legs),
-                     "span": None, "exposure": None, "additional": None}
+            logger.info("finflock basket margin unavailable, using the margin model: %s", type(exc).__name__)
+            parts = self._model_parts(legs)
         self._margin_cache[key] = (parts, self.clock())
         if len(self._margin_cache) > 256:
             self._margin_cache.clear()
         return dict(parts)
+
+    def _model_parts(self, legs):
+        """Margin model when Kite fails (margin plan D4). The old 15 % rule stays only for a basket the model
+        cannot price (no quote and no stored mark for a leg, no underlying price, an expired contract)."""
+        marks = {}
+        for position in PaperPosition.objects.filter(account__account_id=self.account_id,
+                                                     conid__in=[conid for conid, *_rest in legs]).exclude(quantity=0):
+            if position.last_price:
+                marks[position.conid] = position.last_price
+        model_legs = []
+        for conid, contract, inst, qty in legs:
+            quote = self.market.cached_quote(inst.token) if inst is not None else None
+            price = None if quote is not None and quote.last_price else marks.get(conid)
+            model_legs.append((contract, inst, qty, price))
+        try:
+            result = self.model.basket(model_legs)
+            return {"source": "model", "total": result["total"], "span": result["span"],
+                    "exposure": result["exposure"], "additional": result["additional"]}
+        except Exception as exc:  # noqa: BLE001 -- the gate never fails open
+            logger.info("finflock margin model unavailable, using the 15%% rule: %s", exc)
+            return {"source": "fallback", "total": self._fallback_margin(legs),
+                    "span": None, "exposure": None, "additional": None}
 
     def _fallback_margin(self, legs):
         pct = self.config.fallback_short_margin_pct / Decimal(100)
@@ -1033,7 +1058,8 @@ class PaperExecutor(Executor):
         nlv, _ = self.valuation(account)
         return {"init_margin_change": float(change), "maint_margin_change": float(change),
                 "equity_with_loan_after": float(nlv - commission), "commission": float(commission),
-                "warning": "" if source != "fallback" else "Kite basket margin unavailable; fallback estimate",
+                "warning": {"model": "Kite basket margin unavailable; margin model estimate",
+                            "fallback": "Kite basket margin unavailable; fallback estimate"}.get(source, ""),
                 "currency": "INR", "margin_source": source}
 
     # ----------------------------------------------------------- snapshots
