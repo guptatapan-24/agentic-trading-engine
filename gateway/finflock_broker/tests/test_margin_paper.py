@@ -4,9 +4,10 @@ from decimal import Decimal as D
 
 import pytest
 
-from gateway_service.models import PaperAccount
+from broker.finflock.model_margin import ModelMargin
+from gateway_service.models import PaperAccount, PaperPosition
 
-from .conftest import NIFTY_CE, NIFTY_INDEX, order
+from .conftest import NIFTY_CE, NIFTY_CE_HEDGE, NIFTY_INDEX, order, row_for
 
 pytestmark = pytest.mark.django_db
 
@@ -62,3 +63,63 @@ def test_no_fno_position_gives_a_zero_breakdown(make_executor, market, clock):
 def test_breakdown_is_empty_before_the_first_refresh(make_executor):
     ex = make_executor()
     assert ex.account_view()["margin_breakdown"] == {}
+
+
+# ----------------------------------------------- model instead of the 15 % fallback (D4)
+def model_total(ex, market, clock, legs):
+    return ModelMargin(market, ex.charges, clock=clock).basket(legs)
+
+
+def test_without_kite_the_position_margin_comes_from_the_model_with_its_parts(make_executor, market, clock):
+    ex = make_executor()
+    market.set_quote(NIFTY_INDEX, 26000, close=25900)
+    sell_one_lot(ex, market, clock)
+    want = model_total(ex, market, clock, [(row_for(NIFTY_CE), NIFTY_CE, D(-75), None)])
+    acct = account()
+    assert acct.margin_source == "model"
+    assert acct.position_margin == want["total"]
+    breakdown = acct.margin_breakdown
+    assert (breakdown["span"], breakdown["exposure"], breakdown["additional"]) == (
+        f"{want['span']:.2f}", f"{want['exposure']:.2f}", f"{want['additional']:.2f}")
+    assert breakdown["exposure"] == "38850.00"  # 2 % x previous close 25,900 x 75
+
+
+def test_model_prices_a_position_from_its_stored_mark_when_no_quote_is_held(make_executor, market, clock):
+    ex = make_executor()
+    sell_one_lot(ex, market, clock)
+    PaperPosition.objects.filter(conid=NIFTY_CE.conid).update(last_price=D("90"))
+    market.quotes.pop(NIFTY_CE.token)  # a restart: the quote book is empty, Kite is down
+    ex._margin_cache.clear()
+    ex.refresh_position_margin(force=True)
+    want = model_total(ex, market, clock, [(row_for(NIFTY_CE), NIFTY_CE, D(-75), D("90"))])
+    assert account().margin_source == "model" and account().position_margin == want["total"]
+
+
+def test_hedged_spread_without_kite_is_margined_by_the_model_not_the_strike_gap(make_executor, market, clock):
+    ex = make_executor()
+    market.underlying_prices[NIFTY_INDEX.conid] = 26000
+    market.set_quote(NIFTY_CE, 100)
+    market.set_quote(NIFTY_CE_HEDGE, 20)
+    legs = {NIFTY_CE.conid: (row_for(NIFTY_CE), NIFTY_CE, D(-75)),
+            NIFTY_CE_HEDGE.conid: (row_for(NIFTY_CE_HEDGE), NIFTY_CE_HEDGE, D(75))}
+    total, source = ex._risk_margin(legs)
+    want = model_total(ex, market, clock, [(row_for(NIFTY_CE), NIFTY_CE, D(-75), None),
+                                           (row_for(NIFTY_CE_HEDGE), NIFTY_CE_HEDGE, D(75), None)])
+    assert source == "model" and total == want["total"]
+
+
+def test_when_the_model_cannot_price_a_leg_the_old_rule_is_the_last_resort(make_executor, market, clock):
+    ex = make_executor()
+    market.underlying_prices[NIFTY_INDEX.conid] = 26000  # no option quote, no stored mark
+    total, source = ex._risk_margin({NIFTY_CE.conid: (row_for(NIFTY_CE), NIFTY_CE, D(-75))})
+    assert source == "fallback" and total == D("0.15") * 26000 * 75
+    parts = ex._risk_margin_parts({NIFTY_CE.conid: (row_for(NIFTY_CE), NIFTY_CE, D(-75))})
+    assert parts["span"] is None and parts["exposure"] is None
+
+
+def test_kite_answer_still_wins_over_the_model(make_executor, market, clock):
+    market.basket = kite_basket
+    ex = make_executor()
+    market.set_quote(NIFTY_INDEX, 26000, close=25900)
+    sell_one_lot(ex, market, clock)
+    assert account().margin_source == "kite" and account().position_margin == D("75000")
