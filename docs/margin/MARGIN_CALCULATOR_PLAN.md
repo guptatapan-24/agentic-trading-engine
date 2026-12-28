@@ -234,25 +234,37 @@ broker's own session; nobody handles a token). Once deployed, run the four M0 ba
 - **Gate replay** (`docs/margin/m4/paper_gate_replay.py`). Real data: the options backtest replay of
   `RPS_OPTIONS_AUTO_SELECTOR` with a new instance's **default** parameters (instance 26's live parameters need a login
   to the deployed app, which was not available), 5m, NIFTY 3 Sep 2025 – 22 Dec 2026, 322 sessions, 40 trades, 164
-  fills. Each fill was sent through the real `PaperExecutor` with Kite down (the only case D4 changes), on
-  `zerodha_backend` (063a165) and on this branch, same input:
+  fills. Each fill was sent through the real `PaperExecutor` with Kite down (the only case D4 changes), same input,
+  on `zerodha_backend` before (063a165), on this branch as first built, and on this branch after the buy-back fix
+  below was merged in (`zerodha_backend` 9c1a98c):
 
   | Capital | Code | Trades entered | Orders | Rejections | Net P&L | Max drawdown | Margin at closes |
   |---|---|---|---|---|---|---|---|
   | ₹10,00,000 | before | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | fallback 109 |
-  | ₹10,00,000 | after | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | model 109 |
+  | ₹10,00,000 | M4, first build | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | model 109 |
+  | ₹10,00,000 | M4 with the fix | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | model 109 |
   | ₹1,00,000 | before | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | fallback 109 |
-  | ₹1,00,000 | after | 40 / 40 | 164 | 2 × `FFP_INSUFFICIENT_FUNDS` | ₹3,797.94 | ₹9,471.78 | model 112 |
+  | ₹1,00,000 | M4, first build | 40 / 40 | 164 | 2 × `FFP_INSUFFICIENT_FUNDS` | ₹3,797.94 | ₹9,471.78 | model 112 |
+  | ₹1,00,000 | **M4 with the fix** | 40 / 40 | 164 | **none** | ₹3,914.75 | ₹9,354.97 | model 109 |
 
-  Trades do not drop: every entry is accepted in both. The 2 rejections are **both exit orders of one trade** (8 Apr
-  2026 09:21, bear call spread short 23,050 CE / long 23,100 CE, 65 units, deep in the money after a gap). Buying back
-  the short needed ₹57,753 of premium cash with ₹32,840 available; the second rejection is the long's exit, which
-  would have left the short naked. The legs then settled at expiry instead (−₹116.81). Why the model and not the old
-  rule: the model charges NSE exposure (2 % of the previous close) on the short leg even when it is hedged, as Zerodha
-  does; the old rule capped a hedged spread at its strike width (₹3,250). So with Kite answering, the code before this
-  branch would refuse the same exit. **Found, not fixed here (pre-existing, outside M4):** the funds check counts an
-  exit buy-back's unrealised loss twice (once in the MTM block of available funds, again in the premium cash), so a
-  deep losing short can be refused its own exit on a small account.
+  Trades do not drop: every entry is accepted in every run, and with the fix the result is the same as before M4 at
+  both capitals. In the first build the 2 rejections were **both exit orders of one trade** (8 Apr 2026 09:21, bear call
+  spread short 23,050 CE / long 23,100 CE, 65 units, deep in the money after a gap). Buying back the short needed
+  ₹57,753 with ₹32,840 available; the second rejection was the long's exit, which would have left the short naked.
+  The legs then settled at expiry instead (−₹116.81). The model surfaced it because it charges NSE exposure (2 % of the
+  previous close) on the short leg even when it is hedged, as Zerodha does, where the old rule capped a hedged spread
+  at its strike width (₹3,250). The cause was a pre-existing bug in the funds check: buying back a losing short counted
+  its running loss twice, once held back from available funds and again inside the buy-back premium.
+  **Fixed separately** on `rachit-20261228-paper-exit-funds` (tests first, merged into `zerodha_backend` as 9c1a98c, then
+  into this branch): the buy-back now gets that loss back once, for the quantity it closes only; a second exit for a
+  short another working buy already closes gets nothing back. That exit now needs ₹20,310 (was ₹57,753).
+- **Capital these 40 trades need** (same replay at ₹10,00,000, its `capital_needed` output: for every order, the
+  starting capital it needs to pass the funds check, which covers premium, margin, running loss, charges and realised
+  losses so far; one lot per leg, default parameters, model margins): **₹87,470** at the most, on the 8 Apr exit above (it was ₹1,24,913 before the fix). The
+  largest entry needs ₹84,005 (10 Nov 2025, while an earlier leg was still open); a single trade's entry needs
+  ₹46,615 (median, lowest ₹39,751); the most blocked at any session close is ₹80,282. These are minimums for one
+  historical path with no cushion; real Kite margins rise with volatility. The `money-needed` endpoint's recommended
+  deposit (stress margin plus safety buffer, anchored to Kite) is the live figure.
 - **Drift log** (`MarginDriftSample`, migration `0003`, `broker/finflock/margin_drift.py`): every Kite answer the
   paper broker gets (position margin, funds check, `margins/basket/`) is stored with the model's figure for the same
   basket: both breakdowns, gap and gap % of Kite, legs and prices, market inputs, Kite's per-order rows, and for each
@@ -275,9 +287,9 @@ broker's own session; nobody handles a token). Once deployed, run the four M0 ba
 - **Tests** (each committed failing first): gateway `test_margin_paper.py` (9), `test_model_margin_live.py` (11),
   `test_basket_endpoint.py` (12), `test_margin_drift.py` (9), simulator (+3), Kite adapter (+1); backend
   `test_strategy_capital.py` (10).
-- **Suites (Docker, `finflock-backend-test:local`), 28 Dec:** gateway 259 passed, 2 skipped (`zerodha_backend` 214
-  passed, 2 skipped: +45). Full backend 2,785 passed, 8 skipped, 3 failed (`zerodha_backend` 2,775 passed, 8 skipped,
-  the same 3 failed: +10). The 3 fail the same on `zerodha_backend`: the 2 known `tests/test_env_example_platform.py`
+- **Suites (Docker, `finflock-backend-test:local`), 28 Dec, after merging the buy-back fix:** gateway 261 passed,
+  2 skipped (`zerodha_backend` 9c1a98c 216 passed, 2 skipped: +45). Full backend 2,785 passed, 8 skipped, 3 failed
+  (`zerodha_backend` 2,775 passed, 8 skipped, the same 3 failed: +10). The 3 fail the same on `zerodha_backend`: the 2 known `tests/test_env_example_platform.py`
   ones and `tests/scorecard/test_recording_and_runs.py::test_calendar_expected_bars_and_sync` (the scorecard suite runs
   inside the full backend run).
 - **Order-path benchmark** (`pytest tests/test_broker_command_dispatch.py tests/test_broker_sync.py --durations`):
