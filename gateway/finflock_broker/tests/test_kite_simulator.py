@@ -202,3 +202,63 @@ def test_simulator_is_left_out_of_the_broker_image():
     assert "broker/finflock/simulator.py" in ignored
     compose = (base.parent.parent / "docker-compose.sim.yml").read_text()
     assert "broker/finflock/simulator.py:/app/broker/finflock/simulator.py:ro" in compose
+
+
+# ------------------------------------------------------------- basket margins (margin plan M4)
+def basket_order(symbol, side, quantity=65):
+    return {"exchange": "NFO", "tradingsymbol": symbol, "transaction_type": side, "variety": "regular",
+            "product": "NRML", "order_type": "MARKET", "quantity": quantity, "price": 0, "trigger_price": 0}
+
+
+def test_basket_margins_answer_from_the_margin_model_in_kites_shape(sim):
+    from broker.finflock.margin_model import Leg, MarketSnapshot, ZerodhaMarginCalculator, ewma_vol
+
+    kite = client(sim, IN_SESSION)
+    sim.build_universe(date(2026, 12, 22))
+    data = kite.basket_margins([basket_order("NIFTY26DEC26500CE", "BUY"), basket_order("NIFTY26DEC26000CE", "SELL")],
+                               consider_positions=False)
+    nifty = sim.underlyings["NIFTY 50"]
+    spot = sim.spot(nifty, IN_SESSION)[0]
+    prev_close = sim.prev_close(nifty, IN_SESSION)
+    closes = [sim.daily(nifty, day)[3] for day in sim.days if day < date(2026, 12, 22)][-260:]
+    sigma = ewma_vol(closes)
+    price = lambda symbol: sim.snapshot(sim.by_key("NFO:" + symbol), IN_SESSION)[0]
+    legs = [Leg("NIFTY", date(2026, 12, 29), "CE", 26500, 65, price("NIFTY26DEC26500CE"), lot_size=65),
+            Leg("NIFTY", date(2026, 12, 29), "CE", 26000, -65, price("NIFTY26DEC26000CE"), lot_size=65)]
+    mkt = MarketSnapshot(now=IN_SESSION, spot=spot, prev_close=prev_close, sigma_daily=sigma[0], sigma_annual=sigma[1])
+    want = ZerodhaMarginCalculator().margin(legs, mkt)
+    final = data["final"]
+    assert final["span"] == round(want.span, 2) and final["exposure"] == round(want.exposure, 2)
+    assert final["additional"] == round(want.expiry_day_elm, 2)
+    assert final["option_premium"] == round(want.premium_paid - want.premium_received, 2)
+    assert final["total"] == round(final["span"] + final["exposure"] + final["additional"] + final["option_premium"], 2)
+    # initial = each order margined alone (no hedge benefit); one row per order, in order
+    assert data["initial"]["span"] + data["initial"]["exposure"] >= final["span"] + final["exposure"]
+    assert [row["tradingsymbol"] for row in data["orders"]] == ["NIFTY26DEC26500CE", "NIFTY26DEC26000CE"]
+    assert data["orders"][0]["option_premium"] == round(65 * price("NIFTY26DEC26500CE"), 2)
+    assert data["orders"][0]["span"] == 0 and data["orders"][0]["exposure"] == 0
+
+
+def test_basket_margins_refuse_unknown_and_cash_symbols(sim):
+    kite = client(sim, IN_SESSION)
+    sim.build_universe(date(2026, 12, 22))
+    with pytest.raises(KiteError) as unknown:
+        kite.basket_margins([basket_order("NIFTY26DEC99999CE", "SELL")])
+    assert unknown.value.status == 400
+    with pytest.raises(KiteError):
+        kite.basket_margins([{**basket_order("RELIANCE", "BUY", 1), "exchange": "NSE"}])
+
+
+def test_paper_margin_on_the_simulator_is_the_simulated_kite_answer(db, sim, tmp_path, monkeypatch):
+    monkeypatch.setenv("FINFLOCK_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("NSE_TRADING_HOLIDAYS", "2026-12-25")
+    clock = Clock(IN_SESSION)
+    adapter = FinFlockBrokerAdapter(
+        client_factory=lambda key, token: SimKiteClient(key, token, sim=sim, clock=clock),
+        ticker_factory=lambda key, token, callback: QuietTicker(), credential_loader=lambda: Cred(), clock=clock)
+    adapter.connect()
+    call = adapter.master.qualify({"asset_class": "OPT", "symbol": "NIFTY50", "expiration": "20261229",
+                                   "strike": "26000", "right": "C"})
+    exposures = {call.conid: (adapter.master.row(call), call, D(-65))}
+    total, source = adapter.executor._risk_margin(exposures)
+    assert source == "kite" and total > 0
