@@ -1,10 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- each card reads the shape of its own lookup */
 import {AlertTriangle, ArrowUpRight, CheckCircle2, CircleDashed, CircleSlash, Play, XCircle} from 'lucide-react'
-import type {ReactNode} from 'react'
+import {useMutation, useQueryClient} from '@tanstack/react-query'
+import {type ReactNode, useState} from 'react'
 import {Link} from 'react-router-dom'
 import {RangeBar, wholeMoney} from '../insights/parts'
 import {pctValue, signedMoney, toneOf} from '../intelligence/format'
 import {formatIst, formatIstDay} from '../intelligence/time'
+import {decideAction} from '../agents/queries'
 import type {Card} from './api'
 import {useAssistant} from './store'
 
@@ -212,6 +214,48 @@ function Changes({card}: {card: Card}) {
   return <Rows>{lines.map(([label, value]) => <li key={label}><span className="as-muted">{label}</span><span>{value}</span></li>)}</Rows>
 }
 
+const agentName = (value: string) => String(value ?? '').replaceAll('_', ' ')
+
+function Agents({card}: {card: Card}) {
+  const rows = card.data.agents ?? []
+  return <>
+    <Rows>{rows.map((a: any) => <li key={a.agent}>
+      <span className="as-strong">{a.title}</span>
+      <span className={a.brake || a.status === 'ERROR' ? 'negative-text' : a.mode === 'OFF' ? 'as-muted' : ''}>
+        {a.mode}{a.brake ? ' · braked' : ''}{a.waiting_for_approval ? ` · ${a.waiting_for_approval} to approve` : ''}
+        {a.last_run ? ` · ran ${when(a.last_run)}` : ' · not run yet'}</span>
+    </li>)}</Rows>
+    {(card.data.recent_actions ?? []).length > 0 && <Rows>{card.data.recent_actions.slice(0, 5).map((a: any, i: number) => <li key={i}>
+      <span>{agentName(a.agent)}: {agentName(a.tool)} {a.target}</span><span className="as-muted">{a.status}</span>
+    </li>)}</Rows>}
+  </>
+}
+
+/** Pending agent actions. The Assistant only shows them; the buttons send the person's own decision to the agents API. */
+function Approval({item}: {item: any}) {
+  const client = useQueryClient()
+  const [done, setDone] = useState('')
+  const decide = useMutation({
+    mutationFn: (decision: 'approve' | 'reject') => decideAction(item.id, decision, 'from the Assistant'),
+    onSuccess: (row, decision) => { setDone(decision === 'approve' ? `Approved: ${row.status}` : 'Rejected'); client.invalidateQueries({queryKey: ['agents']}) },
+  })
+  return <li className="as-position">
+    <div><span className="as-strong">{agentName(item.agent)}: {agentName(item.tool)}</span><small>{item.target} · {item.risk} risk</small></div>
+    <p className="as-muted">{item.reason}</p>
+    {done ? <span role="status">{done}</span> : <div className="as-right">
+      <button type="button" className="button-secondary" disabled={decide.isPending} onClick={() => decide.mutate('approve')}>Approve</button>{' '}
+      <button type="button" className="button-secondary" disabled={decide.isPending} onClick={() => decide.mutate('reject')}>Reject</button>
+    </div>}
+    {decide.error && <p className="as-warn"><AlertTriangle aria-hidden="true" />{decide.error instanceof Error ? decide.error.message : 'Could not send the decision'}</p>}
+  </li>
+}
+
+function Approvals({card}: {card: Card}) {
+  const pending = card.data.pending ?? []
+  if (!pending.length) return <p className="as-muted">Nothing is waiting for approval.</p>
+  return <Rows>{pending.map((item: any) => <Approval key={item.id} item={item} />)}</Rows>
+}
+
 const plainMoney = (value: unknown, currency = 'INR') => typeof value === 'number' ? money(value, currency) : <span>{String(value ?? '—')}</span>
 const level = (value: number) => value.toLocaleString('en-IN', {maximumFractionDigits: 2})
 
@@ -251,6 +295,7 @@ function Breakdown({card}: {card: Card}) {
 const BODIES: Record<string, (props: {card: Card}) => ReactNode> = {
   breakdown: Breakdown, status: Status, strategies: Strategies, positions: Positions, trades: Trades, trade: Trade, orders: Orders, path: Path, market: Market,
   range: Range, fit: Fit, ideas: Ideas, performance: Performance, backtests: Backtests, backtest: Backtest, prepare: Prepare, events: Events, learning: Learning, changes: Changes,
+  agents: Agents, approvals: Approvals,
 }
 
 export function FactCard({card}: {card: Card}) {

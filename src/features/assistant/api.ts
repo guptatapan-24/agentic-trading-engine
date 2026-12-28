@@ -1,7 +1,7 @@
 import {API_BASE_URL, mutationOptions, request} from '../../api/client'
 
 export type CardKind = 'status' | 'strategies' | 'positions' | 'trades' | 'trade' | 'orders' | 'path' | 'market' | 'range' | 'fit' | 'ideas'
-  | 'performance' | 'backtests' | 'backtest' | 'prepare' | 'events' | 'learning'
+  | 'performance' | 'backtests' | 'backtest' | 'prepare' | 'events' | 'learning' | 'agents' | 'approvals'
 
 export interface Card {
   id: string

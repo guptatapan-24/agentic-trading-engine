@@ -4,6 +4,7 @@ import {Link} from 'react-router-dom'
 import {AlertTriangle, Banknote, CircleDollarSign, Landmark, LogIn, Receipt, RotateCcw, Scale, TrendingUp, Wallet, X} from 'lucide-react'
 import {brokerSessionCommands, queries} from '../../api/queries'
 import type {DecimalValue, FinflockFill, FinflockLedgerEntry, FinflockPosition} from '../../api/types'
+import {MarginBreakdown, MarginSourceBadge} from '../../components/MarginSource'
 import {DataTable, EmptyState, ErrorState, Freshness, PageHeader, Skeleton, StatusBadge, TerminalMetric, TerminalPanel, formatDateTime, formatMoney, formatNumber, toNumber} from '../../components/ui'
 import {
   DEFAULT_ZERODHA_CAPITAL,
@@ -116,7 +117,9 @@ export function BrokerConsolePage() {
           <TerminalMetric label="Net value" value={money(account.data.net_liquidation)} icon={<Landmark />} helper={`Started with ${money(account.data.initial_capital)}`} />
           <TerminalMetric label="Cash" value={money(account.data.cash)} icon={<Banknote />} />
           <TerminalMetric label="Available funds" value={money(account.data.available_funds)} icon={<Wallet />} />
-          <TerminalMetric label="Margin used" value={money(account.data.margin_used)} icon={<Scale />} />
+          <TerminalMetric label="Margin used" value={money(account.data.margin_used)} icon={<Scale />} helper={toNumber(account.data.margin_used) > 0
+            ? <><MarginSourceBadge source={account.data.margin_source} /><MarginBreakdown breakdown={account.data.margin_breakdown} marginUsed={account.data.margin_used} money={money} /></>
+            : undefined} />
           <TerminalMetric label="Realised P&L" value={money(account.data.realised_pnl)} icon={<CircleDollarSign />} trend={trend(account.data.realised_pnl)} />
           <TerminalMetric label="Unrealised P&L" value={money(account.data.unrealised_pnl)} icon={<TrendingUp />} trend={trend(account.data.unrealised_pnl)} />
           <TerminalMetric label="Charges today" value={money(account.data.charges_today)} icon={<Receipt />} />

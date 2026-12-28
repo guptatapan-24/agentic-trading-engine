@@ -8,7 +8,8 @@ export function MarketTickerBar({account, portfolio, positions, system}: {
   system?: SystemStatus
 }) {
   const latestPosition = positions.reduce<string | null>((latest, item) => !latest || item.updated_at > latest ? item.updated_at : latest, null)
-  const symbols = positions.map((item) => item.symbol).filter((symbol, index, all) => all.indexOf(symbol) === index)
+  // A closed position stays on record with quantity 0 (expired contracts included): only open ones are held.
+  const symbols = positions.filter((item) => Number(item.quantity) !== 0).map((item) => item.symbol).filter((symbol, index, all) => all.indexOf(symbol) === index)
   const pnl = Number(account?.daily_pnl || 0)
   return <section className="market-ticker" aria-label="Selected portfolio market strip">
     <div className="ticker-state"><span className="ticker-pulse" aria-hidden="true" /><strong>{system?.mode || 'UNKNOWN'}</strong><span>SESSION</span></div>

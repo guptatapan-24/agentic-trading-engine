@@ -23,6 +23,7 @@ import type {
   ReconciliationSummary,
   RiskProfileCatalogue,
   RiskSummary,
+  StrategyCapital,
   StrategyChartData,
   StrategyLedgerRow,
   StrategyPnl,
@@ -239,6 +240,15 @@ export const queries = {
     queryFn: () => request<StrategyLedgerRow[]>(`strategy-instances/${strategyId}/ledger/`),
     enabled: strategyId > 0,
     refetchInterval: POLL_INTERVAL,
+  }),
+  /** Money needed by an option strategy. Each request is a broker command, so it is polled slowly. */
+  strategyCapital: (strategyId: number) => queryOptions({
+    queryKey: ['strategy-capital', strategyId],
+    queryFn: () => request<StrategyCapital>(`strategy-instances/${strategyId}/capital/`),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   }),
   strategyPnl: (strategyId: number) => queryOptions({
     queryKey: ['strategy-pnl', strategyId],
