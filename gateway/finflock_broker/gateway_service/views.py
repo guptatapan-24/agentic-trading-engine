@@ -370,6 +370,31 @@ def what_if(request):
     return _queued(request,"WHAT_IF_ORDER",normalized)
 @csrf_exempt
 @protected
+def margins_basket(request):
+    """Margin of a set of F&O legs on their own (consider_positions=false): Kite first, the margin model when Kite
+    fails, with the source and the SPAN / exposure / additional parts. With "plan": true, also the capital plan
+    (margin on expiry day, stress peak, hedge-first entry cash, recommended money). Read-only: places nothing."""
+    invalid=_method(request,"POST")
+    if invalid:return invalid
+    payload=_payload(request)
+    legs=payload.get("legs")
+    if not isinstance(legs,list) or not legs:raise ValueError("legs is required")
+    if len(legs)>40:raise ValueError("at most 40 legs")
+    normalized=[]
+    for leg in legs:
+        if not isinstance(leg,dict) or int(leg.get("conid") or 0)<=0:raise ValueError("every leg needs a conid")
+        side=str(leg.get("side") or "").upper()
+        if side not in {"BUY","SELL"}:raise ValueError("side must be BUY or SELL")
+        quantity=leg.get("quantity")
+        if quantity not in (None,"") and Decimal(str(quantity))<=0:raise ValueError("quantity must be positive")
+        price=leg.get("price")
+        if price not in (None,"") and Decimal(str(price))<0:raise ValueError("price must not be negative")
+        normalized.append({"conid":int(leg["conid"]),"side":side,
+                           "quantity":None if quantity in (None,"") else str(quantity),
+                           "price":None if price in (None,"") else str(price)})
+    return _queued(request,"BASKET_MARGIN",{"legs":normalized,"plan":bool(payload.get("plan"))})
+@csrf_exempt
+@protected
 def cancel(request,internal_id):
     invalid=_method(request,"POST")
     if invalid:return invalid

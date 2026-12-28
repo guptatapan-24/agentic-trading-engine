@@ -26,7 +26,7 @@ ORDER_COMMANDS = {"PLACE_ORDER", "PLACE_OPTION_ORDER", "PLACE_COMBO_ORDER", "MOD
 # everything else (subscriptions, history, search, refresh). FIFO inside a
 # tier, so legs of one structure keep the order the Backend sent them in.
 URGENT_COMMANDS = ORDER_COMMANDS | {"KILL_SWITCH"}
-DECISION_DATA_COMMANDS = {"OPTION_QUOTES", "OPTION_CHAIN", "QUALIFY", "WHAT_IF_ORDER"}
+DECISION_DATA_COMMANDS = {"OPTION_QUOTES", "OPTION_CHAIN", "QUALIFY", "WHAT_IF_ORDER", "BASKET_MARGIN"}
 CLAIM_TIER = Case(
     When(command_type__in=sorted(URGENT_COMMANDS), then=Value(0)),
     When(command_type__in=sorted(DECISION_DATA_COMMANDS), then=Value(1)),
@@ -433,6 +433,10 @@ def process_command(command, adapter):
         if not hasattr(adapter, "what_if_order"):
             raise ValueError("This broker adapter does not support what-if orders")
         result = adapter.what_if_order(command.payload)
+    elif command.command_type == "BASKET_MARGIN":
+        if not hasattr(adapter, "basket_margin"):
+            raise ValueError("This broker adapter does not support basket margins")
+        result = adapter.basket_margin(command.payload)
     elif command.command_type == "MODIFY_ORDER":
         result = adapter.modify_order(command.payload)
     elif command.command_type == "CANCEL_ORDER":

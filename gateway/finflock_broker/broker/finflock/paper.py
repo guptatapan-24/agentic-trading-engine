@@ -1062,6 +1062,61 @@ class PaperExecutor(Executor):
                             "fallback": "Kite basket margin unavailable; fallback estimate"}.get(source, ""),
                 "currency": "INR", "margin_source": source}
 
+    # ------------------------------------------------------- basket margin
+    def basket_report(self, legs, *, plan=False):
+        """Margin of these F&O legs on their own (consider_positions=false), for `margins/basket/`.
+
+        legs: [(instrument, contract, side, quantity, price or None)]. Kite first; the model when Kite fails;
+        "unknown" when neither can answer. The model's figure is always reported next to Kite's. Places nothing."""
+        money = (lambda amount: None if amount is None else f"{Decimal(amount):.2f}")
+        rows, model_legs = [], []
+        for inst, contract, side, quantity, price in legs:
+            if inst.kind not in {"OPT", "FUT"}:
+                raise ValueError(f"Basket margins are for F&O legs only: {inst.tradingsymbol}")
+            quantity = Decimal(quantity)
+            signed = quantity if side == "BUY" else -quantity
+            rows.append({"conid": inst.conid, "tradingsymbol": inst.tradingsymbol, "side": side,
+                         "quantity": _s(quantity), "price": _s(price) if price is not None else None})
+            model_legs.append((contract, inst, signed, price))
+        report = {"consider_positions": False, "at": self.clock().isoformat(), "legs": rows,
+                  "kite": None, "kite_error": "", "model": None, "model_error": ""}
+        kite_parts = None
+        try:
+            data = self.market.basket_margin([(inst, side, Decimal(quantity), None)
+                                              for inst, _c, side, quantity, _p in legs]) or {}
+            final = data.get("final") or {}
+            kite_parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
+            kite_parts["total"] = sum(kite_parts.values(), ZERO)
+            report["kite"] = {**{name: money(value) for name, value in kite_parts.items()},
+                              "option_premium": money(_d(final.get("option_premium"))),
+                              "orders": [{key: row.get(key) for key in ("tradingsymbol", "span", "exposure",
+                                                                         "option_premium", "additional", "total")}
+                                         for row in data.get("orders") or []]}
+        except Exception as exc:  # noqa: BLE001 -- the model answers instead
+            report["kite_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        model_parts = None
+        try:
+            model_parts = self.model.basket(model_legs)
+            report["model"] = {**{name: money(model_parts[name]) for name in
+                                  ("span", "exposure", "additional", "total", "premium_paid", "premium_received")},
+                               "market": model_parts["market"]}
+        except Exception as exc:  # noqa: BLE001
+            report["model_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        chosen, source = (kite_parts, "kite") if kite_parts is not None else (
+            (model_parts, "model") if model_parts is not None else (None, "unknown"))
+        report["source"] = source
+        for name in ("span", "exposure", "additional", "total"):
+            report[name] = money(chosen[name]) if chosen is not None else None
+        if plan:
+            try:
+                result = self.model.plan(model_legs, kite_blocked=kite_parts["total"] if kite_parts else None)
+                report["plan"] = {key: (money(value) if isinstance(value, Decimal) else value)
+                                  for key, value in result.items()}
+                report["plan_error"] = ""
+            except Exception as exc:  # noqa: BLE001
+                report["plan"], report["plan_error"] = None, f"{type(exc).__name__}: {exc}"[:300]
+        return report
+
     # ----------------------------------------------------------- snapshots
     def _summary(self, account):
         nlv, unrealised = self.valuation(account)
