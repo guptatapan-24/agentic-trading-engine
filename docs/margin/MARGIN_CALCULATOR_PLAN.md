@@ -182,24 +182,117 @@ Branch off `zerodha_frontend`.
 
 ### Phase M4: Money needed in paper trading (backend and broker)
 
-Branch `rachit-YYYYMMDD-margin-m4-paper`.
+Branch `rachit-20261228-margin-m4-paper`.
 
-- [ ] Broker keeps the breakdown: `_risk_margin()` stores SPAN, exposure and additional (and the source) instead of only their sum. `account_view()` returns them. No change to the amount used by the funds check.
-- [ ] Broker read-only endpoint `margins/basket/`: margin of a given set of legs on its own (`consider_positions=false`), Kite first, model when Kite fails, with `source` and the breakdown. Places nothing.
-- [ ] Backend, per option strategy instance, from its `StrategyAttributedPosition` legs:
+- [x] Broker keeps the breakdown: `_risk_margin()` stores SPAN, exposure and additional (and the source) instead of only their sum. `account_view()` returns them. No change to the amount used by the funds check.
+- [x] Broker read-only endpoint `margins/basket/`: margin of a given set of legs on its own (`consider_positions=false`), Kite first, model when Kite fails, with `source` and the breakdown. Places nothing.
+- [x] Backend, per option strategy instance, from its `StrategyAttributedPosition` legs:
   - margin now (Kite, via the new endpoint);
   - margin on expiry day if held (adds 2% ELM per short lot);
   - stress peak (model, scaled to Kite's level as in `plan_capital`);
   - entry cash for the next entry of its structure (hedge first);
   - recommended money for this strategy, and headroom against the account's available funds.
   Route: `strategy-instances/<id>/capital/`. Account roll-up: sum over strategies vs account cash.
-- [ ] Replace `_fallback_margin` with the model (D4), and make the Kite simulator's `basket_margins` answer from the model instead of failing with 503. Gate change: before/after paper replay with trade count, rejections by reason, net P&L and max drawdown. Stop and report if trades drop sharply.
-- [ ] Drift log: every Kite basket answer stored next to the model's figure for the same basket; a weekly summary of the gap. Alert if the model goes more than 1% below Kite.
-- [ ] Kite checks moved from M0. They use the broker's own Kite session, so nobody handles a token:
+- [x] Replace `_fallback_margin` with the model (D4), and make the Kite simulator's `basket_margins` answer from the model instead of failing with 503. Gate change: before/after paper replay with trade count, rejections by reason, net P&L and max drawdown. Stop and report if trades drop sharply.
+- [x] Drift log: every Kite basket answer stored next to the model's figure for the same basket; a weekly summary of the gap. Alert if the model goes more than 1% below Kite.
+- [ ] Kite checks moved from M0. They use the broker's own Kite session, so nobody handles a token: **Open: needs this branch deployed (the endpoint does not exist on the deployed broker yet); see the results.**
   - send the 4 M0 baskets (naked short CE, bear call spread, iron condor, short strangle; one lot each, nearest monthly, strikes around the money as in the notebook's §11) through the new `margins/basket/` endpoint, plus one short futures lot for the price scan range;
   - settle D1: exposure ÷ (rate × qty) per short order is the base Kite uses (`docs/margin/m0/compare_model.py` does this on a capture); also read it from the first days of the drift log. If it is not the previous close, set `FINFLOCK_MARGIN_EXPOSURE_NOTIONAL` in `.env.example` and update D1;
   - keep the answers as test fixtures; they also confirm the response shape the live code reads (`final.span`, `final.exposure`, `final.additional`).
-- [ ] Tests first for each item; full suites and the `apply_execution` benchmark (order path) green in Docker.
+- [x] Tests first for each item; full suites and the `apply_execution` benchmark (order path) green in Docker.
+
+#### Phase M4 results (branch `rachit-20261228-margin-m4-paper`), not merged
+
+**Not merged:** the Kite checks box is open, and a phase with an open box is not merged. Everything else is done and
+tested. The Kite checks need this branch's `margins/basket/` on the deployed broker (it talks to Kite through the
+broker's own session; nobody handles a token). Once deployed, run the four M0 baskets through it and read
+`margins/drift/` after a few trading days (commands below), then tick the box, settle D1, and merge.
+
+- **Breakdown** (`paper.py`, migration `0002`): `_risk_margin_parts()` keeps `span`, `exposure`, `additional` and
+  the source; `refresh_position_margin()` stores `PaperAccount.margin_breakdown` = `{source, span, exposure,
+  additional, mis, total, at}`; `account_view()` returns it. The amount the funds check uses is unchanged (same sum).
+  For the 15 % last resort the parts are `null` (it has none).
+- **Model on live data** (`broker/finflock/model_margin.py`): broker legs and quotes to the M1 model. Spot = the
+  underlying's last price; previous close = the underlying quote's `close` (Kite's previous session close), else the
+  last daily close, else spot; daily sigma = EWMA of up to 260 daily closes read once a day from Kite
+  (`KiteMarket.underlying_daily_closes`, retried after 10 min on failure), else the 9.3 % scan floor. Leg prices from
+  the quote book, else the position's stored mark. A model expiry-day ELM is reported as `additional`, as the notebook
+  maps Kite's `final.additional`. The capital plan is the notebook's `plan_capital`, anchored to Kite's figure for the
+  same legs (the model scaled by Kite ÷ model, as §12 does with the Kite engine). Held into expiry day unless every short
+  option already expires today; mixed expiries count the add-on on every short unit (the safe side).
+- **`margins/basket/`** (queued `BASKET_MARGIN` command, decision-data tier): `{legs: [{conid, side, quantity?,
+  price?}], plan?}`, or `{baskets: [{key, legs, plan?}]}` for many baskets in one command (the account roll-up is one
+  command whatever the number of strategies; one bad basket reports its error and spoils nothing). Answer: `source`
+  (`kite` / `model` / `unknown`), `span`, `exposure`, `additional`, `total`, Kite's figure and per-order rows, the
+  model's figure and market inputs, and with `plan` the capital plan. `consider_positions=false`; places nothing
+  (tested: no order, no ledger row, no cash change). PAPER only (the LIVE executor is still a placeholder).
+- **Model instead of the 15 % fallback (D4):** when Kite fails, `_model_parts()` margins the basket with the model
+  (`margin_source = model`); the old rule stays only when the model cannot price a leg (no quote and no stored mark,
+  no underlying price, an expired contract), as `fallback`. `what_if` now says "margin model estimate". The Kite
+  simulator's `basket_margins` answers from the model in Kite's shape (`initial`, `final` with net `option_premium`,
+  `orders`), so a simulated paper account gets source `kite` instead of a 503.
+- **Gate replay** (`docs/margin/m4/paper_gate_replay.py`). Real data: the options backtest replay of
+  `RPS_OPTIONS_AUTO_SELECTOR` with a new instance's **default** parameters (instance 26's live parameters need a login
+  to the deployed app, which was not available), 5m, NIFTY 3 Sep 2025 – 22 Dec 2026, 322 sessions, 40 trades, 164
+  fills. Each fill was sent through the real `PaperExecutor` with Kite down (the only case D4 changes), on
+  `zerodha_backend` (063a165) and on this branch, same input:
+
+  | Capital | Code | Trades entered | Orders | Rejections | Net P&L | Max drawdown | Margin at closes |
+  |---|---|---|---|---|---|---|---|
+  | ₹10,00,000 | before | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | fallback 109 |
+  | ₹10,00,000 | after | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | model 109 |
+  | ₹1,00,000 | before | 40 / 40 | 164 | none | ₹3,914.75 | ₹9,354.97 | fallback 109 |
+  | ₹1,00,000 | after | 40 / 40 | 164 | 2 × `FFP_INSUFFICIENT_FUNDS` | ₹3,797.94 | ₹9,471.78 | model 112 |
+
+  Trades do not drop: every entry is accepted in both. The 2 rejections are **both exit orders of one trade** (8 Apr
+  2026 09:21, bear call spread short 23,050 CE / long 23,100 CE, 65 units, deep in the money after a gap). Buying back
+  the short needed ₹57,753 of premium cash with ₹32,840 available; the second rejection is the long's exit, which
+  would have left the short naked. The legs then settled at expiry instead (−₹116.81). Why the model and not the old
+  rule: the model charges NSE exposure (2 % of the previous close) on the short leg even when it is hedged, as Zerodha
+  does; the old rule capped a hedged spread at its strike width (₹3,250). So with Kite answering, the code before this
+  branch would refuse the same exit. **Found, not fixed here (pre-existing, outside M4):** the funds check counts an
+  exit buy-back's unrealised loss twice (once in the MTM block of available funds, again in the premium cash), so a
+  deep losing short can be refused its own exit on a small account.
+- **Drift log** (`MarginDriftSample`, migration `0003`, `broker/finflock/margin_drift.py`): every Kite answer the
+  paper broker gets (position margin, funds check, `margins/basket/`) is stored with the model's figure for the same
+  basket: both breakdowns, gap and gap % of Kite, legs and prices, market inputs, Kite's per-order rows, and for each
+  short option `exposure ÷ (rate × qty)`, the base Kite used (expiry-day orders flagged and left out of the D1 ratios).
+  Kept 90 days. `GET margins/drift/?weeks=8`: per IST week the samples, mean / median / min / max gap %, the count
+  more than 1 % below Kite, and Kite's exposure base ÷ previous close and ÷ spot (D1). **Alert:** a warning log line for
+  every sample more than 1 % below Kite, and `alert: true` in the summary when the latest week has one; the account
+  roll-up passes the summary on (for M5). Backend operator alerts read only the backend's own database, so the alert
+  does not appear there. A failing record never touches the margin (tested).
+- **Backend** (`apps/strategies/capital.py`): `GET strategy-instances/<id>/capital/` (option strategies only; 400
+  otherwise, 503 when the broker cannot be asked) and `GET broker-sessions/<uuid>/finflock/money-needed/` (every option
+  strategy whose portfolio uses that session). Per strategy: held legs from `StrategyAttributedPosition`; the next entry
+  = its latest `OptionSelectionSnapshot`, sized as the plugin sizes an entry (lots × lot size × ratio), re-margined at
+  today's prices (an expired selection is reported, not margined). Fields: `source`, `margin_now` (Kite's figure),
+  `margin_expiry_day`, `stress_peak`, `entry_cash_next_entry`, `recommended` = the larger of holding and entering,
+  `extra_needed` = recommended − margin already blocked; `headroom` = account available funds − extra needed,
+  `short` when negative. Roll-up: totals, `headroom`, `cash_cover` = account cash − total recommended, `drift`. A held
+  basket with no answer stays `unknown` with no money figure (never guessed). Timeout 45 s
+  (`GATEWAY_COMMAND_TIMEOUT_BASKET_MARGIN_SECONDS`).
+- **Tests** (each committed failing first): gateway `test_margin_paper.py` (9), `test_model_margin_live.py` (11),
+  `test_basket_endpoint.py` (12), `test_margin_drift.py` (9), simulator (+3), Kite adapter (+1); backend
+  `test_strategy_capital.py` (10).
+- **Suites (Docker, `finflock-backend-test:local`), 28 Dec:** gateway 259 passed, 2 skipped (`zerodha_backend` 214
+  passed, 2 skipped: +45). Full backend 2,785 passed, 8 skipped, 3 failed (`zerodha_backend` 2,775 passed, 8 skipped,
+  the same 3 failed: +10). The 3 fail the same on `zerodha_backend`: the 2 known `tests/test_env_example_platform.py`
+  ones and `tests/scorecard/test_recording_and_runs.py::test_calendar_expected_bars_and_sync` (the scorecard suite runs
+  inside the full backend run).
+- **Order-path benchmark** (`pytest tests/test_broker_command_dispatch.py tests/test_broker_sync.py --durations`):
+  37 passed in 17.40 s before, 17.00 s after; slowest calls 0.16 s / 0.11 s. In the broker, the drift record adds one
+  model margin (0.23 ms for a 4-leg condor) and one insert per Kite answer (Kite answers are cached 30 s per basket).
+- **No `.env.example` change:** the model's defaults hold (`FINFLOCK_MARGIN_*` unset); D1 stays previous close until
+  the Kite checks.
+- **Kite checks, to run once deployed** (read-only; through the broker's session):
+  1. `POST broker margins/basket/` with the four M0 baskets plus one short futures lot (one lot each, nearest
+     monthly, strikes around the money), each as its own basket (`{"baskets": [...]}`). Keep the answers as
+     fixtures under `gateway/finflock_broker/tests/fixtures/`.
+  2. From the answers' `kite.orders`: exposure ÷ (rate × qty) per short option = Kite's exposure base. If it is not the
+     previous close, set `FINFLOCK_MARGIN_EXPOSURE_NOTIONAL` in `.env.example` and update D1.
+  3. After a few sessions, `GET margins/drift/`: `exposure_base_vs_prev_close` near 1.0 confirms D1;
+     `min_gap_pct` above −1 confirms the model's floor.
 
 ### Phase M5: Money needed on the paper pages (frontend)
 
