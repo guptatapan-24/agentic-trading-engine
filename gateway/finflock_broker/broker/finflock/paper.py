@@ -159,16 +159,32 @@ class PaperExecutor(Executor):
     def blocked_total(self, account):
         return sum((order.blocked_amount for order in self._working(account)), ZERO)
 
-    def mtm_loss(self, account):
+    def mtm_loss(self, account, *, bought_back=None):
         """Unrealised loss on positions whose loss is not already out of cash: futures, short options and
         intraday stock. Zerodha blocks it from the available margin; a gain is not credited. A long option
-        or delivery stock already paid for itself, so its loss is not taken a second time."""
+        or delivery stock already paid for itself, so its loss is not taken a second time.
+        `bought_back` ({position pk: quantity}) values short positions as if that quantity were closed."""
         pnl = ZERO
         for position in PaperPosition.objects.filter(account=account).exclude(quantity=0):
             if position.kind == "FUT" or (position.kind == "OPT" and position.quantity < 0) \
                     or (position.kind == "EQ" and position.product == "MIS"):
-                pnl += (self._mark(position) - position.average_price) * position.quantity
+                quantity = position.quantity + (bought_back or {}).get(position.pk, ZERO)
+                pnl += (self._mark(position) - position.average_price) * quantity
         return max(ZERO, -pnl)
+
+    def _loss_bought_back(self, account, inst, product, quantity, exclude_pk=None):
+        """Running loss on the part of a short option this buy closes. It is already held back from the
+        available funds, and it is also part of the buy-back premium: the funds check takes it once.
+        Quantity other working buys already close earns nothing a second time."""
+        position = PaperPosition.objects.filter(account=account, conid=inst.conid, product=product).first()
+        if position is None or position.quantity >= 0:
+            return ZERO
+        pending = sum((o.quantity - o.filled_quantity for o in self._working(account).filter(
+            conid=inst.conid, product=product, side="BUY").exclude(pk=exclude_pk)), ZERO)
+        closing = min(quantity, max(ZERO, -position.quantity - pending))
+        if closing <= 0:
+            return ZERO
+        return max(ZERO, self.mtm_loss(account) - self.mtm_loss(account, bought_back={position.pk: closing}))
 
     def available_funds(self, account):
         return account.cash - account.position_margin - self.blocked_total(account) - self.mtm_loss(account)
@@ -524,7 +540,7 @@ class PaperExecutor(Executor):
         inst, contract, side, quantity = req.instrument, req.contract, req.side, req.quantity
         kind, reference = inst.kind, pricing["reference"]
         product = self.product_for(kind)
-        cash_needed = margin = ZERO
+        cash_needed = margin = already_held = ZERO
         if kind == "EQ":
             position = PaperPosition.objects.filter(account=account, conid=inst.conid, product=product).first()
             held = position.quantity if position else ZERO
@@ -548,9 +564,10 @@ class PaperExecutor(Executor):
             margin = max(ZERO, after - before)
             if kind == "OPT" and side == "BUY":
                 cash_needed = reference * quantity
+                already_held = min(cash_needed, self._loss_bought_back(account, inst, product, quantity, exclude_pk))
         segment = charge_segment(kind, product)
         estimate = self.charges.compute(segment, side, reference, quantity)["total"]
-        return cash_needed + margin + estimate, (cash_needed + margin) > 0
+        return cash_needed - already_held + margin + estimate, (cash_needed + margin) > 0
 
     # ------------------------------------------------------------------ place
     @staticmethod

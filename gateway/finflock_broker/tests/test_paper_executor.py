@@ -246,6 +246,43 @@ def test_futures_realised_pnl_flows_to_cash(make_executor, market, clock):
     assert account().realised_pnl == D("3750")
 
 
+def losing_short_call(make_executor, market, clock):
+    """Short 75 calls sold at 100, now at 500 on ₹1,00,000: ₹45,000 margin and a ₹30,000 running loss."""
+    market.basket = lambda legs: {"final": {"span": str(sum(q for _i, side, q, _p in legs if side == "SELL") * 600),
+                                            "exposure": "0"}}
+    ex = make_executor(initial_capital=D("100000"))
+    market.set_quote(NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
+    ex.place(order(NIFTY_CE, "SELL", 75, "LMT", limit=100))
+    tick(ex, market, clock, NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
+    tick(ex, market, clock, NIFTY_CE, 500, bids=[(499.5, 300)], asks=[(500, 300)])
+    acct = account()
+    assert acct.position_margin == D("45000") and ex.mtm_loss(acct) == D("30000")
+    return ex
+
+
+def test_buying_back_a_losing_short_counts_its_loss_once(make_executor, market, clock):
+    ex = losing_short_call(make_executor, market, clock)
+    cash = account().cash
+    assert ex.available_funds(account()) < D("37500")  # less than the buy-back premium
+    # The premium above the sale price is the loss already held back from available funds: the exit goes through.
+    row = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=500))
+    assert row["status"] != INACTIVE, row.get("error_message")
+    tick(ex, market, clock, NIFTY_CE, 500, bids=[(499.5, 300)], asks=[(500, 300)])
+    fill = PaperFill.objects.order_by("-id").first()
+    assert PaperOrder.objects.get(internal_id=row["internal_id"]).status == FILLED
+    assert account().cash == cash - D("37500") - fill.commission
+    assert PaperPosition.objects.get(conid=NIFTY_CE.conid).quantity == 0
+
+
+def test_a_second_exit_for_the_same_short_gets_no_second_credit(make_executor, market, clock):
+    ex = losing_short_call(make_executor, market, clock)
+    first = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=450))  # rests below the ask
+    assert PaperOrder.objects.get(internal_id=first["internal_id"]).status == SUBMITTED
+    # The first exit already covers the whole short: a second one would open a new long and pays in full.
+    second = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=450))
+    assert second["status"] == INACTIVE and second["error_code"] == "FFP_INSUFFICIENT_FUNDS"
+
+
 # --------------------------------------------------------------- day rules
 def test_mis_square_off_at_1520(make_executor, market, clock):
     ex = make_executor(equity_product="MIS")
