@@ -37,6 +37,7 @@ from .executor import (
     CANCELLED, FILLED, INACTIVE, PRE_SUBMITTED, SUBMITTED, WORKING_STATUSES, Executor, ExecutorError, OrderRequest,
 )
 from .fill_engine import floor_to_lot, on_tick, round_to_tick, slipped, trade_through_quantity, walk_depth
+from . import margin_drift
 from .model_margin import ModelMargin
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,7 @@ class PaperExecutor(Executor):
             final = (data or {}).get("final") or {}
             parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
             parts.update(source="kite", total=sum(parts.values(), ZERO))
+            self._record_drift("margin", self._model_legs(legs), parts, data or {})
         except Exception as exc:  # noqa: BLE001 -- documented fallback
             logger.info("finflock basket margin unavailable, using the margin model: %s", type(exc).__name__)
             parts = self._model_parts(legs)
@@ -224,9 +226,8 @@ class PaperExecutor(Executor):
             self._margin_cache.clear()
         return dict(parts)
 
-    def _model_parts(self, legs):
-        """Margin model when Kite fails (margin plan D4). The old 15 % rule stays only for a basket the model
-        cannot price (no quote and no stored mark for a leg, no underlying price, an expired contract)."""
+    def _model_legs(self, legs):
+        """Model legs for [(conid, contract, inst, qty)]: priced from the quote book, else the position's stored mark."""
         marks = {}
         for position in PaperPosition.objects.filter(account__account_id=self.account_id,
                                                      conid__in=[conid for conid, *_rest in legs]).exclude(quantity=0):
@@ -237,6 +238,24 @@ class PaperExecutor(Executor):
             quote = self.market.cached_quote(inst.token) if inst is not None else None
             price = None if quote is not None and quote.last_price else marks.get(conid)
             model_legs.append((contract, inst, qty, price))
+        return model_legs
+
+    def _record_drift(self, context, model_legs, kite_parts, kite_data, model=None):
+        """Drift log: Kite's answer next to the model's for the same basket. Never fails the caller."""
+        try:
+            model = model if model is not None else self.model.basket(model_legs)
+            sample = margin_drift.record(context, model_legs, kite_parts, kite_data, model, self.clock())
+            if sample.gap_pct is not None and sample.gap_pct < margin_drift.ALERT_PCT:
+                logger.warning("finflock margin model %.2f%% below Kite (model %s, Kite %s, legs %s)",
+                               sample.gap_pct, sample.model_total, sample.kite_total,
+                               [leg["tradingsymbol"] for leg in sample.legs])
+        except Exception as exc:  # noqa: BLE001
+            logger.info("finflock margin drift not recorded: %s", exc)
+
+    def _model_parts(self, legs):
+        """Margin model when Kite fails (margin plan D4). The old 15 % rule stays only for a basket the model
+        cannot price (no quote and no stored mark for a leg, no underlying price, an expired contract)."""
+        model_legs = self._model_legs(legs)
         try:
             result = self.model.basket(model_legs)
             return {"source": "model", "total": result["total"], "span": result["span"],
@@ -1102,6 +1121,8 @@ class PaperExecutor(Executor):
                                "market": model_parts["market"]}
         except Exception as exc:  # noqa: BLE001
             report["model_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        if kite_parts is not None and model_parts is not None:
+            self._record_drift("basket", model_legs, kite_parts, data, model_parts)
         chosen, source = (kite_parts, "kite") if kite_parts is not None else (
             (model_parts, "model") if model_parts is not None else (None, "unknown"))
         report["source"] = source

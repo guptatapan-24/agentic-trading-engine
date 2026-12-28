@@ -119,16 +119,21 @@ class ModelMargin:
             raise ModelUnavailable(f"no price for {inst.tradingsymbol}")
         return float(quote.last_price)
 
-    def groups(self, legs):
-        """legs [(contract, inst, signed qty, price or None)] -> [(contract, [Leg])] per underlying."""
+    def groups(self, legs, prices=None):
+        """legs [(contract, inst, signed qty, price or None)] -> [(contract, [Leg])] per underlying.
+        `prices`, when given, receives the price used for each leg, in input order."""
         grouped = {}
         for contract, inst, qty, price in legs:
             if not qty:
+                if prices is not None:
+                    prices.append(None)
                 continue
             if inst is None or inst.instrument_type not in {"CE", "PE", "FUT"} or inst.expiry is None:
                 raise ModelUnavailable(f"the model margins index options and futures only: {contract.get('local_symbol')}")
             leg = Leg(underlying=inst.name, expiry=inst.expiry, kind=inst.instrument_type, strike=float(inst.strike or 0),
                       qty=int(qty), price=self._price(inst, price), lot_size=int(inst.lot_size or 0))
+            if prices is not None:
+                prices.append(leg.price)
             key = int(contract.get("underlying_conid") or 0)
             grouped.setdefault(key, (contract, []))[1].append(leg)
         return list(grouped.values())
@@ -137,8 +142,8 @@ class ModelMargin:
     def basket(self, legs):
         """Margin of these legs on their own, summed over underlyings (no offset across underlyings)."""
         totals = dict.fromkeys(("span", "exposure", "additional", "premium_paid", "premium_received"), 0.0)
-        markets = []
-        for contract, group in self.groups(legs):
+        markets, prices = [], []
+        for contract, group in self.groups(legs, prices):
             mkt, inputs = self.snapshot(contract)
             try:
                 result = self.calc.margin(group, mkt, standalone=False)
@@ -154,6 +159,7 @@ class ModelMargin:
         out["total"] = out["span"] + out["exposure"] + out["additional"]
         out["source"] = "model"
         out["market"] = markets
+        out["prices"] = prices
         return out
 
     def plan(self, legs, *, kite_blocked=None):

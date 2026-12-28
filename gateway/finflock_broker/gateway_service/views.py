@@ -393,6 +393,15 @@ def margins_basket(request):
                            "quantity":None if quantity in (None,"") else str(quantity),
                            "price":None if price in (None,"") else str(price)})
     return _queued(request,"BASKET_MARGIN",{"legs":normalized,"plan":bool(payload.get("plan"))})
+@protected
+def margins_drift(request):
+    """Weekly summary of the margin model against Kite's basket margins (drift log). Database only."""
+    invalid=_method(request,"GET")
+    if invalid:return invalid
+    weeks=int(request.GET.get("weeks") or 8)
+    if not 1<=weeks<=52:raise ValueError("weeks must be between 1 and 52")
+    from broker.finflock.margin_drift import drift_summary
+    return response(drift_summary(weeks=weeks))
 @csrf_exempt
 @protected
 def cancel(request,internal_id):
