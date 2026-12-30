@@ -17,6 +17,15 @@ export interface ApiEnvelope<T> {
   meta: Record<string, unknown>
 }
 
+export interface OperatorAlert {
+  code: string
+  severity: 'CRITICAL' | 'WARNING'
+  title: string
+  detail: string
+  since: string | null
+  links: string[]
+}
+
 export interface SystemStatus {
   mode: 'MULTI_SESSION'
   execution_modes: ExecutionMode[]
@@ -95,8 +104,8 @@ export interface FinflockPosition {
   local_symbol: string
   exchange: string
   quantity: DecimalValue
-  average_cost: DecimalValue
-  market_price: DecimalValue
+  average_price: DecimalValue
+  last_price: DecimalValue
   unrealised_pnl: DecimalValue
   realised_pnl: DecimalValue
   product: string
@@ -105,15 +114,16 @@ export interface FinflockPosition {
 export interface FinflockCharges {
   brokerage: DecimalValue
   stt: DecimalValue
-  exchange_txn: DecimalValue
+  exchange: DecimalValue
   sebi: DecimalValue
-  stamp_duty: DecimalValue
+  stamp: DecimalValue
   gst: DecimalValue
 }
 
 export interface FinflockFill {
   execution_id: string
   symbol: string
+  local_symbol: string
   side: string
   quantity: DecimalValue
   price: DecimalValue
@@ -123,12 +133,23 @@ export interface FinflockFill {
 }
 
 export interface FinflockLedgerEntry {
-  at: string
+  created_at: string
   kind: string
   amount: DecimalValue
-  balance: DecimalValue
+  balance_after: DecimalValue
   reference: string
-  note: string
+  description: string
+}
+
+/** Parts of the margin blocked for positions. `span`, `exposure` and `additional` (expiry day) are null when the source has none. */
+export interface FinflockMarginBreakdown {
+  source?: string
+  span?: DecimalValue
+  exposure?: DecimalValue
+  additional?: DecimalValue
+  mis?: DecimalValue
+  total?: DecimalValue
+  at?: string
 }
 
 export interface FinflockAccount {
@@ -139,6 +160,9 @@ export interface FinflockAccount {
   cash: DecimalValue
   available_funds: DecimalValue
   margin_used: DecimalValue
+  /** 'kite' (Zerodha's own figure), 'model', 'fallback', 'none' or ''; brokers before margin plan M4 send no breakdown. */
+  margin_source?: string
+  margin_breakdown?: FinflockMarginBreakdown
   realised_pnl: DecimalValue
   unrealised_pnl: DecimalValue
   charges_today: DecimalValue
@@ -662,6 +686,42 @@ export interface StrategyPositionTag {
   structure: string
   label: string
   legs: number
+}
+
+/** Money one option strategy needs on its Zerodha paper account. Null means no figure, never zero. */
+export interface StrategyMoney {
+  instance_id: number
+  name: string
+  state: string
+  holding: boolean
+  /** 'kite', 'model', 'unknown', or 'none' when there is nothing to margin yet. */
+  source: string
+  note: string
+  problems: string[]
+  margin_now: DecimalValue
+  margin_expiry_day: DecimalValue
+  stress_peak: DecimalValue
+  entry_cash_next_entry: DecimalValue
+  recommended: DecimalValue
+  extra_needed: DecimalValue
+}
+
+/** strategy-instances/<id>/capital/ */
+export interface StrategyCapital {
+  strategy: StrategyMoney
+  account: {available_funds: DecimalValue}
+  headroom: DecimalValue
+  short: boolean
+  as_of: string
+}
+
+/** broker-sessions/<id>/finflock/money-needed/: every option strategy on the account, added up. */
+export interface AccountMoneyNeeded {
+  strategies: StrategyMoney[]
+  totals: {margin_now: DecimalValue; margin_expiry_day: DecimalValue; recommended: DecimalValue; extra_needed: DecimalValue; unknown: number}
+  headroom: DecimalValue
+  short: boolean
+  as_of: string
 }
 
 export interface StrategyInstance {

@@ -256,3 +256,10 @@
 .nav-scrim { display: none; }
 /* Sidebar "NEW" badge (Strategy Engine). */
 .nav-badge { margin-left: auto; padding: .08rem .38rem; border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: .56rem; font-style: normal; font-weight: 760; letter-spacing: .06em; }
+/* Operator banner (above the page content). */
+.operator-banners { display: grid; gap: 1px; }
+.operator-banner { display: flex; gap: .6rem; align-items: flex-start; padding: .5rem 1rem; font-size: .78rem; }
+.operator-banner ul { margin: 0; padding: 0; list-style: none; display: grid; gap: .2rem; }
+.operator-banner a { color: inherit; font-weight: 700; text-decoration: underline; }
+.operator-banner-critical { background: #b42318; color: #fff; }
+.operator-banner-warning { background: #b54708; color: #fff; }

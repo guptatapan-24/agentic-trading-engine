@@ -1,6 +1,7 @@
 import {queryOptions} from '@tanstack/react-query'
 import {mutationOptions, request, withQuery} from './client'
 import type {
+  AccountMoneyNeeded,
   AllocationPolicy,
   AllocationRun,
   AuditEvent,
@@ -23,6 +24,7 @@ import type {
   ReconciliationSummary,
   RiskProfileCatalogue,
   RiskSummary,
+  StrategyCapital,
   StrategyChartData,
   StrategyLedgerRow,
   StrategyPnl,
@@ -32,6 +34,7 @@ import type {
   StrategyTimelineItem,
   StreamingHealth,
   SystemStatus,
+  OperatorAlert,
   FinnhubProviderStatus,
   NfoIngestionStatus,
   PortfolioUniverse,
@@ -75,6 +78,13 @@ export const queries = {
     queryKey: ['system'],
     queryFn: () => request<SystemStatus>('system/'),
     refetchInterval: POLL_INTERVAL,
+  }),
+  operatorAlerts: () => queryOptions({
+    queryKey: ['operator-alerts'],
+    queryFn: () => request<OperatorAlert[]>('system/operator-alerts/'),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   }),
   gateway: () => queryOptions({
     queryKey: ['gateway'],
@@ -231,6 +241,24 @@ export const queries = {
     queryFn: () => request<StrategyLedgerRow[]>(`strategy-instances/${strategyId}/ledger/`),
     enabled: strategyId > 0,
     refetchInterval: POLL_INTERVAL,
+  }),
+  /** Money needed by an option strategy. Each request is a broker command, so it is polled slowly. */
+  strategyCapital: (strategyId: number) => queryOptions({
+    queryKey: ['strategy-capital', strategyId],
+    queryFn: () => request<StrategyCapital>(`strategy-instances/${strategyId}/capital/`),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  }),
+  /** Money needed by every option strategy on a Zerodha paper session; one broker command, polled slowly. */
+  accountMoneyNeeded: (sessionId: string) => queryOptions({
+    queryKey: ['account-money-needed', sessionId],
+    queryFn: () => request<AccountMoneyNeeded>(`broker-sessions/${sessionId}/finflock/money-needed/`),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   }),
   strategyPnl: (strategyId: number) => queryOptions({
     queryKey: ['strategy-pnl', strategyId],

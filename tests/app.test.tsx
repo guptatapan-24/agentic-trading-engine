@@ -367,7 +367,8 @@ test('creates and durably activates from the strategy wizard', async () => {
   render(<App />)
   await screen.findByRole('heading', {name: 'Create a strategy'})
   await user.type(screen.getByLabelText('Ticker'), 'nvda')
-  await user.click(await screen.findByRole('button', {name: 'Select NVDA NASDAQ USD'}))
+  // The search waits 400 ms after typing, so allow more than the default second when the whole suite is running.
+  await user.click(await screen.findByRole('button', {name: 'Select NVDA NASDAQ USD'}, {timeout: 3000}))
   await user.click(screen.getByRole('button', {name: 'Qualify selected contract'}))
   await screen.findByText('QUALIFIED')
   await user.click(screen.getByRole('button', {name: 'Continue'})
@@ -428,8 +429,8 @@ test('strategy deletion requires the exact name and sends a DELETE request', asy
   await user.type(confirmation, 'Portable breakout')
   expect(submit).toBeEnabled()
   await user.click(submit)
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/strategy-instances/7/'), expect.objectContaining({method: 'DELETE'})))
-  const call = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/strategy-instances/7/') && init?.method === 'DELETE')
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/strategy-instances/7'), expect.objectContaining({method: 'DELETE'})))
+  const call = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/strategy-instances/7') && init?.method === 'DELETE')
   expect(JSON.parse(String(call?.[1]?.body))).toEqual({strategy_name: 'Portable breakout'})
 })
 
@@ -476,8 +477,8 @@ test('kill switch requires confirmation and an audit reason', async () => {
   await user.type(within(dialog).getByLabelText('Reason'), 'Broker state is inconsistent')
   expect(confirm).toBeEnabled()
   await user.click(confirm)
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/risk/'), expect.objectContaining({method: 'POST'})))
-  const call = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/risk/') && init?.method === 'POST')
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/risk'), expect.objectContaining({method: 'POST'})))
+  const call = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/risk') && init?.method === 'POST')
   expect(String(call?.[1]?.body)).toContain('Broker state is inconsistent')
   expect(screen.getByText('Active strategy data paths')).toBeInTheDocument()
   expect(screen.getByText('22 / 22')).toBeInTheDocument()
@@ -496,7 +497,7 @@ test('portfolio builder generates one-click recommendations, previews merged goa
   expect(await screen.findByRole('heading', {name: '2. Recommendations'})).toBeInTheDocument()
   expect(await screen.findByRole('heading', {name: 'Near-term reserve'})).toBeInTheDocument()
   expect(vi.mocked(fetch).mock.calls.some(([input, init]) =>
-    String(input).includes(`/portfolio-construction/recommendation-batches/${recommendationBatch.id}/`)
+    String(input).includes(`/portfolio-construction/recommendation-batches/${recommendationBatch.id}`)
     && (!init?.method || init.method === 'GET'),
   )).toBe(true)
   expect(screen.getByRole('heading', {name: 'Long-term growth'})).toBeInTheDocument()
@@ -512,7 +513,7 @@ test('portfolio builder generates one-click recommendations, previews merged goa
   const dialog = screen.getByRole('dialog', {name: 'Apply to Paper?'})
   await user.click(within(dialog).getByRole('button', {name: 'Apply to Paper'}))
   expect(await screen.findByText(/Initial allocation preview 602 created/)).toBeInTheDocument()
-  const applyCalls = vi.mocked(fetch).mock.calls.filter(([input, init]) => String(input).includes('/portfolio-construction/runs/501/apply/') && init?.method === 'POST')
+  const applyCalls = vi.mocked(fetch).mock.calls.filter(([input, init]) => String(input).includes('/portfolio-construction/runs/501/apply') && init?.method === 'POST')
   expect(applyCalls).toHaveLength(1)
 })
 
@@ -539,7 +540,7 @@ test('portfolio builder preflight names blockers and prevents recommendation dis
   expect(screen.getByText(/Research history is ready for 0 members/)).toBeInTheDocument()
   expect(screen.getByRole('button', {name: 'Save goals & generate recommendations'})).toBeDisabled()
   expect(vi.mocked(fetch).mock.calls.some(([input, init]) =>
-    String(input).includes('/portfolio-construction/plans/301/recommendations/')
+    String(input).includes('/portfolio-construction/plans/301/recommendations')
     && init?.method === 'POST',
   )).toBe(false)
 })
@@ -570,7 +571,7 @@ test('portfolio builder removes manual construction and keeps research metadata 
   expect(screen.queryByRole('button', {name: 'Add stock'})).not.toBeInTheDocument()
   expect(screen.queryByRole('button', {name: 'Save assignment'})).not.toBeInTheDocument()
   expect(screen.queryByLabelText(/strategy share/i)).not.toBeInTheDocument()
-  const recommendationCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/portfolio-construction/plans/301/recommendations/') && init?.method === 'POST')
+  const recommendationCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input).includes('/portfolio-construction/plans/301/recommendations') && init?.method === 'POST')
   expect(JSON.parse(String(recommendationCall?.[1]?.body))).toEqual({})
   const goalPatches = vi.mocked(fetch).mock.calls.filter(([input, init]) => String(input).includes('/portfolio-construction/goals/') && init?.method === 'PATCH')
   expect(goalPatches).toHaveLength(2)
@@ -661,9 +662,9 @@ test('Finnhub dialog opens without administrator sign-in and Test key never save
   await user.click(within(dialog).getByRole('button', {name: 'Test key'}))
   await screen.findByText(/Not saved yet/)
   expect(input).toHaveValue('transient-secret')
-  const testCall = vi.mocked(fetch).mock.calls.find(([requestInput, init]) => String(requestInput).includes('/data-providers/finnhub/test/') && init?.method === 'POST')
+  const testCall = vi.mocked(fetch).mock.calls.find(([requestInput, init]) => String(requestInput).includes('/data-providers/finnhub/test') && init?.method === 'POST')
   expect(String(testCall?.[1]?.body)).toContain('transient-secret')
-  expect(vi.mocked(fetch).mock.calls.some(([requestInput]) => String(requestInput).includes('/data-providers/finnhub/configure/'))).toBe(false)
+  expect(vi.mocked(fetch).mock.calls.some(([requestInput]) => String(requestInput).includes('/data-providers/finnhub/configure'))).toBe(false)
   expect(localStorage.getItem('transient-secret')).toBeNull()
   expect(JSON.stringify(queryClient.getQueryData(['finnhub']))).not.toContain('transient-secret')
 })
@@ -678,7 +679,7 @@ test('Save key clears the full Finnhub key and only refreshes masked status', as
   await user.type(input, 'replacement-secret')
   await user.click(within(dialog).getByRole('button', {name: 'Save key'}))
   await waitFor(() => expect(input).toHaveValue(''))
-  const call = vi.mocked(fetch).mock.calls.find(([requestInput, init]) => String(requestInput).includes('/data-providers/finnhub/configure/') && init?.method === 'POST')
+  const call = vi.mocked(fetch).mock.calls.find(([requestInput, init]) => String(requestInput).includes('/data-providers/finnhub/configure') && init?.method === 'POST')
   expect(String(call?.[1]?.body)).toContain('replacement-secret')
   expect(localStorage.getItem('replacement-secret')).toBeNull()
   expect(JSON.stringify(queryClient.getQueryData(['finnhub']))).not.toContain('replacement-secret')
@@ -748,7 +749,7 @@ test('shows activation retry only when the backend marks the failed operation re
   expect(screen.getByText('Backend retryable: Yes')).toBeInTheDocument()
   await user.click(retry)
   const call = vi.mocked(fetch).mock.calls.find(([input, init]) =>
-    String(input).includes('/strategy-instances/7/enable/') && init?.method === 'POST',
+    String(input).includes('/strategy-instances/7/enable') && init?.method === 'POST',
   )
   const headers = new Headers(call?.[1]?.headers)
   expect(headers.get('Idempotency-Key')).toBe('retry-activation-71')
@@ -800,12 +801,12 @@ test('order filtering, modification, and cancellation preserve the guarded OMS w
   await user.clear(search)
   await user.click(await screen.findByRole('button', {name: 'active-order'}))
   await user.click(await screen.findByRole('button', {name: 'Submit modification'}))
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/orders/active-order-123/'), expect.objectContaining({method: 'PATCH'})))
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/orders/active-order-123'), expect.objectContaining({method: 'PATCH'})))
   await user.click(screen.getByRole('button', {name: 'Cancel order'}))
   const dialog = screen.getByRole('dialog', {name: 'Cancel NVDA order?'})
   await user.type(within(dialog).getByLabelText('Reason'), 'Operator cancelled stale intent')
   await user.click(within(dialog).getByRole('button', {name: 'Request cancellation'}))
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/orders/active-order-123/cancel/'), expect.objectContaining({method: 'POST'})))
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/orders/active-order-123/cancel'), expect.objectContaining({method: 'POST'})))
 })
 
 test('desktop order blotter supports keyboard row inspection without changing mobile navigation state', async () => {

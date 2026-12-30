@@ -241,6 +241,14 @@
 .charges-breakdown dl div { display: flex; justify-content: space-between; gap: .75rem; }
 .charges-breakdown dt { color: var(--text-muted); }
 .charges-breakdown dd { margin: 0; }
+.margin-breakdown { display: grid; gap: .15rem; margin: .4rem 0 0; font-size: .66rem; }
+.margin-breakdown div { display: flex; justify-content: space-between; gap: .75rem; }
+.margin-breakdown dt { color: var(--text-muted); }
+.margin-breakdown dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.money-short { margin: 0 0 .7rem; padding: .6rem .75rem; border: 1px solid var(--critical); border-radius: var(--radius); color: var(--critical); font-size: .76rem; font-weight: 650; }
+.money-estimate { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .7rem; color: var(--text-muted); font-size: .74rem; }
+.metric-grid + .data-table-wrap { margin-top: .8rem; }
+.money-problems { margin: .7rem 0 0; padding-left: 1.1rem; color: var(--text-muted); font-size: .72rem; }
 .checkbox-row { display: flex; flex-direction: row; align-items: center; gap: .45rem; text-transform: none; }
 .checkbox-row input { width: auto; }
 .snackbar { position: fixed; bottom: 1.25rem; left: 50%; z-index: 60; display: flex; align-items: center; gap: .6rem; max-width: min(92vw, 560px); padding: .65rem .8rem; transform: translateX(-50%); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); font-size: .74rem; }
