@@ -4,8 +4,10 @@ incident calls for it (MEDIUM risk, so it waits for a person unless the Coordina
 What it handles (phase 1):
 - Scheduled jobs on trading days: the pre-open check (`pre_open_check`, 08:45), the close check (`close_check`, 15:35)
   and the daily report (`daily_report`, 16:30). Code builds them; no model call.
-- Incidents: HIGH or CRITICAL situations from two or more agents on the same strategy within `incident_window_minutes`.
-  The model reads them and decides one combined response (often: pause the strategy, or wait).
+- Incidents: HIGH or CRITICAL situations from two or more agents on the same strategy within `incident_window_minutes`,
+  counted for the strategy's CURRENT trade only (a finding last seen before the trade's first fill belongs to an
+  earlier trade), and not while its option entry is still inside its wait (`entry_window.py`). The model reads them
+  and decides one combined response (wait, pause a strategy that holds no option trade, or ask for a flatten).
 - Reports from other agents: routine ones (done, escalated to a person, data stalled/resumed) are noted by code;
   the rest (failed actions, repeated rejections, a braked agent) go to the model.
 - Approvals waiting longer than `approval_waiting_minutes` are listed for a person.
@@ -17,6 +19,7 @@ from django.db.models import Count
 
 from apps.agents import bus, clock, conf
 from apps.agents.base import BaseAgent, Situation
+from apps.agents.entry import entry_wait, trade_started_at
 
 NOTED_TOPICS = {"action_done", "needs_person", "login_required", "manual_order_stuck", "order_rejected",
                 "expiry_position_open", "data_stalled", "data_resumed", "day_plan", "close_check", "research_result",
@@ -110,8 +113,13 @@ class CoordinatorAgent(BaseAgent):
     title = "Coordinator agent"
     role = """You coordinate the other agents: operations, execution, risk, strategy_manager, trader and research.
 - Several agents found serious problems on the same strategy: read them (get_agent_activity, get_strategy) and decide
-  one combined response. Pausing the strategy (pause_strategy) is the only engine action you have; use it when new
-  trades would make the problem worse. Otherwise decide to wait.
+  one combined response. Pausing the strategy (pause_strategy) is the only engine action you have, and it stops the
+  strategy completely: its exits, stops and remaining entry legs too, leaving any position unmanaged. It is refused
+  while the strategy holds an open option trade. For an open trade that should be closed, ask the risk agent to
+  propose flatten_strategy (a person approves it). Pause only a strategy with no open trade, when new trades would
+  make the problem worse. Otherwise decide to wait.
+- An option entry fills leg by leg (hedge legs first, then short legs) and can take two bars of the strategy's
+  timeframe. One filled leg during that time is normal, not an uncovered position.
 - A report from an agent (a failed action, repeated rejections, a braked agent): decide who should act and message
   them. If only a person can fix it, say so clearly in your summary; it is listed for people on the agents page.
 - Never repeat an action another agent already took; check get_agent_activity first."""
@@ -186,15 +194,24 @@ class CoordinatorAgent(BaseAgent):
             grouped[row.strategy_instance_id].append(row)
         out = []
         for instance_id, items in grouped.items():
+            if entry_wait(instance_id, ctx.now) is not None:
+                continue  # an option entry being built: one leg filled is normal for up to two bars
+            started = trade_started_at(instance_id)
+            if started is not None:
+                items = [r for r in items if r.last_seen >= started]  # 30 Dec: trade 41's alerts paused trade 43
             agents = sorted({r.agent for r in items})
             if len(agents) < 2:
                 continue
+            since = started.isoformat() if started is not None else None
+            findings = [{"agent": r.agent, "kind": r.kind, "severity": r.severity, "title": r.title}
+                        for r in sorted(items, key=lambda r: r.key)]
             out.append(Situation(
                 key=f"incident:{instance_id}:{clock.today(ctx.now)}", kind="incident", severity="HIGH",
                 title=f"{len(items)} findings from {', '.join(agents)} on strategy #{instance_id}",
-                facts={"strategy_instance_id": instance_id,
-                       "findings": [{"agent": r.agent, "kind": r.kind, "severity": r.severity, "title": r.title}
-                                    for r in sorted(items, key=lambda r: r.key)]},
+                facts={"strategy_instance_id": instance_id, "current_trade_since": since, "findings": findings},
+                # Looked at again when the set of findings changes, not when a finding's title (a live number) does.
+                decision_facts={"findings": sorted({(f["agent"], f["kind"], f["severity"]) for f in findings}),
+                                 "current_trade_since": since},
                 strategy_instance_id=instance_id, portfolio_id=items[0].portfolio_id,
                 target_key=f"strategy:{instance_id}"))
         return out

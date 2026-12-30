@@ -36,9 +36,13 @@ class Situation:
     needs_person: bool = False
     from_message: bool = False
     handler: object = None  # callable(run) -> dict: rule-based handling that is not an engine action
+    # The facts a decision depends on. A handled situation is looked at again only when these change; without them,
+    # every fact counts (a P&L that moves every tick would reopen it on every run).
+    decision_facts: dict = None
 
     def facts_hash(self):
-        return hashlib.sha256(json.dumps(self.facts, sort_keys=True, default=str).encode()).hexdigest()
+        basis = self.facts if self.decision_facts is None else self.decision_facts
+        return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
 
 
 class BaseAgent:

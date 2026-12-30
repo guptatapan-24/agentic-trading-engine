@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 
 DUE_AFTER = {
     "modify_order": timedelta(minutes=5),
-    "cancel_order": timedelta(minutes=5),
+    # Long enough for the strategy's next bar (15 min at most for intraday): a cancelled option leg shows its effect
+    # there, as a leg-missing exit.
+    "cancel_order": timedelta(minutes=20),
     "push_kite_token": timedelta(minutes=5),
     "pause_strategy": timedelta(days=1),
     "flatten_strategy": timedelta(hours=1),
@@ -44,6 +46,24 @@ def _bps(a, b):
         return None
 
 
+def _leg_missing_exit_after(action, order):
+    """The strategy's LEG_MISSING exit that followed this cancel, if any: the exit gate names the cancelled leg."""
+    from apps.agents.entry import strategy_ids_of
+    from apps.audit.models import AuditEvent
+
+    since = action.executed_at or action.created_at
+    ids = [str(i) for i in strategy_ids_of(order.intent)]
+    if not ids or since is None:
+        return None
+    for event in AuditEvent.objects.filter(event_type="OPTION_EXIT_GATE_ALERT", aggregate_type="StrategyInstance",
+                                           aggregate_id__in=ids, created_at__gte=since).order_by("created_at")[:20]:
+        data = event.data or {}
+        if data.get("reason") == "LEG_MISSING" and "CANCELLED" in str(data.get("detail", "")):
+            return {"strategy_instance_id": int(event.aggregate_id), "reason": "LEG_MISSING",
+                    "detail": str(data.get("detail", ""))[:200], "at": event.created_at.isoformat()}
+    return None
+
+
 def _order_outcome(action):
     from apps.oms.models import Order
 
@@ -64,6 +84,11 @@ def _order_outcome(action):
             return AgentAction.Outcome.NO_EFFECT, detail
         return AgentAction.Outcome.NO_EFFECT, detail
     if action.tool == "cancel_order":
+        exit_event = _leg_missing_exit_after(action, order)
+        if exit_event is not None:
+            # 29 Dec: the cancelled short call was never re-sent; the strategy closed its half-built spread instead.
+            detail["strategy_exit"] = exit_event
+            return AgentAction.Outcome.HURT, detail
         if order.status == "CANCELLED":
             return AgentAction.Outcome.HELPED, detail
         return AgentAction.Outcome.NO_EFFECT, detail

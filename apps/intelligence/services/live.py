@@ -27,7 +27,11 @@ DEFAULTS = {
     "soft_exit_default_giveback": 0.25,
     "soft_exit_proximity": 0.80,       # share of the soft-exit giveback threshold
     "stale_alert_seconds": 120,
-    "hedge_leg_unfilled_seconds": 60,
+    # An option entry still being built (entry_window.py): HEDGE_LEG_UNFILLED and the alerts measured on the partial
+    # structure wait this many bars of the strategy's timeframe, inside [min, max] seconds.
+    "entry_wait_bars": 2,
+    "entry_wait_min_seconds": 60,
+    "entry_wait_max_seconds": 3600,
     "alert_cooldown_seconds": 600,
 }
 
@@ -186,8 +190,12 @@ def _raise(episode, now, rule_id, severity, text, dedupe_key, details=None):
     return bool(renewed or escalated)
 
 
-def _evaluate_alerts(episode, instance, snapshot, legs, now, risk_base, t):
+def _evaluate_alerts(episode, instance, snapshot, legs, now, risk_base, t, entry=None):
     new_alerts = 0
+    if entry is not None and entry.within_window(now):
+        # Loss, strike distance and giveback are measured on part of the structure until every leg has filled:
+        # a lone short leg reads as an uncovered short. HEDGE_LEG_UNFILLED takes over once the wait is over.
+        return 0
 
     def raise_(*a, **k):
         nonlocal new_alerts
@@ -228,20 +236,18 @@ def _evaluate_alerts(episode, instance, snapshot, legs, now, risk_base, t):
     return new_alerts
 
 
-def _structural_alerts(episode, instance, legs, now, t):
+def _structural_alerts(episode, instance, legs, now, t, entry=None):
     """Alerts that do not need fresh quotes."""
     from apps.oms.models import Order, OrderIntent
 
     new_alerts = 0
-    expected = 0
-    if instance is not None:
-        expected = len((instance.state_data or {}).get("legs") or [])
-    filled = len([l for l in legs if l.entry_quantity])
-    age = (now - episode.opened_at).total_seconds()
-    if episode.asset_family == "OPTION" and expected and filled < expected and age > t["hedge_leg_unfilled_seconds"]:
+    if episode.asset_family == "OPTION" and entry is not None and not entry.within_window(now):
+        age = entry.waited_seconds(now)
         if _raise(episode, now, "HEDGE_LEG_UNFILLED", "HIGH",
-                  f"Only {filled} of {expected} legs have filled {int(age)} seconds after the first fill.",
-                  "hedge:unfilled", {"filled": filled, "expected": expected}):
+                  f"Only {entry.legs_filled} of {entry.legs_expected} legs have filled {age} seconds after the first "
+                  f"fill (the entry may take {entry.wait_seconds} s on this {entry.timeframe or 'strategy'} timeframe).",
+                  "hedge:unfilled", {"filled": entry.legs_filled, "expected": entry.legs_expected,
+                                     "wait_seconds": entry.wait_seconds}):
             new_alerts += 1
     blocked = Order.objects.filter(intent__attributions__strategy_instance_id=episode.instance_id,
                                    status="BROKER_BLOCKED", created_at__gte=episode.opened_at).count()
@@ -281,7 +287,12 @@ def monitor_episode(episode, now=None):
     instance = StrategyInstance.objects.filter(pk=episode.instance_id).select_related("definition").first()
     metrics = getattr(getattr(episode, "metrics_row", None), "metrics", {}) or {}
     states, marks, quality = _marks(episode, legs, now)
-    new_alerts = _structural_alerts(episode, instance, legs, now, t)
+    entry = None
+    if episode.asset_family == "OPTION":
+        from apps.intelligence.services.entry_window import entry_progress
+
+        entry = entry_progress(instance, now, episode)
+    new_alerts = _structural_alerts(episode, instance, legs, now, t, entry)
 
     last = episode.live_snapshots.order_by("-observed_at").first()
     if quality != "FRESH":
@@ -332,7 +343,7 @@ def monitor_episode(episode, now=None):
         pct_of_max_profit=(mark_pnl / D(str(max_profit)) * 100).quantize(D("0.0001")) if max_profit else None,
         mae_bps_so_far=mae.quantize(D("0.0001")), mfe_bps_so_far=mfe.quantize(D("0.0001")), distances=distances,
         flags=sorted(episode.data_quality_flags or []))
-    new_alerts += _evaluate_alerts(episode, instance, snapshot, legs, now, risk_base, t)
+    new_alerts += _evaluate_alerts(episode, instance, snapshot, legs, now, risk_base, t, entry)
 
     previous = prior[0][0] if prior else None
     changed = previous is not None and risk_base and abs(mark_pnl - previous) >= risk_base * D(str(t["material_pnl_change"]))

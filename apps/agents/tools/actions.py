@@ -60,9 +60,17 @@ def _order_label(order):
 
 class CancelOrderSpec(ActionSpec):
     def resolve(self, args):
+        from django.utils import timezone
+
+        from apps.agents.entry import order_entry_wait
+
         order = _order(args.get("order_id"))
         if order.status not in WORKING:
             raise ToolError(f"ORDER_NOT_CANCELLABLE_{order.status}")
+        # A cancelled option leg does not get re-sent: the strategy closes the incomplete structure (LEG_MISSING).
+        entry = order_entry_wait(order, timezone.now())
+        if entry is not None:
+            raise ToolError(f"OPTION_ENTRY_STILL_BEING_BUILT_WAIT_{entry.wait_seconds}S")
         return Target(key=f"order:{order.internal_id}", label=_order_label(order),
                       portfolio_id=order.intent.portfolio_id, strategy_instance_id=order.intent.strategy_instance_id,
                       arguments={"order_id": order.internal_id})
@@ -169,6 +177,17 @@ class StrategyActionSpec(ActionSpec):
             raise ToolError("STRATEGY_NOT_FOUND")
         if item.state in self.refuse_states:
             raise ToolError(f"STRATEGY_STATE_{item.state}")
+        if self.engine_action == "pause":
+            from django.utils import timezone
+
+            from apps.agents.entry import entry_wait, holds_open_option_trade
+
+            # A paused strategy is held as it is: no remaining legs, no stop, no exit. Pausing an open option trade
+            # or an entry being built leaves an unmanaged position (30 Dec: a lone short call).
+            if entry_wait(item.pk, timezone.now()) is not None:
+                raise ToolError("OPTION_ENTRY_STILL_BEING_BUILT")
+            if holds_open_option_trade(item.pk):
+                raise ToolError("PAUSE_WOULD_STOP_THE_EXITS_OF_AN_OPEN_OPTION_TRADE")
         label = f"{self.engine_action} {item.name} (#{item.pk}, {item.instrument.symbol if item.instrument_id else '-'})"
         return Target(key=f"strategy:{item.pk}", label=label, portfolio_id=item.portfolio_id,
                       strategy_instance_id=item.pk, arguments={"strategy_instance_id": item.pk})
@@ -208,15 +227,19 @@ class PushKiteTokenSpec(ActionSpec):
 
 
 for _tool in [
-    Tool("cancel_order", "Cancel a working strategy or agent order. Never a person's order. For a strategy order the "
-         "engine re-plans from the strategy target at the current price.",
+    Tool("cancel_order", "Cancel a working strategy or agent order. Never a person's order. For a stock order the "
+         "engine re-plans from the strategy target at the current price. A cancelled option leg is NOT re-sent: the "
+         "strategy closes the incomplete structure at its next bar, so the cancel is refused while the entry is "
+         "still inside its wait (two bars of the strategy's timeframe).",
          obj({"order_id": STR, "reason": REASON}, ["order_id", "reason"]), "ACTION", CancelOrderSpec(), "LOW",
          ("execution", "operations")),
     Tool("modify_order", "Re-price a working limit order one step toward the market. Code computes the new price "
          "inside the slippage cap; you only choose whether to do it.",
          obj({"order_id": STR, "reason": REASON}, ["order_id", "reason"]), "ACTION", ModifyOrderSpec(), "LOW",
          ("execution",)),
-    Tool("pause_strategy", "Pause a strategy instance: it stops taking new trades; open positions stay.",
+    Tool("pause_strategy", "Pause a strategy instance. It stops trading entirely: no new trades, and also no exits, "
+         "stops or remaining entry legs; its open positions are held unmanaged until it is enabled again. Refused "
+         "while it holds an open option trade or its option entry is being built: wait, or propose flatten_strategy.",
          obj({"strategy_instance_id": INT, "reason": REASON}, ["strategy_instance_id", "reason"]), "ACTION",
          StrategyActionSpec("pause", refuse_states={"PAUSED", "DISABLED", "KILLED"}), "MEDIUM",
          ("coordinator", "risk", "strategy_manager")),

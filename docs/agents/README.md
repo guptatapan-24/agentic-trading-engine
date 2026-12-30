@@ -31,7 +31,7 @@ proposals. `AGENTS_ENABLED=false` stops them as well.
 
 | Agent | Runs | Does by itself (rules) | Reports to a person | Asks the model |
 |---|---|---|---|---|
-| Execution | every 20 s in the session, only while orders are working; at once on a rejection, partial fill or broker block | re-prices working strategy/rebalance limit orders toward the touch (inside `max_slippage_bps`, on the tick grid, at most `max_reprice_steps`), then cancels | a person's own order stuck > 5 min (it never touches MANUAL orders); rejections; option positions expiring today after 15:00 | no (phase 1) |
+| Execution | every 20 s in the session, only while orders are working; at once on a rejection, partial fill or broker block | re-prices working strategy/rebalance limit orders toward the touch (inside `max_slippage_bps`, on the tick grid, at most `max_reprice_steps`), then cancels; an option leg of an entry still being built is never cancelled inside its wait (see below) | a person's own order stuck > 5 min (it never touches MANUAL orders); rejections; option positions expiring today after 15:00 | no (phase 1) |
 | Operations | every 60 s pre-open and in the session, 5 min otherwise; at once on a broker session change | re-sends a valid stored Kite token to a disconnected broker child; broadcasts "freeze entries" when market data stalls and "resume" when it is back | Zerodha login at 08:30 (reminder) and 09:05 (page); BROKER_BLOCKED orders > 10 min; material reconciliation breaks > 15 min; known operator alerts | an alert code it has never seen |
 | Coordinator | every 60 s pre-open and in the session, 5 min after the close, 15 min at night; at once on a message | pre-open check 08:45, close check 15:35, daily report 16:30 | approvals waiting > 10 min | incidents (two or more agents with serious findings on one strategy within 15 min; it may propose pausing the strategy); failed actions, repeated rejections, a braked agent |
 
@@ -49,6 +49,28 @@ with `origin` AGENT.
 
 Thresholds can be changed per agent with `AGENTS_<AGENT>_THRESHOLDS` (JSON), intervals with `AGENTS_INTERVALS`.
 
+### Option entries and pausing
+
+An option structure fills leg by leg (hedges first, then shorts once the hedges fill), and a leg can need the
+strategy's next bar. Until every leg has filled the trade looks like an uncovered short, so while the entry is inside
+its wait of `entry_wait_bars` (2) bars of the strategy's timeframe (2 min on 1-minute, 10 on 5-minute, 30 on
+15-minute; between `entry_wait_min_seconds` 60 and `entry_wait_max_seconds` 3600, set in
+`INTELLIGENCE_LIVE_THRESHOLDS`; `apps/intelligence/services/entry_window.py`):
+- the live monitor raises no HEDGE_LEG_UNFILLED, ADVERSE_EXCURSION, SHORT_STRIKE_PROXIMITY or SOFT_EXIT_PROXIMITY;
+- Execution may re-price the leg but never cancels it (a cancelled option leg is not re-sent: the strategy closes the
+  half-built structure at its next bar, LEG_MISSING), and `cancel_order` refuses it;
+- Risk runs no max-loss flatten and reviews no alert for it; the Coordinator raises no incident on it.
+After the wait everything works as before, and the strategy's own LEG_MISSING rule closes a structure whose leg order
+ended unfilled.
+
+A PAUSED strategy is held as it is: no new trades, and no exits, stops or remaining entry legs either. So
+`pause_strategy` is refused while a strategy holds an open option trade or its option entry is being built; the agents
+wait or propose `flatten_strategy` (a person approves). The Risk daily-loss playbook and the Strategy Manager's
+edge-decay pause skip such strategies. The Coordinator counts only findings from a strategy's current trade (last
+seen after its first fill), so a closed trade's alerts never count against the next one. A decided situation is
+looked at again only when its decision facts change (for a live alert: the alert, its severity, the loss in 10-point
+steps, quote freshness, legs filled), not on every P&L tick.
+
 ## Guard rules (apps/agents/guard.py)
 
 Checked in code before every action, in every mode:
@@ -62,7 +84,7 @@ Postgres only: situations, runs, actions with measured outcomes (`HELPED`, `NO_E
 messages and daily reports. Code builds a memory block of about `AGENTS_MEMORY_TOKENS` (4,000) tokens for each model
 prompt: the agent's last decisions on the same target with their outcomes, other agents' actions on it, related
 messages, intelligence-layer lessons and knowledge cards. Outcomes are labelled by code after the action
-(5 min for orders and sessions, 15 min for agent orders, 1 h for a flatten, 6 h for a backtest, 1-7 days for pause,
+(5 min for re-prices and sessions, 20 min for a cancel (a cancelled option leg followed by the strategy's LEG_MISSING exit is HURT), 15 min for agent orders, 1 h for a flatten, 6 h for a backtest, 1-7 days for pause,
 enable, kill switch and apply); an approver can re-label one.
 
 ## API (`/api/v1/agents/`)
@@ -82,7 +104,7 @@ the Assistant never approves anything itself.
 - A modify does not update `OrderIntent.limit_price`; the agents keep the re-price history in their own actions.
 - Zerodha login (password + TOTP) stays with a person.
 - Risk cannot hedge or roll a strategy's position: positions belong to strategies and the engine has no strategy-level
-  adjustment path. It uses pause, flatten and the kill switch.
+  adjustment path. It uses pause (strategies with no open option trade), flatten and the kill switch.
 - Applying a suggestion works only when the strategy is disabled and flat (the suggestion service's own rule); it
   never switches the strategy back on.
 - Research backtests option strategies only (the backtest engine's limit), up to yesterday.

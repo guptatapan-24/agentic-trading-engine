@@ -17,6 +17,7 @@ from datetime import timedelta
 
 from apps.agents import bus, clock, conf
 from apps.agents.base import BaseAgent, Situation
+from apps.agents.entry import order_entry_wait
 
 REPRICE_STATUSES = {"SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED"}
 WORKING = {"QUEUED", "SUBMITTED", "ACKNOWLEDGED", "PARTIALLY_FILLED", "UNKNOWN"}
@@ -122,6 +123,17 @@ coordinator. If an order keeps failing, tell the coordinator and stop; do not re
                                f"unfilled for {age} s; step {steps + 1} of {max_steps}: limit {pricing['current_limit']} "
                                f"-> {pricing['new_limit']} (touch {pricing['touch']}, cap {cap} bps from "
                                f"{pricing['first_limit']})")], **common))
+            elif (steps >= max_steps or (price is None and steps > 0)) and (entry := order_entry_wait(order, now)):
+                # An option leg of an entry still inside its wait: a cancel would not re-send it, the strategy would
+                # close the half-built structure instead (29 Dec, 10:33). Keep the order working and wait.
+                waiting = {"wait_seconds": entry.wait_seconds, "legs_filled": entry.legs_filled,
+                           "legs_expected": entry.legs_expected}
+                out.append(Situation(
+                    key=f"reprice:{order.internal_id}", kind="reprice_exhausted_entry_wait", severity="LOW",
+                    title=title + f" (cap reached; option entry still being built, waiting up to {entry.wait_seconds} s)",
+                    facts={**facts, "entry": entry.facts(now)}, decision_facts={"order": order.internal_id,
+                                                                               "steps": steps, "entry": waiting},
+                    use_ai=False, **common))
             elif steps >= max_steps or (price is None and steps > 0):
                 out.append(Situation(
                     key=f"reprice:{order.internal_id}", kind="reprice_exhausted", severity="MEDIUM", title=title,

@@ -15,6 +15,7 @@ It runs every 5 min in the session and pre-open, less often otherwise.
 """
 from apps.agents import bus, conf
 from apps.agents.base import BaseAgent, Situation
+from apps.agents.entry import holds_open_option_trade
 
 ROUTINE = {"research_result"}
 
@@ -71,6 +72,8 @@ always go to a person: propose them only with a clear, data-backed reason (n, th
             instances = StrategyInstance.objects.filter(definition__key=cp.strategy_key, enabled=True) \
                 .exclude(state__in=["PAUSED", "DISABLED", "KILLED"])
             for item in instances:
+                if holds_open_option_trade(item.pk):
+                    continue  # pausing would stop the open trade's exits; looked at again once it is flat
                 since = cp.change_at.date().isoformat() if cp.change_at else "unknown"
                 why = (f"edge monitor: EDGE_DECAY on {cp.strategy_key} net returns, n={cp.n}, CUSUM {cp.statistic:.1f} "
                        f"vs threshold {cp.threshold:.1f}, change since about {since}") if cp.statistic is not None \
