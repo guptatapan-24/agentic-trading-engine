@@ -279,6 +279,11 @@ PORTFOLIO_OPTION_ENTRY_COLLATERAL_CHECK = os.getenv("PORTFOLIO_OPTION_ENTRY_COLL
 # An automatic rebalance whose order or held intent has not finished after this many seconds is ended
 # (broker cancel / intent FAILED) so one stuck order no longer pauses every strategy. 0 turns it off.
 REBALANCE_ORDER_TIMEOUT_SECONDS = int(os.getenv("REBALANCE_ORDER_TIMEOUT_SECONDS", "300"))
+# Fast exits (1-minute strategies, `fast_exit_mode`): an option exit order at the broker is replaced after this many
+# seconds instead of REBALANCE_ORDER_TIMEOUT_SECONDS (checked every 15 s), and is priced with more room (below).
+OPTION_FAST_EXIT_TIMEOUT_SECONDS = int(os.getenv("OPTION_FAST_EXIT_TIMEOUT_SECONDS", "30"))
+# An alert is raised when a 1-minute strategy still holds a leg this many seconds after its exit bar ended.
+OPTION_EXIT_STUCK_ALERT_SECONDS = int(os.getenv("OPTION_EXIT_STUCK_ALERT_SECONDS", "90"))
 PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS = int(
     os.getenv("PORTFOLIO_TARGET_COORDINATION_DEBOUNCE_SECONDS", "2")
 )
@@ -370,6 +375,7 @@ CELERY_BEAT_SCHEDULE = {
     "session-band-freshness": {"task": "apps.strategies.tasks.session_band_freshness", "schedule": 60.0},
     "instrument-registry": {"task": "apps.instruments.tasks.publish_instrument_registry_snapshot", "schedule": 60.0},
     "recover-rebalances": {"task": "apps.rebalancing.tasks.recover_incomplete_rebalances", "schedule": 60.0},
+    "time-out-fast-exits": {"task": "apps.rebalancing.tasks.time_out_fast_exits", "schedule": 15.0},
     "coordinate-portfolio-targets": {"task": "apps.rebalancing.tasks.coordinate_portfolio_targets", "schedule": TARGET_COORDINATION_INTERVAL_SECONDS},
     "execute-order-intents": {"task": "apps.execution.tasks.execute_order_intents", "schedule": ORDER_INTENT_INTERVAL_SECONDS},
     "recover-order-intents": {"task": "apps.execution.tasks.recover_order_intents", "schedule": EXECUTION_RECOVERY_INTERVAL_SECONDS},
@@ -379,7 +385,7 @@ CELERY_BEAT_SCHEDULE = {
     "check-finnhub-history": {"task": "apps.market_data.tasks.check_finnhub_history_staleness", "schedule": 21600.0},
     "verify-finnhub-mappings": {"task": "apps.market_data.tasks.verify_pending_finnhub_mappings", "schedule": 21600.0},
     "monitor-market-data-providers": {"task": "apps.market_streams.tasks.monitor_market_data_providers", "schedule": MARKET_PROVIDER_MONITOR_INTERVAL_SECONDS},
-    "compact-operational-records": {"task": "apps.event_bus.tasks.compact_operational_records", "schedule": 3600.0},
+    "compact-operational-records": {"task": "apps.event_bus.tasks.compact_operational_records", "schedule": max(300.0, float(os.getenv("OPERATIONAL_COMPACTION_INTERVAL_SECONDS", "900")))},
     "research-universe-mapping": {"task": "apps.research.tasks.refresh_universe_mapping", "schedule": 86400.0},
     "research-daily-refresh": {"task": "apps.research.tasks.refresh_research_pipeline", "schedule": 86400.0},
     "research-intraday-refresh": {"task": "apps.research.tasks.refresh_intraday_data", "schedule": 3600.0},
@@ -555,6 +561,13 @@ OUTBOX_RETENTION_DAYS = int(os.getenv("OUTBOX_RETENTION_DAYS", "30"))
 BROKER_SNAPSHOT_RETENTION_DAYS = int(os.getenv("BROKER_SNAPSHOT_RETENTION_DAYS", "30"))
 STREAM_HEALTH_RETENTION_DAYS = int(os.getenv("STREAM_HEALTH_RETENTION_DAYS", "30"))
 OPERATIONAL_COMPACTION_BATCH_SIZE = int(os.getenv("OPERATIONAL_COMPACTION_BATCH_SIZE", "1000"))
+# The gateway event tables in this database (IB Gateway and each FinFlock session) are compacted by the Backend too,
+# with the gateways' own rules: acknowledged only, snapshot.* after GATEWAY_SNAPSHOT_RETENTION_HOURS, the rest after
+# GATEWAY_EVENT_RETENTION_DAYS, the newest of each snapshot type always kept. One batch per table per run.
+GATEWAY_TABLE_COMPACTION_ENABLED = os.getenv("GATEWAY_TABLE_COMPACTION_ENABLED", "true").lower() == "true"
+GATEWAY_SNAPSHOT_RETENTION_HOURS = max(1, int(os.getenv("GATEWAY_SNAPSHOT_RETENTION_HOURS", "6")))
+GATEWAY_EVENT_RETENTION_DAYS = max(1, int(os.getenv("GATEWAY_EVENT_RETENTION_DAYS", "7")))
+OPERATIONAL_COMPACTION_INTERVAL_SECONDS = max(300, int(os.getenv("OPERATIONAL_COMPACTION_INTERVAL_SECONDS", "900")))
 RECOMMENDATION_CONFIG = RecommendationSystemConfiguration.from_environment(
     os.environ,
     default_artifact_root=BASE_DIR / "research_artifacts",
@@ -607,6 +620,7 @@ STRATEGY_EVALUATION_TASK_ROUTES = {
 REBALANCING_TASK_ROUTES = {
     "apps.rebalancing.tasks.coordinate_portfolio_targets": {"queue": "target_coordination"},
     "apps.rebalancing.tasks.recover_incomplete_rebalances": {"queue": "target_coordination"},
+    "apps.rebalancing.tasks.time_out_fast_exits": {"queue": "target_coordination"},
 }
 EXECUTION_TASK_ROUTES = {
     "apps.execution.tasks.execute_order_intents": {"queue": "intent_execution"},
@@ -717,6 +731,8 @@ OPTION_QUOTE_MAX_AGE_SECONDS = 30
 OPTION_QUOTE_DELAYED_MAX_AGE_SECONDS = 900 + OPTION_QUOTE_MAX_AGE_SECONDS
 GATEWAY_COMMAND_TIMEOUT_OPTION_QUOTES_SECONDS = 45
 GATEWAY_COMMAND_TIMEOUT_OPTION_CHAIN_SECONDS = 45
+# FinFlock Broker margins/basket/ for every option strategy of an account in one command (margin plan M4).
+GATEWAY_COMMAND_TIMEOUT_BASKET_MARGIN_SECONDS = 45
 # The gateway accepts at most this many contracts per quote request (one
 # 21-strike chain, which also caps the IBKR market-data lines one request
 # holds). Larger requests, such as the selector's 41 strikes, are sent in chunks.
@@ -1000,3 +1016,7 @@ PLATFORM_SERVICES_NAME_PREFIX = os.getenv("PLATFORM_SERVICES_NAME_PREFIX", "zero
 OPTION_MARKETABLE_LIMIT_BAND_PCT = float(os.getenv("OPTION_MARKETABLE_LIMIT_BAND_PCT", "2"))
 OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS = int(os.getenv("OPTION_MARKETABLE_LIMIT_QUOTE_MAX_AGE_SECONDS", "120"))
 OPTION_MARKETABLE_LIMIT_ALWAYS = os.getenv("OPTION_MARKETABLE_LIMIT_ALWAYS", "false").lower() == "true"
+# Fast exits (1-minute strategies): the protection room for an option exit order, in percent of the touch or in rupees,
+# whichever is wider (apps/oms/option_pricing.py). Every other option order keeps OPTION_MARKETABLE_LIMIT_BAND_PCT.
+OPTION_FAST_EXIT_BAND_PCT = float(os.getenv("OPTION_FAST_EXIT_BAND_PCT", "5"))
+OPTION_FAST_EXIT_MIN_POINTS = float(os.getenv("OPTION_FAST_EXIT_MIN_POINTS", "1"))

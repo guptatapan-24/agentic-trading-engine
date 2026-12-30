@@ -39,6 +39,12 @@ GATE_LABELS = {
     "NO_ELIGIBLE_STRUCTURE": "IV / POP / EV / TQS",
     "NO_IBKR_STRUCTURE": "Broker contracts",
     "EXPIRY_ALREADY_ENTERED": "One entry per expiry",
+    "REENTRY_WAIT": "Wait after exit",
+    "DAILY_ENTRY_CAP": "Entries per day",
+    "NO_ENTRY_AFTER_LOSS": "Stop after a loss",
+    "ENTRY_COST_TOO_HIGH": "Cost vs credit",
+    "TQS_BELOW_MIN": "TQS floor",
+    "ENTRY_PERSIST": "Bars in a row",
 }
 
 

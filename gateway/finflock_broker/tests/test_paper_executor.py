@@ -6,7 +6,7 @@ import pytest
 from broker.finflock.executor import CANCELLED, FILLED, INACTIVE, PRE_SUBMITTED, SUBMITTED
 from gateway_service.models import LedgerEntry, PaperAccount, PaperFill, PaperOrder, PaperPosition
 
-from .conftest import EXPIRY, INFY, NIFTY_CE, NIFTY_CE_HEDGE, NIFTY_FUT, NIFTY_INDEX, NIFTY_PE, order
+from .conftest import EXPIRY, INFY, NIFTY_CE, NIFTY_CE_HEDGE, NIFTY_FUT, NIFTY_INDEX, NIFTY_PE, order, row_for
 
 pytestmark = pytest.mark.django_db
 
@@ -200,13 +200,15 @@ def test_margin_blocked_at_entry_released_on_cancel_and_held_by_position(make_ex
     assert kinds == ["DEPOSIT", "PREMIUM", "CHARGES"]
 
 
-def test_short_option_fallback_margin_without_kite(make_executor, market, clock):
+def test_short_option_margin_without_kite_comes_from_the_margin_model(make_executor, market, clock):
+    from broker.finflock.model_margin import ModelMargin
     ex = make_executor()
     market.underlying_prices[NIFTY_INDEX.conid] = 26000
     market.set_quote(NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
     row = ex.place(order(NIFTY_CE, "SELL", 75, "LMT", limit=130))
-    # Kite unreachable: 15 % of underlying notional for the short.
-    expected = D("0.15") * 26000 * 75 + ex.charges.compute("OPT", "SELL", D("130"), 75)["total"]
+    # Kite unreachable: the margin model (margin plan D4), not 15 % of notional.
+    model = ModelMargin(market, ex.charges, clock=clock).basket([(row_for(NIFTY_CE), NIFTY_CE, D(-75), None)])
+    expected = model["total"] + ex.charges.compute("OPT", "SELL", D("130"), 75)["total"]
     assert PaperOrder.objects.get(internal_id=row["internal_id"]).blocked_amount == expected
 
 
@@ -242,6 +244,43 @@ def test_futures_realised_pnl_flows_to_cash(make_executor, market, clock):
     assert sell.realised_pnl == D("3750")  # 50 x 75
     assert account().cash == cash_after_buy + D("3750") - sell.commission
     assert account().realised_pnl == D("3750")
+
+
+def losing_short_call(make_executor, market, clock):
+    """Short 75 calls sold at 100, now at 500 on ₹1,00,000: ₹45,000 margin and a ₹30,000 running loss."""
+    market.basket = lambda legs: {"final": {"span": str(sum(q for _i, side, q, _p in legs if side == "SELL") * 600),
+                                            "exposure": "0"}}
+    ex = make_executor(initial_capital=D("100000"))
+    market.set_quote(NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
+    ex.place(order(NIFTY_CE, "SELL", 75, "LMT", limit=100))
+    tick(ex, market, clock, NIFTY_CE, 100, bids=[(100, 300)], asks=[(100.5, 300)])
+    tick(ex, market, clock, NIFTY_CE, 500, bids=[(499.5, 300)], asks=[(500, 300)])
+    acct = account()
+    assert acct.position_margin == D("45000") and ex.mtm_loss(acct) == D("30000")
+    return ex
+
+
+def test_buying_back_a_losing_short_counts_its_loss_once(make_executor, market, clock):
+    ex = losing_short_call(make_executor, market, clock)
+    cash = account().cash
+    assert ex.available_funds(account()) < D("37500")  # less than the buy-back premium
+    # The premium above the sale price is the loss already held back from available funds: the exit goes through.
+    row = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=500))
+    assert row["status"] != INACTIVE, row.get("error_message")
+    tick(ex, market, clock, NIFTY_CE, 500, bids=[(499.5, 300)], asks=[(500, 300)])
+    fill = PaperFill.objects.order_by("-id").first()
+    assert PaperOrder.objects.get(internal_id=row["internal_id"]).status == FILLED
+    assert account().cash == cash - D("37500") - fill.commission
+    assert PaperPosition.objects.get(conid=NIFTY_CE.conid).quantity == 0
+
+
+def test_a_second_exit_for_the_same_short_gets_no_second_credit(make_executor, market, clock):
+    ex = losing_short_call(make_executor, market, clock)
+    first = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=450))  # rests below the ask
+    assert PaperOrder.objects.get(internal_id=first["internal_id"]).status == SUBMITTED
+    # The first exit already covers the whole short: a second one would open a new long and pays in full.
+    second = ex.place(order(NIFTY_CE, "BUY", 75, "LMT", limit=450))
+    assert second["status"] == INACTIVE and second["error_code"] == "FFP_INSUFFICIENT_FUNDS"
 
 
 # --------------------------------------------------------------- day rules

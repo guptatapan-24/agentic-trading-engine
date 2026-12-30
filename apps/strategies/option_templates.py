@@ -214,6 +214,23 @@ COMMON_DEFAULTS = {
     "condor_profit_lock_enabled": True,
     "condor_lock_arm_pct": 50,
     "condor_lock_giveback_pct": 20,
+    # Re-entry guard (26 Dec 2026): after an exit, wait `reentry_wait_minutes` before a new entry, make at most
+    # `max_entries_per_day` entries a session, and none after a losing exit. AUTO: on for 1-minute strategies only.
+    "reentry_guard_mode": "AUTO",
+    "reentry_wait_minutes": 60,
+    "max_entries_per_day": 1,
+    "reentry_block_after_loss": True,
+    # Entry quality (26 Dec 2026): costs at most 30% of the credit, TQS at least 28, every check passing on 5 bars in a
+    # row, and band-placed condor shorts with a 100-point wing. AUTO: on for 1-minute strategies only.
+    "entry_quality_mode": "AUTO",
+    "entry_max_cost_to_credit": 0.30,
+    "entry_min_tqs": 28,
+    "entry_persist_bars": 5,
+    "entry_band_strikes": True,
+    "entry_wing_points": 100,
+    # Fast exits (26 Dec 2026): option exit orders get more price room and are replaced sooner when they do not fill.
+    # AUTO turns it on for 1-minute strategies only (apps/oms/option_pricing.py, apps/rebalancing/services.py).
+    "fast_exit_mode": "AUTO",
 }
 
 
@@ -306,6 +323,17 @@ def option_parameter_schema():
             "condor_profit_lock_enabled": {"type": "boolean", "title": "Condor profit lock (iron condors only)", "default": True},
             "condor_lock_arm_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: arms at this % of the credit captured", "default": 50},
             "condor_lock_giveback_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "title": "Condor profit lock: exit after giving back this many points of capture", "default": 20},
+            "reentry_guard_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Re-entry guard: wait after an exit and cap entries per day (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
+            "reentry_wait_minutes": {"type": "number", "minimum": 0, "title": "Re-entry guard: minutes to wait after an exit before a new entry (0: no wait)", "default": 60},
+            "max_entries_per_day": {"type": "integer", "minimum": 0, "title": "Re-entry guard: most new entries in one session (0: no cap)", "default": 1},
+            "reentry_block_after_loss": {"type": "boolean", "title": "Re-entry guard: no new entry for the rest of the session after a losing exit", "default": True},
+            "entry_quality_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Entry quality: cost, TQS and bars-in-a-row checks, band condor strikes (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
+            "entry_max_cost_to_credit": {"type": "number", "minimum": 0, "title": "Entry quality: most round-trip cost as a share of the credit (0: no check)", "default": 0.30},
+            "entry_min_tqs": {"type": "number", "minimum": 0, "maximum": 100, "title": "Entry quality: least TQS to enter (0: no check)", "default": 28},
+            "entry_persist_bars": {"type": "integer", "minimum": 1, "title": "Entry quality: bars in a row on which every check must pass", "default": 5},
+            "entry_band_strikes": {"type": "boolean", "title": "Entry quality: place iron condor shorts by the session band", "default": True},
+            "entry_wing_points": {"type": "number", "exclusiveMinimum": 0, "title": "Entry quality: condor wing width in points (when band_wing_points is empty)", "default": 100},
+            "fast_exit_mode": {"type": "string", "enum": ["AUTO", "ON", "OFF"], "title": "Fast exits: more price room and a quicker replace for option exit orders (AUTO: on for 1-minute strategies only)", "default": "AUTO"},
             "dhan_security_id": {"type": "string", "default": ""},
             "dhan_segment": {"type": "string", "default": ""},
         },

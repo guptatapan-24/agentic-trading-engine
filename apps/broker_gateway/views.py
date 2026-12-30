@@ -557,12 +557,22 @@ def _amount(value, field, *, allow_negative=False):
 
 @_zerodha_view
 def finflock(request, session, action):
-    """Proxies to the session's FinFlock Broker: account (GET), reset and capital (POST, Idempotency-Key)."""
+    """Proxies to the session's FinFlock Broker: account (GET), reset and capital (POST, Idempotency-Key), and the
+    money needed by the session's option strategies (GET, margin plan M4)."""
     if action == "account":
         invalid = method_guard(request, "GET")
         if invalid:
             return invalid
         return response(GatewayClient(session).finflock_account())
+    if action == "money-needed":
+        invalid = method_guard(request, "GET")
+        if invalid:
+            return invalid
+        from apps.strategies import capital
+        try:
+            return response(capital.account_capital(session, client=capital.client_for(session)))
+        except capital.CapitalUnavailable as exc:
+            return _error(503, "BROKER_SESSION_UNAVAILABLE", str(exc))
     invalid = method_guard(request, "POST")
     if invalid:
         return invalid

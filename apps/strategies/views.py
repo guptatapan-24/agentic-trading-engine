@@ -735,6 +735,22 @@ def action(request, instance_id, action_name):
         return response(status=503,error={"code":"STRATEGY_ACTION_FAILED","message":str(exc),"details":{"retryable":True}})
 
 
+def capital_needed(request, instance_id):
+    """Money needed to run this option strategy on its paper account (margin plan M4). Read-only."""
+    invalid=method_guard(request,"GET")
+    if invalid:return invalid
+    from . import capital
+    try:item=_get(instance_id)
+    except StrategyInstance.DoesNotExist:return response(status=404,error={"code":"NOT_FOUND","message":"Strategy instance not found","details":{}})
+    if not capital.is_option_strategy(item):
+        return response(status=400,error={"code":"NOT_AN_OPTION_STRATEGY","message":"Money needed is computed for option strategies only","details":{}})
+    try:
+        return response(capital.strategy_capital(item, client=capital.client_for(item.portfolio.gateway_session)
+                                                 if item.portfolio.gateway_session else None))
+    except capital.CapitalUnavailable as exc:
+        return response(status=503,error={"code":"BROKER_UNAVAILABLE","message":str(exc),"details":{}})
+
+
 def related(request, instance_id, resource):
     invalid=method_guard(request,"GET")
     if invalid:return invalid

@@ -11,7 +11,9 @@ Rules (zerodha.md section 6, assumptions in README "Simulation assumptions"):
   price, capped by the displayed opposite quantity of that update.
 * SL-M triggers into a market order and SL into a limit order when LTP crosses.
 * Margin is blocked at entry and released on fill or cancel; F&O margin comes
-  from Kite basket margins (spread benefit) with a 15 % fallback.
+  from Kite basket margins (spread benefit); when Kite fails, from the margin
+  model (`model_margin.py`), and only when the model cannot price a leg, from
+  the old 15 % of notional rule.
 
 All state lives in the database; every mutation runs in one transaction with
 the account row locked, so a restart resumes the same account.
@@ -35,6 +37,8 @@ from .executor import (
     CANCELLED, FILLED, INACTIVE, PRE_SUBMITTED, SUBMITTED, WORKING_STATUSES, Executor, ExecutorError, OrderRequest,
 )
 from .fill_engine import floor_to_lot, on_tick, round_to_tick, slipped, trade_through_quantity, walk_depth
+from . import margin_drift
+from .model_margin import ModelMargin
 
 logger = logging.getLogger(__name__)
 ZERO = Decimal(0)
@@ -124,6 +128,7 @@ class PaperExecutor(Executor):
         self._last_margin_refresh = None
         self._last_volume = {}
         self._margin_cache = {}
+        self.model = ModelMargin(market, self.charges, holidays=self.config.holidays, clock=self.clock)
         self.killed = False
         self.ensure_account()
 
@@ -154,16 +159,32 @@ class PaperExecutor(Executor):
     def blocked_total(self, account):
         return sum((order.blocked_amount for order in self._working(account)), ZERO)
 
-    def mtm_loss(self, account):
+    def mtm_loss(self, account, *, bought_back=None):
         """Unrealised loss on positions whose loss is not already out of cash: futures, short options and
         intraday stock. Zerodha blocks it from the available margin; a gain is not credited. A long option
-        or delivery stock already paid for itself, so its loss is not taken a second time."""
+        or delivery stock already paid for itself, so its loss is not taken a second time.
+        `bought_back` ({position pk: quantity}) values short positions as if that quantity were closed."""
         pnl = ZERO
         for position in PaperPosition.objects.filter(account=account).exclude(quantity=0):
             if position.kind == "FUT" or (position.kind == "OPT" and position.quantity < 0) \
                     or (position.kind == "EQ" and position.product == "MIS"):
-                pnl += (self._mark(position) - position.average_price) * position.quantity
+                quantity = position.quantity + (bought_back or {}).get(position.pk, ZERO)
+                pnl += (self._mark(position) - position.average_price) * quantity
         return max(ZERO, -pnl)
+
+    def _loss_bought_back(self, account, inst, product, quantity, exclude_pk=None):
+        """Running loss on the part of a short option this buy closes. It is already held back from the
+        available funds, and it is also part of the buy-back premium: the funds check takes it once.
+        Quantity other working buys already close earns nothing a second time."""
+        position = PaperPosition.objects.filter(account=account, conid=inst.conid, product=product).first()
+        if position is None or position.quantity >= 0:
+            return ZERO
+        pending = sum((o.quantity - o.filled_quantity for o in self._working(account).filter(
+            conid=inst.conid, product=product, side="BUY").exclude(pk=exclude_pk)), ZERO)
+        closing = min(quantity, max(ZERO, -position.quantity - pending))
+        if closing <= 0:
+            return ZERO
+        return max(ZERO, self.mtm_loss(account) - self.mtm_loss(account, bought_back={position.pk: closing}))
 
     def available_funds(self, account):
         return account.cash - account.position_margin - self.blocked_total(account) - self.mtm_loss(account)
@@ -192,28 +213,73 @@ class PaperExecutor(Executor):
     # ---------------------------------------------------------------- margin
     def _risk_margin(self, exposures):
         """F&O risk margin (SPAN + exposure + additional) for {conid: (contract, instrument, signed qty)}."""
+        parts = self._risk_margin_parts(exposures)
+        return parts["total"], parts["source"]
+
+    def _risk_margin_parts(self, exposures):
+        """{source, total, span, exposure, additional} for the basket. Parts are None when the source has none."""
         legs = [(conid, contract, inst, qty) for conid, (contract, inst, qty) in sorted(exposures.items()) if qty]
         if not legs:
-            return ZERO, "none"
+            return {"source": "none", "total": ZERO, "span": ZERO, "exposure": ZERO, "additional": ZERO}
         key = tuple((conid, str(qty)) for conid, _c, _i, qty in legs)
         cached = self._margin_cache.get(key)
-        if cached and (self.clock() - cached[2]).total_seconds() < 30:
-            return cached[0], cached[1]
+        if cached and (self.clock() - cached[1]).total_seconds() < 30:
+            return dict(cached[0])
         try:
             if any(inst is None for _conid, _c, inst, _q in legs):
                 raise RuntimeError("expired contract in basket")
             data = self.market.basket_margin([(inst, "BUY" if qty > 0 else "SELL", abs(qty), None)
                                               for _conid, _c, inst, qty in legs])
             final = (data or {}).get("final") or {}
-            value = sum((_d(final.get(name)) for name in ("span", "exposure", "additional")), ZERO)
-            source = "kite"
+            parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
+            parts.update(source="kite", total=sum(parts.values(), ZERO))
+            self._record_drift("margin", self._model_legs(legs), parts, data or {})
         except Exception as exc:  # noqa: BLE001 -- documented fallback
-            logger.info("finflock basket margin unavailable, using fallback: %s", type(exc).__name__)
-            value, source = self._fallback_margin(legs), "fallback"
-        self._margin_cache[key] = (value, source, self.clock())
+            logger.info("finflock basket margin unavailable, using the margin model: %s", type(exc).__name__)
+            parts = self._model_parts(legs)
+        self._margin_cache[key] = (parts, self.clock())
         if len(self._margin_cache) > 256:
             self._margin_cache.clear()
-        return value, source
+        return dict(parts)
+
+    def _model_legs(self, legs):
+        """Model legs for [(conid, contract, inst, qty)]: priced from the quote book, else the position's stored mark."""
+        marks = {}
+        for position in PaperPosition.objects.filter(account__account_id=self.account_id,
+                                                     conid__in=[conid for conid, *_rest in legs]).exclude(quantity=0):
+            if position.last_price:
+                marks[position.conid] = position.last_price
+        model_legs = []
+        for conid, contract, inst, qty in legs:
+            quote = self.market.cached_quote(inst.token) if inst is not None else None
+            price = None if quote is not None and quote.last_price else marks.get(conid)
+            model_legs.append((contract, inst, qty, price))
+        return model_legs
+
+    def _record_drift(self, context, model_legs, kite_parts, kite_data, model=None):
+        """Drift log: Kite's answer next to the model's for the same basket. Never fails the caller."""
+        try:
+            model = model if model is not None else self.model.basket(model_legs)
+            sample = margin_drift.record(context, model_legs, kite_parts, kite_data, model, self.clock())
+            if sample.gap_pct is not None and sample.gap_pct < margin_drift.ALERT_PCT:
+                logger.warning("finflock margin model %.2f%% below Kite (model %s, Kite %s, legs %s)",
+                               sample.gap_pct, sample.model_total, sample.kite_total,
+                               [leg["tradingsymbol"] for leg in sample.legs])
+        except Exception as exc:  # noqa: BLE001
+            logger.info("finflock margin drift not recorded: %s", exc)
+
+    def _model_parts(self, legs):
+        """Margin model when Kite fails (margin plan D4). The old 15 % rule stays only for a basket the model
+        cannot price (no quote and no stored mark for a leg, no underlying price, an expired contract)."""
+        model_legs = self._model_legs(legs)
+        try:
+            result = self.model.basket(model_legs)
+            return {"source": "model", "total": result["total"], "span": result["span"],
+                    "exposure": result["exposure"], "additional": result["additional"]}
+        except Exception as exc:  # noqa: BLE001 -- the gate never fails open
+            logger.info("finflock margin model unavailable, using the 15%% rule: %s", exc)
+            return {"source": "fallback", "total": self._fallback_margin(legs),
+                    "span": None, "exposure": None, "additional": None}
 
     def _fallback_margin(self, legs):
         pct = self.config.fallback_short_margin_pct / Decimal(100)
@@ -286,9 +352,15 @@ class PaperExecutor(Executor):
         if not (force or self._margin_dirty or due):
             return
         account = self._account(lock=False)
-        fno, source = self._risk_margin(self._fno_exposures(account, include_working=False))
-        value = fno + self._mis_margin(account)
-        PaperAccount.objects.filter(pk=account.pk).update(position_margin=value, margin_source=source)
+        parts = self._risk_margin_parts(self._fno_exposures(account, include_working=False))
+        mis = self._mis_margin(account)
+        value = parts["total"] + mis
+        money = (lambda amount: None if amount is None else f"{amount:.2f}")
+        breakdown = {"source": parts["source"], "span": money(parts["span"]), "exposure": money(parts["exposure"]),
+                     "additional": money(parts["additional"]), "mis": money(mis), "total": money(value),
+                     "at": now.isoformat()}
+        PaperAccount.objects.filter(pk=account.pk).update(position_margin=value, margin_source=parts["source"],
+                                                          margin_breakdown=breakdown)
         self._margin_dirty = False
         self._last_margin_refresh = now
 
@@ -468,7 +540,7 @@ class PaperExecutor(Executor):
         inst, contract, side, quantity = req.instrument, req.contract, req.side, req.quantity
         kind, reference = inst.kind, pricing["reference"]
         product = self.product_for(kind)
-        cash_needed = margin = ZERO
+        cash_needed = margin = already_held = ZERO
         if kind == "EQ":
             position = PaperPosition.objects.filter(account=account, conid=inst.conid, product=product).first()
             held = position.quantity if position else ZERO
@@ -492,9 +564,10 @@ class PaperExecutor(Executor):
             margin = max(ZERO, after - before)
             if kind == "OPT" and side == "BUY":
                 cash_needed = reference * quantity
+                already_held = min(cash_needed, self._loss_bought_back(account, inst, product, quantity, exclude_pk))
         segment = charge_segment(kind, product)
         estimate = self.charges.compute(segment, side, reference, quantity)["total"]
-        return cash_needed + margin + estimate, (cash_needed + margin) > 0
+        return cash_needed - already_held + margin + estimate, (cash_needed + margin) > 0
 
     # ------------------------------------------------------------------ place
     @staticmethod
@@ -1021,8 +1094,66 @@ class PaperExecutor(Executor):
         nlv, _ = self.valuation(account)
         return {"init_margin_change": float(change), "maint_margin_change": float(change),
                 "equity_with_loan_after": float(nlv - commission), "commission": float(commission),
-                "warning": "" if source != "fallback" else "Kite basket margin unavailable; fallback estimate",
+                "warning": {"model": "Kite basket margin unavailable; margin model estimate",
+                            "fallback": "Kite basket margin unavailable; fallback estimate"}.get(source, ""),
                 "currency": "INR", "margin_source": source}
+
+    # ------------------------------------------------------- basket margin
+    def basket_report(self, legs, *, plan=False):
+        """Margin of these F&O legs on their own (consider_positions=false), for `margins/basket/`.
+
+        legs: [(instrument, contract, side, quantity, price or None)]. Kite first; the model when Kite fails;
+        "unknown" when neither can answer. The model's figure is always reported next to Kite's. Places nothing."""
+        money = (lambda amount: None if amount is None else f"{Decimal(amount):.2f}")
+        rows, model_legs = [], []
+        for inst, contract, side, quantity, price in legs:
+            if inst.kind not in {"OPT", "FUT"}:
+                raise ValueError(f"Basket margins are for F&O legs only: {inst.tradingsymbol}")
+            quantity = Decimal(quantity)
+            signed = quantity if side == "BUY" else -quantity
+            rows.append({"conid": inst.conid, "tradingsymbol": inst.tradingsymbol, "side": side,
+                         "quantity": _s(quantity), "price": _s(price) if price is not None else None})
+            model_legs.append((contract, inst, signed, price))
+        report = {"consider_positions": False, "at": self.clock().isoformat(), "legs": rows,
+                  "kite": None, "kite_error": "", "model": None, "model_error": ""}
+        kite_parts = None
+        try:
+            data = self.market.basket_margin([(inst, side, Decimal(quantity), None)
+                                              for inst, _c, side, quantity, _p in legs]) or {}
+            final = data.get("final") or {}
+            kite_parts = {name: _d(final.get(name)) for name in ("span", "exposure", "additional")}
+            kite_parts["total"] = sum(kite_parts.values(), ZERO)
+            report["kite"] = {**{name: money(value) for name, value in kite_parts.items()},
+                              "option_premium": money(_d(final.get("option_premium"))),
+                              "orders": [{key: row.get(key) for key in ("tradingsymbol", "span", "exposure",
+                                                                         "option_premium", "additional", "total")}
+                                         for row in data.get("orders") or []]}
+        except Exception as exc:  # noqa: BLE001 -- the model answers instead
+            report["kite_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        model_parts = None
+        try:
+            model_parts = self.model.basket(model_legs)
+            report["model"] = {**{name: money(model_parts[name]) for name in
+                                  ("span", "exposure", "additional", "total", "premium_paid", "premium_received")},
+                               "market": model_parts["market"]}
+        except Exception as exc:  # noqa: BLE001
+            report["model_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        if kite_parts is not None and model_parts is not None:
+            self._record_drift("basket", model_legs, kite_parts, data, model_parts)
+        chosen, source = (kite_parts, "kite") if kite_parts is not None else (
+            (model_parts, "model") if model_parts is not None else (None, "unknown"))
+        report["source"] = source
+        for name in ("span", "exposure", "additional", "total"):
+            report[name] = money(chosen[name]) if chosen is not None else None
+        if plan:
+            try:
+                result = self.model.plan(model_legs, kite_blocked=kite_parts["total"] if kite_parts else None)
+                report["plan"] = {key: (money(value) if isinstance(value, Decimal) else value)
+                                  for key, value in result.items()}
+                report["plan_error"] = ""
+            except Exception as exc:  # noqa: BLE001
+                report["plan"], report["plan_error"] = None, f"{type(exc).__name__}: {exc}"[:300]
+        return report
 
     # ----------------------------------------------------------- snapshots
     def _summary(self, account):
@@ -1101,7 +1232,7 @@ class PaperExecutor(Executor):
                 "realised_pnl": f"{account.realised_pnl:.2f}", "unrealised_pnl": f"{values['unrealised']:.2f}",
                 "charges_today": f"{account.day_charges:.2f}", "charges_total": f"{account.charges_total:.2f}",
                 "net_liquidation": f"{values['net_liquidation']:.2f}", "margin_source": account.margin_source,
-                "positions": positions, "recent_fills": fills, "ledger": ledger}
+                "margin_breakdown": dict(account.margin_breakdown or {}), "positions": positions, "recent_fills": fills, "ledger": ledger}
 
     # ----------------------------------------------------------- plumbing
     def drain_events(self):

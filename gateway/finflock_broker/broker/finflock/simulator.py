@@ -601,8 +601,66 @@ class SimKiteClient:
         return self.sim.candles(inst, interval, start, end, self.clock())
 
     def basket_margins(self, orders, *, consider_positions=False):
-        # The PaperExecutor then uses its documented fallback margin (README "Margin").
-        raise KiteError("Kite simulator: basket margins are not simulated", status=503)
+        """Kite's /margins/basket answered by the margin model on the simulated market (margin plan M4).
+
+        final = the basket with its hedge benefit; initial = each order margined alone; orders = one row per order.
+        option_premium is net (+ paid, - received), as Kite reports it. Positions are never considered."""
+        from .margin_model import Leg, MarginConfig, MarketSnapshot, ZerodhaMarginCalculator, ewma_vol
+
+        now = self.clock()
+        today = cal.to_ist(now).date()
+        self.sim.build_universe(today)
+        if not orders:
+            raise KiteError("Kite simulator: the basket has no orders", status=400, error_type="InputException")
+        legs, rows = [], []
+        for order in orders:
+            inst = self.sim.by_key(f"{order.get('exchange')}:{order.get('tradingsymbol')}")
+            if inst is None or not (inst.is_option or inst.is_future):
+                raise KiteError(f"Kite simulator: no F&O contract {order.get('tradingsymbol')}", status=400,
+                                error_type="InputException")
+            sign = 1 if str(order.get("transaction_type")).upper() == "BUY" else -1
+            price = self.sim.snapshot(inst, now)[0]
+            legs.append(Leg(inst.underlying.name.split(" ")[0] if inst.underlying.is_index else inst.name,
+                            inst.expiry, inst.instrument_type, float(inst.strike or 0), sign * int(order["quantity"]),
+                            float(price), lot_size=inst.lot))
+            rows.append((order, inst))
+        calc = ZerodhaMarginCalculator(cfg=MarginConfig.from_env())
+        markets = {}
+
+        def market_for(u):
+            if u.tradingsymbol not in markets:
+                closes = [self.sim.daily(u, day)[3] for day in self.sim.days if day < today][-260:]
+                sigma = ewma_vol(closes) if len(closes) >= 2 else (None, None)
+                markets[u.tradingsymbol] = MarketSnapshot(now=now, spot=self.sim.spot(u, now)[0],
+                                                          prev_close=self.sim.prev_close(u, now),
+                                                          sigma_daily=sigma[0], sigma_annual=sigma[1])
+            return markets[u.tradingsymbol]
+
+        def block(result):
+            premium = result.premium_paid - result.premium_received
+            return {"type": "", "span": round(result.span, 2), "exposure": round(result.exposure, 2),
+                    "option_premium": round(premium, 2), "additional": round(result.expiry_day_elm, 2),
+                    "bo": 0, "cash": 0, "var": 0, "pnl": {"realised": 0, "unrealised": 0}, "leverage": 1,
+                    "total": round(result.blocked + premium, 2)}
+
+        def add(blocks):
+            out = {key: 0 for key in ("span", "exposure", "option_premium", "additional", "total")}
+            for item in blocks:
+                for key in out:
+                    out[key] += item[key]
+            return {**blocks[0], **{key: round(value, 2) for key, value in out.items()}} if blocks else {}
+
+        per_order = []
+        for leg, (order, inst) in zip(legs, rows):
+            result = calc.margin([leg], market_for(inst.underlying), standalone=False)
+            per_order.append({**block(result), "tradingsymbol": inst.tradingsymbol, "exchange": inst.exchange})
+        groups = {}
+        for leg, (_order, inst) in zip(legs, rows):
+            groups.setdefault(inst.underlying.tradingsymbol, (inst.underlying, []))[1].append(leg)
+        final = add([block(calc.margin(group, market_for(u), standalone=False)) for u, group in groups.values()])
+        initial = add([{key: row[key] for key in ("span", "exposure", "option_premium", "additional", "total")}
+                       for row in per_order])
+        return {"initial": initial, "final": final, "orders": per_order}
 
 
 class SimKiteTicker:

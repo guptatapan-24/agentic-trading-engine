@@ -59,14 +59,17 @@ class FakeMarket(MarketAccess):
         self.basket = None
         self.basket_calls = []
         self.streamed = set()
+        self.daily_closes = {}  # underlying conid -> [close, ...] oldest first, all before today
+        self.daily_close_calls = []
 
-    def set_quote(self, inst, ltp, *, bids=(), asks=(), last_quantity=0, volume=None, lower=None, upper=None, age=0):
+    def set_quote(self, inst, ltp, *, bids=(), asks=(), last_quantity=0, volume=None, lower=None, upper=None, age=0,
+                  close=None):
         quote = Quote(token=inst.token, last_price=D(str(ltp)) if ltp is not None else None,
                       last_quantity=last_quantity, volume=volume,
                       bids=[(D(str(p)), q) for p, q in bids], asks=[(D(str(p)), q) for p, q in asks],
                       lower_circuit=D(str(lower)) if lower is not None else None,
                       upper_circuit=D(str(upper)) if upper is not None else None,
-                      received_at=self.clock() - timedelta(seconds=age))
+                      close=D(str(close)) if close is not None else None, received_at=self.clock() - timedelta(seconds=age))
         self.quotes[inst.token] = quote
         return quote
 
@@ -88,6 +91,14 @@ class FakeMarket(MarketAccess):
     def underlying_close(self, contract, day):
         value = self.closes.get((int(contract.get("underlying_conid") or 0), day))
         return D(str(value)) if value is not None else None
+
+    def underlying_daily_closes(self, contract, last_day, count):
+        conid = int(contract.get("underlying_conid") or 0)
+        self.daily_close_calls.append((conid, last_day, count))
+        closes = self.daily_closes.get(conid)
+        if isinstance(closes, Exception):
+            raise closes
+        return [D(str(value)) for value in (closes or [])][-count:]
 
     def ensure_streaming(self, instruments):
         self.streamed |= {inst.token for inst in instruments}
